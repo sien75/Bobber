@@ -8,7 +8,7 @@
 
 ## 安装
 
-### 方式一：交给你的 coding agent 安装（推荐）
+支持 macOS 和 Linux（含 WSL2）。
 
 把下面整段话发给你的 coding agent（Claude Code / opencode / agy 等）：
 
@@ -16,43 +16,33 @@
 请帮我安装 Bobber。Bobber 仓库：https://github.com/sien75/Bobber
 
 步骤：
-1. 将仓库 clone 到 ~/GithubCode/Bobber（若本地已有则直接使用）。
-2. 确认已安装 Bun（bun --version）。没有就运行：curl -fsSL https://bun.sh/install | bash
-3. 在仓库的 cli 目录执行：bun install && bun link
-4. 确认 ~/.bun/bin 在 PATH 里，执行 bobber --version 能输出版本号。
-5. 把仓库里的 skills/bobber 复制到我的 coding agent 对应的 skills 目录（如 ~/.agents/skills/bobber 或 ~/.claude/skills/bobber）。
-6. 创建 ~/.bobber/.env（已存在就只补缺的项），内容如下，然后问我要地址、key 和模型名填进去：
-   BOBBER_ROUTER_URL=      # OpenAI 兼容接口的 base URL，例如 https://api.openai.com/v1
-   BOBBER_ROUTER_KEY=
-   BOBBER_ROUTER_MODEL=    # 轻量模型（flash 级）
-   BOBBER_SUPER_URL=
-   BOBBER_SUPER_KEY=
-   BOBBER_SUPER_MODEL=     # 大模型
-7. 在仓库的 cli 目录执行 bun test，确认全部通过。
-8. 告诉我安装结果，以及 skill 装到了哪些目录。
+1. 先检查当前操作系统：Bobber 仅支持 macOS 和 Linux（含 WSL2）。如果是原生 Windows 或其他不支持的系统，直接退出并提示我。
+2. 将仓库 clone 到 /tmp/Bobber。
+3. 检查是否已安装 Bun（bun --version）。如果还没有安装 Bun，先询问我是否同意安装，我同意后再执行：curl -fsSL https://bun.sh/install | bash
+4. 在仓库的 cli 目录执行：bun install && bun link
+5. 确认 ~/.bun/bin 在 PATH 里，执行 bobber --version 能输出版本号。
+6. 把仓库里的 skills/bobber 复制到我的 coding agent 对应的 skills 目录（如 ~/.agents/skills/bobber 或 ~/.claude/skills/bobber）。
+7. 创建 ~/.bobber/.env（已存在就只补缺的项）。先用通俗的话告诉我：Bobber 必须配置两个 OpenAI 兼容模型（一个快/便宜的小模型做日常分派，一个强模型做复杂兜底；两套可以共用同一个 URL 和 Key），再向我询问填入：BOBBER_ROUTER_URL、BOBBER_ROUTER_KEY、BOBBER_ROUTER_MODEL、BOBBER_SUPER_URL、BOBBER_SUPER_KEY、BOBBER_SUPER_MODEL。
+8. 在仓库的 cli 目录执行 bun test，确认全部通过。
+9. 告诉我安装结果，以及 skill 装到了哪些目录。
 ```
 
-### 方式二：手动安装
+---
 
-```bash
-git clone https://github.com/sien75/Bobber ~/GithubCode/Bobber
-cd ~/GithubCode/Bobber/cli
-bun install && bun link          # 安装全局命令 bobber
-bobber --version
+## 快速开始
+
+安装好 skill 后，不需要记命令，直接像下面这样和你的 coding agent（如 `agy`、`opencode`、Claude Code）对话就行：
+
+```text
+帮我用 Bobber 在 ./my-flow 建一个工作流：
+我发一个仓库路径或 PR 链接后，自动做代码审查并把结论记进表里，
+再配一个简单的网页看板展示结果。弄好后帮我启动起来。
 ```
 
-把 `skills/bobber` 复制到你的 agent skills 目录（如 `~/.agents/skills/bobber` 或 `~/.claude/skills/bobber`）。
+跑起来之后，也可以继续直接对它说：
 
-在 `~/.bobber/.env` 中配置 **router**（轻量模型）和 **super**（强模型），支持任意 OpenAI 兼容接口：
-
-```bash
-BOBBER_ROUTER_URL=https://api.openai.com/v1
-BOBBER_ROUTER_KEY=sk-...
-BOBBER_ROUTER_MODEL=<flash 级模型>
-
-BOBBER_SUPER_URL=https://api.openai.com/v1
-BOBBER_SUPER_KEY=sk-...
-BOBBER_SUPER_MODEL=<大模型>
+```text
+帮我往 my-flow 发一条测试请求，看看运行状态，并把前端页面地址发给我。
 ```
 
 ---
@@ -65,19 +55,5 @@ BOBBER_SUPER_MODEL=<大模型>
 2. **事件进入 daemon**：支持 4 种触发器（`interval`、`cron`、`webhook`、`watch`）、前端 WebSocket 消息，以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
 4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。内置表（`agents`、`messages`、`triggers`）由 daemon 统一维护；自定义业务表与 `files/` 由 agent 读写，SOP 目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
-
----
-
-## 快速开始
-
-```bash
-bobber init ./my-flow                  # 生成 sop.md、agent-worker.md、index.html
-bobber create my-flow --sop ./my-flow  # 创建实例（默认使用 "agy acp"）
-bobber up my-flow                      # 启动 daemon 并打印前端地址
-bobber emit "帮我总结一下 README" --instance my-flow
-bobber down my-flow
-```
-
-完整使用指南与设计方案见 [skills/bobber-zh/SKILL.md](skills/bobber-zh/SKILL.md) 和 [plans/bobber-plan.md](plans/bobber-plan.md)。
 
 English version: [README.md](README.md)
