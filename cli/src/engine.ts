@@ -1,0 +1,264 @@
+// Dispatch engine: every event goes to router; router may escalate to super; super's decision is final.
+// Router and super never touch data. This file is the fixed program that reads tables to build their
+// input and executes their decisions (write messages, create/retire agents, add/remove triggers, dispatch).
+import type { Database } from "bun:sqlite";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { AgentManager } from "./agents.ts";
+import { now, type MessageRow } from "./db.ts";
+import { chat, modelConfig, parseJsonObject } from "./llm.ts";
+import {
+  extractSummary,
+  ROUTER_SYSTEM,
+  routerInput,
+  SUPER_SYSTEM,
+  superInput,
+  truncate,
+  type HistoryLine,
+} from "./prompts.ts";
+import type { TriggerRunner } from "./triggers.ts";
+
+export const MAX_HOPS = 20; // router/super decisions per run
+export const MAX_ESCALATIONS = 3; // escalations to super per run
+export const HISTORY_LIMIT = 100;
+export const LINE_LIMIT = 200;
+
+export interface Decision {
+  to: string;
+  message: string;
+  reason: string;
+  retire?: string[];
+  trigger_add?: { name: string; type: string; spec: any }[];
+  trigger_rm?: string[];
+}
+
+/** Model hook (overridable in tests). */
+export type ModelFn = (role: "router" | "super", system: string, input: string) => Promise<string>;
+
+export const defaultModel: ModelFn = async (role, system, input) => {
+  const cfg = modelConfig(role);
+  if (!cfg) throw new Error(`${role} model not configured (set BOBBER_${role.toUpperCase()}_URL and _MODEL)`);
+  return chat(cfg, system, input);
+};
+
+export class Engine {
+  constructor(
+    private db: Database,
+    private agents: AgentManager,
+    private triggers: TriggerRunner,
+    private sopDir: () => string,
+    private onChange: (table: string) => void,
+    private log: (s: string) => void,
+    private model: ModelFn = defaultModel,
+  ) {}
+
+  // ---------- messages ----------
+  record(m: { from: string; to: string; content?: string; summary?: string; reason?: string }): number {
+    const r = this.db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason) VALUES (?, ?, ?, ?, ?, ?)`,
+      [now(), m.from, m.to, m.content ?? "", m.summary ?? "", m.reason ?? ""],
+    );
+    this.onChange("messages");
+    return Number(r.lastInsertRowid);
+  }
+
+  private recentMessages(limit = HISTORY_LIMIT): MessageRow[] {
+    const rows = this.db.query(`SELECT * FROM messages ORDER BY id DESC LIMIT ?`).all(limit) as MessageRow[];
+    return rows.reverse();
+  }
+
+  private history(msgs: MessageRow[], limit?: number): HistoryLine[] {
+    const sel = limit ? msgs.slice(-limit) : msgs;
+    return sel.map((m) => ({
+      from: m.from,
+      to: m.to,
+      text: truncate(m.summary || m.content || (m.to === "stop" ? "(stop)" : ""), LINE_LIMIT) || `(${m.reason})`,
+    }));
+  }
+
+  private sopText(): string {
+    const p = join(this.sopDir(), "sop.md");
+    return existsSync(p) ? readFileSync(p, "utf8").trim() : "(sop.md missing)";
+  }
+
+  // ---------- entry ----------
+  /**
+   * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
+   */
+  emit(from: string, content: string): number {
+    const id = this.record({ from, to: "router", content, summary: truncate(content, LINE_LIMIT) });
+    this.run().catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
+    return id;
+  }
+
+  private async run(): Promise<void> {
+    // Loop: route → (maybe super) → execute → if dispatched to an agent, wait for its reply and route again.
+    let escalations = 0;
+    for (let hop = 1; ; hop++) {
+      const msgs = this.recentMessages();
+      let d: Decision;
+      let by: "router" | "super" = "router";
+      if (hop > MAX_HOPS) {
+        d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
+      } else {
+        d = await this.callRouter(msgs, hop);
+      }
+      if (d.to === "super") {
+        escalations++;
+        this.record({ from: "router", to: "super", content: d.message, reason: d.reason });
+        if (escalations > MAX_ESCALATIONS) {
+          d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
+        } else {
+          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations);
+        }
+        by = "super";
+      }
+      const res = await this.execute(by, d, hop, escalations);
+      escalations = res.escalations;
+      if (!res.agent) return; // stop
+      await this.dispatch(res.agent, d.message);
+    }
+  }
+
+  // ---------- model calls ----------
+  private async callRouter(msgs: MessageRow[], hop: number): Promise<Decision> {
+    const running = this.agents.list();
+    const profiles = this.agents.profiles();
+    const brief = new Map(profiles.map((p) => [p.name, p.brief]));
+    const input = routerInput({
+      sop: this.sopText(),
+      running: running.map((a) => ({ name: a.name, profile: a.profile, brief: brief.get(a.profile) ?? "" })),
+      profiles,
+      hop,
+      history: this.history(msgs, HISTORY_LIMIT),
+    });
+    try {
+      return normalize(parseJsonObject(await this.model("router", ROUTER_SYSTEM, input)));
+    } catch (e) {
+      this.log(`router failed: ${(e as Error).message}`);
+      return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
+    }
+  }
+
+  private async callSuper(msgs: MessageRow[], hop: number, why: string, escalation: number): Promise<Decision> {
+    const input = superInput({
+      sop: this.sopText(),
+      profiles: this.agents.profiles(),
+      agents: this.agents.list(true),
+      triggers: this.triggers.list(),
+      hop,
+      escalation,
+      history: this.history(msgs),
+      why,
+    });
+    try {
+      const d = normalize(parseJsonObject(await this.model("super", SUPER_SYSTEM, input)));
+      if (d.to === "super") return { ...d, to: "stop", reason: `super returned "super": ${d.reason}` };
+      return d;
+    } catch (e) {
+      this.log(`super failed: ${(e as Error).message}`);
+      return { to: "stop", message: "Dispatch failed.", reason: `super failed: ${(e as Error).message}` };
+    }
+  }
+
+  // ---------- execute a decision ----------
+  /** Returns the agent name to dispatch to (or null when stopped) and updated escalation count. */
+  private async execute(
+    by: "router" | "super",
+    d: Decision,
+    hop: number,
+    escalations: number,
+  ): Promise<{ agent: string | null; escalations: number }> {
+    const notes: string[] = [];
+    if (by === "super") {
+      for (const name of d.retire ?? []) {
+        try {
+          this.agents.retire(name);
+          notes.push(`retired ${name}`);
+        } catch (e) {
+          notes.push(`retire ${name} failed: ${(e as Error).message}`);
+        }
+      }
+      for (const name of d.trigger_rm ?? []) {
+        try {
+          this.triggers.remove(name);
+          notes.push(`removed trigger ${name}`);
+        } catch (e) {
+          notes.push(`remove trigger ${name} failed: ${(e as Error).message}`);
+        }
+      }
+      for (const t of d.trigger_add ?? []) {
+        try {
+          this.triggers.add(t.name, t.type, t.spec, "super");
+          notes.push(`added trigger ${t.name}`);
+        } catch (e) {
+          notes.push(`add trigger ${t?.name} failed: ${(e as Error).message}`);
+        }
+      }
+    }
+    const reason = [d.reason, ...notes].filter(Boolean).join("; ");
+
+    if (d.to === "stop") {
+      this.record({ from: by, to: "stop", content: d.message, reason });
+      return { agent: null, escalations };
+    }
+
+    let agentName: string | null = null;
+    let problem = "";
+    if (d.to.startsWith("new:")) {
+      try {
+        agentName = this.agents.add({ profile: d.to.slice(4), createdBy: by }).name;
+      } catch (e) {
+        problem = (e as Error).message;
+      }
+    } else {
+      const row = this.agents.get(d.to);
+      if (row?.status === "active") agentName = row.name;
+      else problem = row ? `agent ${d.to} is retired` : `unknown target "${d.to}"`;
+    }
+
+    if (!agentName) {
+      // Invalid target: router's mistake goes to super; super's mistake stops the run.
+      if (by === "router") {
+        escalations++;
+        this.record({ from: "router", to: "super", content: d.message, reason: `${reason}; ${problem}` });
+        const sd =
+          escalations > MAX_ESCALATIONS
+            ? { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` }
+            : await this.callSuper(this.recentMessages(), hop, problem, escalations);
+        return this.execute("super", sd, hop, escalations);
+      }
+      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}` });
+      return { agent: null, escalations };
+    }
+
+    this.record({ from: by, to: `agent:${agentName}`, content: d.message, reason });
+    return { agent: agentName, escalations };
+  }
+
+  private async dispatch(agent: string, message: string) {
+    let reply: string;
+    try {
+      reply = await this.agents.prompt(agent, message);
+    } catch (e) {
+      reply = `[error] agent ${agent} failed: ${(e as Error).message}\n[summary] failed: ${truncate((e as Error).message, 80)}`;
+      this.log(`agent ${agent} failed: ${(e as Error).message}`);
+    }
+    this.record({ from: `agent:${agent}`, to: "router", content: reply, summary: extractSummary(reply) });
+  }
+}
+
+function normalize(o: any): Decision {
+  if (!o || typeof o.to !== "string" || !o.to.trim()) throw new Error("decision has no 'to'");
+  let to = o.to.trim();
+  if (to.startsWith("agent:")) to = to.slice(6);
+  if (["stop", "super"].includes(to.toLowerCase())) to = to.toLowerCase();
+  return {
+    to,
+    message: typeof o.message === "string" ? o.message : "",
+    reason: typeof o.reason === "string" ? o.reason : "",
+    retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,
+    trigger_add: Array.isArray(o.trigger_add) ? o.trigger_add : undefined,
+    trigger_rm: Array.isArray(o.trigger_rm) ? o.trigger_rm.map(String) : undefined,
+  };
+}

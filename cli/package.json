@@ -1,0 +1,17 @@
+{
+  "name": "bobber",
+  "version": "0.1.0",
+  "description": "Always-on multi-agent runtime: SOP + router/super dispatch + ACP agents.",
+  "type": "module",
+  "bin": {
+    "bobber": "./src/main.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.6.0"
+  }
+}

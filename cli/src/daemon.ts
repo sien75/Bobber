@@ -1,0 +1,233 @@
+// The daemon: one per instance. Runs triggers, the dispatch engine, ACP agents, and hosts the user's index.html.
+import type { ServerWebSocket } from "bun";
+import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { AgentManager } from "./agents.ts";
+import { execExternalSql, openDb } from "./db.ts";
+import { defaultModel, Engine, type ModelFn } from "./engine.ts";
+import { CLIENT_JS } from "./frontend-client.ts";
+import { loadEnvFile, parseDuration, paths, readConfig, type InstanceConfig } from "./instance.ts";
+import { TriggerRunner } from "./triggers.ts";
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".pdf": "application/pdf",
+};
+
+function safeJoin(root: string, rel: string): string | null {
+  const p = normalize(join(root, decodeURIComponent(rel)));
+  const r = resolve(root);
+  return p === r || p.startsWith(r + sep) ? p : null;
+}
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+}
+
+export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
+  loadEnvFile();
+  const p = paths(name);
+  let cfg: InstanceConfig = readConfig(name);
+  const log = (s: string) => {
+    const line = `[${new Date().toISOString()}] ${s}\n`;
+    try {
+      appendFileSync(p.daemonLog, line);
+    } catch {}
+  };
+
+  const db = openDb(p.db);
+  const sockets = new Set<ServerWebSocket<unknown>>();
+  const broadcast = (tables: string[]) => {
+    if (!tables.length) return;
+    const msg = JSON.stringify({ type: "table", data: { tables } });
+    for (const ws of sockets) ws.send(msg);
+  };
+
+  const agents = new AgentManager(db, name, () => cfg, (a) => p.agentLog(a), (t) => broadcast([t]));
+  let engine!: Engine;
+  const triggers = new TriggerRunner(
+    db,
+    () => cfg.sop,
+    (tname, text) => {
+      log(`trigger ${tname} fired`);
+      engine.emit(`trigger:${tname}`, text);
+    },
+    log,
+  );
+  engine = new Engine(db, agents, triggers, () => cfg.sop, (t) => broadcast([t]), log, opts.model ?? defaultModel);
+  triggers.reload();
+
+  const idleTimer = setInterval(() => {
+    try {
+      const ms = cfg.idleRetire && cfg.idleRetire !== "0" ? parseDuration(cfg.idleRetire) : 0;
+      const r = agents.retireIdle(ms);
+      if (r.length) log(`idle-retired: ${r.join(", ")}`);
+    } catch (e) {
+      log(`idle check failed: ${(e as Error).message}`);
+    }
+  }, 60_000);
+
+  const sqlOp = (sql: string, params: unknown[]) => {
+    const res = execExternalSql(db, sql, params);
+    broadcast(res.tables);
+    return res;
+  };
+
+  async function api(path: string, req: Request): Promise<Response> {
+    const body: any = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+    const q = new URL(req.url).searchParams;
+    switch (path) {
+      case "health":
+        return json({ ok: true, instance: name, pid: process.pid, port: cfg.port });
+      case "sql":
+        return json(sqlOp(String(body.sql ?? ""), body.params ?? []));
+      case "emit": {
+        const text = String(body.text ?? "").trim();
+        if (!text) throw new Error("empty text");
+        const from = /^(user|instance|agent):[\w-]+$/.test(body.from ?? "") ? body.from : "user:cli";
+        return json({ id: engine.emit(from, text) });
+      }
+      case "agent/add":
+        return json(agents.add({ profile: body.profile, name: body.name, cmd: body.cmd, cwd: body.cwd, createdBy: body.createdBy || "user" }));
+      case "agent/retire":
+        agents.retire(String(body.name));
+        return json({ ok: true });
+      case "agent/ls":
+        return json(agents.list(q.get("all") === "1"));
+      case "trigger/add":
+        triggers.add(String(body.name), String(body.type), body.spec, body.createdBy || "user");
+        broadcast(["triggers"]);
+        return json({ ok: true });
+      case "trigger/rm":
+        triggers.remove(String(body.name));
+        broadcast(["triggers"]);
+        return json({ ok: true });
+      case "trigger/ls":
+        return json(triggers.list());
+      case "reload":
+        cfg = readConfig(name);
+        triggers.reload();
+        log("reloaded");
+        return json({ ok: true });
+      case "shutdown":
+        setTimeout(() => shutdown(), 50);
+        return json({ ok: true });
+    }
+    return json({ error: `unknown api: ${path}` }, 404);
+  }
+
+  function serveStatic(pathname: string): Response {
+    const rel = pathname === "/" ? "index.html" : pathname.slice(1);
+    const file = safeJoin(cfg.sop, rel);
+    if (!file || !existsSync(file) || !statSync(file).isFile()) {
+      if (pathname === "/")
+        return new Response(
+          `Bobber instance "${name}" is running. No index.html in ${cfg.sop}.\n`,
+          { headers: { "content-type": "text/plain; charset=utf-8" } },
+        );
+      return new Response("not found", { status: 404 });
+    }
+    const ext = extname(file).toLowerCase();
+    if (ext === ".html") {
+      let html = readFileSync(file, "utf8");
+      const tag = `<script src="/__bobber/client.js"></script>`;
+      html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`) : tag + "\n" + html;
+      return new Response(html, { headers: { "content-type": MIME[".html"]!, "cache-control": "no-store" } });
+    }
+    return new Response(Bun.file(file), { headers: { "content-type": MIME[ext] ?? "application/octet-stream" } });
+  }
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: cfg.port,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const pathname = url.pathname;
+      try {
+        if (pathname === "/__bobber/ws") {
+          if (srv.upgrade(req)) return undefined as any;
+          return new Response("upgrade failed", { status: 400 });
+        }
+        if (pathname === "/__bobber/client.js")
+          return new Response(CLIENT_JS, { headers: { "content-type": MIME[".js"]!, "cache-control": "no-store" } });
+        if (pathname.startsWith("/__bobber/api/")) return await api(pathname.slice("/__bobber/api/".length), req);
+        if (pathname.startsWith("/__bobber/files/")) {
+          const f = safeJoin(p.files, pathname.slice("/__bobber/files/".length));
+          if (!f || !existsSync(f)) return new Response("not found", { status: 404 });
+          return new Response(Bun.file(f));
+        }
+        if (pathname.startsWith("/hooks/")) {
+          const tname = triggers.webhookFor(pathname.slice("/hooks/".length));
+          if (!tname) return new Response("no webhook trigger for this path", { status: 404 });
+          const text = (await req.text()).trim() || `webhook ${tname} called`;
+          triggers.fireNow(tname, text);
+          return json({ ok: true });
+        }
+        return serveStatic(pathname);
+      } catch (e) {
+        return json({ error: (e as Error).message }, 400);
+      }
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+      async message(ws, raw) {
+        let msg: any;
+        try {
+          msg = JSON.parse(String(raw));
+        } catch {
+          return;
+        }
+        const reply = (result: unknown, error?: string) => ws.send(JSON.stringify({ id: msg.id, result, error }));
+        try {
+          if (msg.op === "sql") reply(sqlOp(String(msg.sql ?? ""), msg.params ?? []));
+          else if (msg.op === "send") {
+            const text = String(msg.text ?? "").trim();
+            if (!text) throw new Error("empty text");
+            reply({ id: engine.emit("user:fe", text) });
+          } else reply(null, `unknown op: ${msg.op}`);
+        } catch (e) {
+          reply(null, (e as Error).message);
+        }
+      },
+    },
+  });
+
+  writeFileSync(p.pid, String(process.pid));
+  log(`daemon started: instance=${name} pid=${process.pid} http://127.0.0.1:${server.port} sop=${cfg.sop}`);
+
+  let stopping = false;
+  function shutdown() {
+    if (stopping) return;
+    stopping = true;
+    log("daemon stopping");
+    clearInterval(idleTimer);
+    triggers.stop();
+    agents.stopAll();
+    server.stop(true);
+    db.close();
+    try {
+      rmSync(p.pid);
+    } catch {}
+    process.exit(0);
+  }
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  return { server, engine, agents, triggers, shutdown };
+}

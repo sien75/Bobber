@@ -1,0 +1,175 @@
+// Minimal ACP (Agent Client Protocol) client over stdio JSON-RPC.
+// Bobber is the client: it starts the agent process, opens one long-lived session and sends prompts.
+import { spawn, type ChildProcess } from "node:child_process";
+import { createWriteStream, type WriteStream } from "node:fs";
+import { createInterface } from "node:readline";
+
+type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
+
+export interface AcpOptions {
+  cmd: string; // shell command, e.g. "agy acp"
+  cwd: string;
+  env: Record<string, string>;
+  logFile: string;
+  requestTimeoutMs?: number;
+}
+
+export class AcpAgent {
+  private proc: ChildProcess | null = null;
+  private nextId = 1;
+  private pending = new Map<number, Pending>();
+  private sessionId: string | null = null;
+  private buffer = "";
+  private log: WriteStream;
+  private exited = false;
+  private exitError: Error | null = null;
+
+  constructor(private opts: AcpOptions) {
+    this.log = createWriteStream(opts.logFile, { flags: "a" });
+  }
+
+  get alive(): boolean {
+    return !!this.proc && !this.exited;
+  }
+
+  private logLine(s: string) {
+    this.log.write(`[${new Date().toISOString()}] ${s}\n`);
+  }
+
+  async start(): Promise<void> {
+    this.logLine(`starting: ${this.opts.cmd} (cwd=${this.opts.cwd})`);
+    const proc = spawn("sh", ["-c", this.opts.cmd], {
+      cwd: this.opts.cwd,
+      env: { ...process.env, ...this.opts.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.proc = proc;
+    proc.stderr!.on("data", (d) => this.log.write(d));
+    proc.on("exit", (code, signal) => {
+      this.exited = true;
+      this.exitError = new Error(`agent process exited (code=${code}, signal=${signal})`);
+      this.logLine(this.exitError.message);
+      for (const p of this.pending.values()) p.reject(this.exitError);
+      this.pending.clear();
+    });
+    proc.on("error", (e) => {
+      this.exited = true;
+      this.exitError = e;
+      this.logLine(`spawn error: ${e.message}`);
+      for (const p of this.pending.values()) p.reject(e);
+      this.pending.clear();
+    });
+    const rl = createInterface({ input: proc.stdout! });
+    rl.on("line", (line) => this.onLine(line));
+
+    await this.request("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: { name: "bobber", version: "0.1.0" },
+    });
+    const res = await this.request("session/new", { cwd: this.opts.cwd, mcpServers: [] });
+    this.sessionId = res?.sessionId;
+    if (!this.sessionId) throw new Error("session/new returned no sessionId");
+    this.logLine(`session: ${this.sessionId}`);
+  }
+
+  /** Send one prompt turn; resolves with the agent's full text reply. */
+  async prompt(text: string): Promise<string> {
+    if (!this.sessionId) throw new Error("agent not started");
+    this.buffer = "";
+    this.logLine(`>>> prompt (${text.length} chars)`);
+    const res = await this.request("session/prompt", {
+      sessionId: this.sessionId,
+      prompt: [{ type: "text", text }],
+    }, 0);
+    const reply = this.buffer;
+    this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason})`);
+    return reply;
+  }
+
+  stop() {
+    if (this.proc && !this.exited) {
+      this.logLine("stopping");
+      this.proc.kill("SIGTERM");
+    }
+    this.log.end();
+  }
+
+  private send(obj: unknown) {
+    if (!this.proc || this.exited) throw this.exitError ?? new Error("agent not running");
+    this.proc.stdin!.write(JSON.stringify(obj) + "\n");
+  }
+
+  private request(method: string, params: unknown, timeoutMs?: number): Promise<any> {
+    const id = this.nextId++;
+    const t = timeoutMs ?? this.opts.requestTimeoutMs ?? 120_000;
+    return new Promise((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      if (t > 0) {
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`ACP ${method} timed out after ${t}ms`));
+        }, t);
+      }
+      this.pending.set(id, {
+        resolve: (v) => (timer && clearTimeout(timer), resolve(v)),
+        reject: (e) => (timer && clearTimeout(timer), reject(e)),
+      });
+      try {
+        this.send({ jsonrpc: "2.0", id, method, params });
+      } catch (e) {
+        this.pending.delete(id);
+        reject(e as Error);
+      }
+    });
+  }
+
+  private onLine(line: string) {
+    if (!line.trim()) return;
+    let msg: any;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      this.logLine(`non-JSON stdout: ${line.slice(0, 500)}`);
+      return;
+    }
+    // Response to our request
+    if (msg.id !== undefined && msg.method === undefined) {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) p.reject(new Error(`ACP error ${msg.error.code}: ${msg.error.message}`));
+      else p.resolve(msg.result);
+      return;
+    }
+    // Notification
+    if (msg.method === "session/update") {
+      const u = msg.params?.update;
+      if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
+        this.buffer += u.content.text;
+      }
+      return;
+    }
+    // Request from agent
+    if (msg.id !== undefined && msg.method) this.onAgentRequest(msg.id, msg.method, msg.params);
+  }
+
+  private onAgentRequest(id: number | string, method: string, params: any) {
+    if (method === "session/request_permission") {
+      // Permission requests are allowed by default (no approval flow in this version).
+      const options: any[] = params?.options ?? [];
+      const pick =
+        options.find((o) => o.kind === "allow_always") ??
+        options.find((o) => o.kind === "allow_once") ??
+        options.find((o) => String(o.kind).startsWith("allow")) ??
+        options[0];
+      this.logLine(`permission auto-allowed: ${params?.toolCall?.title ?? ""} -> ${pick?.optionId}`);
+      const result = pick
+        ? { outcome: { outcome: "selected", optionId: pick.optionId } }
+        : { outcome: { outcome: "cancelled" } };
+      this.send({ jsonrpc: "2.0", id, result });
+      return;
+    }
+    this.send({ jsonrpc: "2.0", id, error: { code: -32601, message: `method not supported: ${method}` } });
+  }
+}

@@ -1,0 +1,57 @@
+// window.bobber, injected into the user's index.html. Plain JS served at /__bobber/client.js.
+export const CLIENT_JS = `(() => {
+  const listeners = {};
+  const pending = new Map();
+  let nextId = 1;
+  let ws = null;
+  let queue = [];
+  let readyResolve;
+  const ready = new Promise((r) => (readyResolve = r));
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(proto + "//" + location.host + "/__bobber/ws");
+    ws.onopen = () => {
+      const q = queue; queue = [];
+      q.forEach((m) => ws.send(m));
+      readyResolve();
+      emit("open", {});
+    };
+    ws.onmessage = (ev) => {
+      let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id); pending.delete(msg.id);
+        msg.error ? p.reject(new Error(msg.error)) : p.resolve(msg.result);
+        return;
+      }
+      if (msg.type) emit(msg.type, msg.data);
+    };
+    ws.onclose = () => { emit("close", {}); setTimeout(connect, 1000); };
+  }
+
+  function emit(type, data) { (listeners[type] || []).slice().forEach((cb) => { try { cb(data); } catch (e) { console.error(e); } }); }
+
+  function call(op, args) {
+    const id = nextId++;
+    const raw = JSON.stringify({ id, op, ...args });
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      if (ws && ws.readyState === 1) ws.send(raw); else queue.push(raw);
+    });
+  }
+
+  window.bobber = {
+    ready,
+    /** Read/write tables. Built-in tables (agents, messages, triggers) are read-only. */
+    sql: (sql, params) => call("sql", { sql, params: params || [] }),
+    /** Send text to the router as a user:fe event. */
+    send: (text) => call("send", { text }),
+    /** Events: "table" ({tables: [...]}) when tables are written; "open" / "close" for the connection. */
+    on: (type, cb) => { (listeners[type] = listeners[type] || []).push(cb); return () => window.bobber.off(type, cb); },
+    off: (type, cb) => { listeners[type] = (listeners[type] || []).filter((f) => f !== cb); },
+    /** URL for a file stored with "bobber file put". */
+    fileUrl: (path) => "/__bobber/files/" + String(path).replace(/^\\/?files\\//, "").split("/").map(encodeURIComponent).join("/"),
+  };
+  connect();
+})();
+`;

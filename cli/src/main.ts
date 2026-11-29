@@ -1,0 +1,362 @@
+#!/usr/bin/env bun
+// bobber CLI. Instance management works locally; everything else talks to the instance's daemon over HTTP.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
+import {
+  bobberHome,
+  createInstance,
+  listInstances,
+  loadEnvFile,
+  paths,
+  readConfig,
+  readPid,
+  removeInstance,
+  resolveInstance,
+} from "./instance.ts";
+import { TEMPLATE } from "./template.ts";
+
+const VERSION = "0.1.0";
+
+const HELP = `bobber ${VERSION} — always-on multi-agent runtime
+
+Instances
+  bobber init <dir>                         scaffold an SOP dir (sop.md, agent-worker.md, index.html)
+  bobber create <name> --sop <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
+  bobber ls [--json]
+  bobber rm <name>
+  bobber up <name> | down <name> | reload <name>
+
+Inside an instance (--instance <name> or BOBBER_INSTANCE)
+  bobber emit "<text>"                      send an event to the router (supports cross-instance --instance)
+  bobber sql "<SQL>" [--params '<json array>']
+  bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
+  bobber trigger add <name> --type interval --every 5m --command "<cmd>"
+  bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"]
+  bobber trigger add <name> --type webhook --path <path>      (POST http://127.0.0.1:<port>/hooks/<path>)
+  bobber trigger add <name> --type watch --path <file-or-dir>
+  bobber trigger ls | rm <name>
+  bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>]
+  bobber agent ls [--all] | retire <name>
+  bobber log [--agent <name>] [-f]
+  bobber --version
+`;
+
+// ---------- args ----------
+interface Args {
+  _: string[];
+  flags: Record<string, string | boolean | string[]>;
+}
+const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground"]);
+
+function parseArgs(argv: string[]): Args {
+  const out: Args = { _: [], flags: {} };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--") {
+      out._.push(...argv.slice(i + 1));
+      break;
+    }
+    const m = /^--?([\w-]+)(?:=(.*))?$/.exec(a);
+    if (m && !/^-\d/.test(a)) {
+      const key = m[1]!;
+      let val: string | boolean;
+      if (m[2] !== undefined) val = m[2];
+      else if (BOOL_FLAGS.has(key)) val = true;
+      else {
+        const next = argv[i + 1];
+        if (next === undefined) throw new Error(`missing value for --${key}`);
+        val = next;
+        i++;
+      }
+      const prev = out.flags[key];
+      if (prev !== undefined && typeof prev !== "boolean" && typeof val === "string")
+        out.flags[key] = Array.isArray(prev) ? [...prev, val] : [prev, val];
+      else out.flags[key] = val;
+    } else out._.push(a);
+  }
+  return out;
+}
+
+function str(a: Args, key: string): string | undefined {
+  const v = a.flags[key];
+  if (v === undefined || typeof v === "boolean") return undefined;
+  return Array.isArray(v) ? v[v.length - 1] : v;
+}
+
+function need<T>(v: T | undefined, what: string): T {
+  if (v === undefined || v === "") throw new Error(`missing ${what}`);
+  return v;
+}
+
+// ---------- daemon client ----------
+async function call(instance: string, path: string, body?: unknown): Promise<any> {
+  const cfg = readConfig(instance);
+  let res: Response;
+  try {
+    res = await fetch(`http://127.0.0.1:${cfg.port}/__bobber/api/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(`daemon for "${instance}" is not running (bobber up ${instance})`);
+  }
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || data?.error) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function createdBy(): string {
+  return process.env.BOBBER_AGENT ? `agent:${process.env.BOBBER_AGENT}` : "user";
+}
+
+function inAgent(): boolean {
+  return !!process.env.BOBBER_AGENT;
+}
+
+function print(data: unknown) {
+  console.log(typeof data === "string" ? data : JSON.stringify(data, null, 2));
+}
+
+// ---------- commands ----------
+async function up(name: string, foreground: boolean) {
+  readConfig(name);
+  if (readPid(name)) {
+    console.log(`already running: ${name}`);
+    return;
+  }
+  if (foreground) {
+    const { runDaemon } = await import("./daemon.ts");
+    await runDaemon(name);
+    return;
+  }
+  loadEnvFile();
+  for (const role of ["ROUTER", "SUPER"]) {
+    if (!process.env[`BOBBER_${role}_URL`] || !process.env[`BOBBER_${role}_MODEL`])
+      console.warn(`warning: BOBBER_${role}_URL / BOBBER_${role}_MODEL not set (env or ${join(bobberHome(), ".env")})`);
+  }
+  const p = paths(name);
+  mkdirSync(p.logs, { recursive: true });
+  const out = openSync(p.daemonLog, "a");
+  const child = spawn(process.execPath, [import.meta.path, "__daemon", name], {
+    detached: true,
+    stdio: ["ignore", out, out],
+    env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
+  });
+  child.unref();
+  const cfg = readConfig(name);
+  for (let i = 0; i < 50; i++) {
+    await Bun.sleep(100);
+    try {
+      await call(name, "health");
+      console.log(`up: ${name}  http://127.0.0.1:${cfg.port}  (pid ${readPid(name) ?? child.pid})`);
+      return;
+    } catch {}
+  }
+  throw new Error(`daemon did not start; see ${p.daemonLog}`);
+}
+
+async function down(name: string) {
+  const pid = readPid(name);
+  if (!pid) {
+    console.log(`not running: ${name}`);
+    return;
+  }
+  try {
+    await call(name, "shutdown", {});
+  } catch {
+    process.kill(pid, "SIGTERM");
+  }
+  for (let i = 0; i < 50; i++) {
+    await Bun.sleep(100);
+    if (!readPid(name)) break;
+  }
+  console.log(`down: ${name}`);
+}
+
+function filePut(instance: string, src: string): string {
+  const abs = resolve(src);
+  if (!existsSync(abs)) throw new Error(`file not found: ${src}`);
+  const data = readFileSync(abs);
+  const hash = createHash("sha256").update(data).digest("hex").slice(0, 6);
+  const ext = extname(abs);
+  const base = basename(abs, ext).replace(/[^\w.-]+/g, "_") || "file";
+  const stored = `${base}-${hash}${ext}`;
+  const dir = paths(instance).files;
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(abs, join(dir, stored));
+  return stored;
+}
+
+function init(dir: string) {
+  const abs = resolve(dir);
+  mkdirSync(abs, { recursive: true });
+  for (const [f, content] of Object.entries(TEMPLATE)) {
+    const p = join(abs, f);
+    if (existsSync(p)) {
+      console.log(`skip (exists): ${p}`);
+      continue;
+    }
+    writeFileSync(p, content);
+    console.log(`created: ${p}`);
+  }
+}
+
+async function main(argv: string[]) {
+  const a = parseArgs(argv);
+  const [cmd, ...rest] = a._;
+  if (a.flags.version || a.flags.v) return print(VERSION);
+  if (!cmd || cmd === "help" || a.flags.help || a.flags.h) return print(HELP);
+
+  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init"]);
+  if (inAgent() && instanceCmds.has(cmd)) throw new Error(`"${cmd}" is not available inside an agent`);
+
+  switch (cmd) {
+    case "__daemon": {
+      const { runDaemon } = await import("./daemon.ts");
+      await runDaemon(need(rest[0], "instance name"));
+      return;
+    }
+    case "init":
+      return init(need(rest[0], "<dir>"));
+    case "create": {
+      const name = need(rest[0], "<name>");
+      const cfg = createInstance(name, need(str(a, "sop"), "--sop <dir>"), {
+        port: str(a, "port") ? Number(str(a, "port")) : undefined,
+        cmd: str(a, "cmd"),
+        cwd: str(a, "cwd"),
+      });
+      console.log(`created: ${name}  sop=${cfg.sop}  port=${cfg.port}  agent cmd="${cfg.agentDefaults.cmd}"`);
+      return;
+    }
+    case "ls": {
+      const items = listInstances().map((n) => {
+        const c = readConfig(n);
+        const pid = readPid(n);
+        const sopFile = join(c.sop, "sop.md");
+        const brief = existsSync(sopFile)
+          ? readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? ""
+          : "";
+        return { name: n, status: pid ? "up" : "down", pid, url: `http://127.0.0.1:${c.port}`, sop: c.sop, brief };
+      });
+      if (a.flags.json) return print(items);
+      const rows = items.map(
+        (x) => `${x.name}\t${x.pid ? `up (pid ${x.pid})` : "down"}\t${x.url}\t${x.sop}${x.brief ? `\t${x.brief}` : ""}`,
+      );
+      console.log(rows.join("\n") || "(no instances)");
+      return;
+    }
+    case "rm": {
+      const name = need(rest[0], "<name>");
+      await down(name);
+      removeInstance(name);
+      console.log(`removed: ${name}`);
+      return;
+    }
+    case "up":
+      return up(need(rest[0], "<name>"), !!a.flags.foreground);
+    case "down":
+      return down(need(rest[0], "<name>"));
+    case "reload": {
+      const name = need(rest[0], "<name>");
+      await call(name, "reload", {});
+      console.log(`reloaded: ${name}`);
+      return;
+    }
+    case "emit": {
+      const inst = str(a, "instance") || resolveInstance();
+      const text = need(rest.join(" ").trim() || undefined, '"<text>"');
+      const from = inAgent()
+        ? (process.env.BOBBER_INSTANCE ? `instance:${process.env.BOBBER_INSTANCE}` : `agent:${process.env.BOBBER_AGENT}`)
+        : "user:cli";
+      const r = await call(inst, "emit", { text, from });
+      console.log(r.id);
+      return;
+    }
+    case "sql": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sql = need(rest.join(" ").trim() || undefined, '"<SQL>"');
+      const params = str(a, "params") ? JSON.parse(str(a, "params")!) : [];
+      const r = await call(inst, "sql", { sql, params });
+      print(r.rows ?? { changes: r.changes });
+      return;
+    }
+    case "file": {
+      const inst = resolveInstance(str(a, "instance"));
+      if (rest[0] !== "put") throw new Error("usage: bobber file put <path>");
+      const stored = filePut(inst, need(rest[1], "<path>"));
+      console.log(a.flags.abs ? join(paths(inst).files, stored) : stored);
+      return;
+    }
+    case "trigger": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sub = rest[0];
+      if (sub === "ls") return print(await call(inst, "trigger/ls"));
+      if (sub === "rm") {
+        await call(inst, "trigger/rm", { name: need(rest[1], "<name>") });
+        return console.log("removed");
+      }
+      if (sub === "add") {
+        const name = need(rest[1], "<name>");
+        const type = need(str(a, "type"), "--type");
+        let spec: any;
+        if (type === "interval") spec = { every: need(str(a, "every"), "--every"), command: need(str(a, "command"), "--command") };
+        else if (type === "cron") spec = { expr: need(str(a, "expr"), "--expr"), ...(str(a, "text") ? { text: str(a, "text") } : {}) };
+        else if (type === "webhook" || type === "watch") spec = { path: need(str(a, "path"), "--path") };
+        else throw new Error(`invalid --type: ${type}`);
+        if (type === "watch") spec.path = resolve(spec.path);
+        await call(inst, "trigger/add", { name, type, spec, createdBy: createdBy() });
+        return console.log(`added trigger: ${name}`);
+      }
+      throw new Error("usage: bobber trigger add|ls|rm");
+    }
+    case "agent": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sub = rest[0];
+      if (sub === "ls") return print(await call(inst, `agent/ls${a.flags.all ? "?all=1" : ""}`));
+      if ((sub === "retire" || sub === "add") && inAgent()) {
+        throw new Error(`"agent ${sub}" is not available inside an agent`);
+      }
+      if (sub === "retire") {
+        await call(inst, "agent/retire", { name: need(rest[1], "<name>") });
+        return console.log("retired");
+      }
+      if (sub === "add") {
+        const r = await call(inst, "agent/add", {
+          profile: need(str(a, "profile"), "--profile"),
+          name: str(a, "name"),
+          cmd: str(a, "cmd"),
+          cwd: str(a, "cwd") ? resolve(str(a, "cwd")!) : undefined,
+          createdBy: createdBy(),
+        });
+        return console.log(r.name);
+      }
+      throw new Error("usage: bobber agent add|ls|retire");
+    }
+    case "log": {
+      const inst = resolveInstance(str(a, "instance"));
+      const p = paths(inst);
+      const file = str(a, "agent") ? p.agentLog(str(a, "agent")!) : p.daemonLog;
+      if (!existsSync(file)) throw new Error(`no log yet: ${file}`);
+      const follow = a.flags.f || a.flags.follow;
+      const child = spawn("tail", follow ? ["-n", "200", "-f", file] : ["-n", "200", file], { stdio: "inherit" });
+      await new Promise((r) => child.on("exit", r));
+      return;
+    }
+  }
+  throw new Error(`unknown command: ${cmd}\n\n${HELP}`);
+}
+
+main(process.argv.slice(2)).catch((e) => {
+  console.error(`bobber: ${(e as Error).message}`);
+  process.exit(1);
+});

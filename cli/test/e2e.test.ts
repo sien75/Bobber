@@ -1,0 +1,235 @@
+// End-to-end: real CLI + real daemon process + mock model endpoint + mock ACP agent.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { startMockLlm } from "./fixtures/mock-llm.ts";
+
+const CLI = resolve(import.meta.dir, "../src/main.ts");
+const MOCK_AGENT = resolve(import.meta.dir, "fixtures/mock-agent.ts");
+const home = mkdtempSync(join(tmpdir(), "bobber-test-"));
+const sopDir = join(home, "flow");
+const llm = startMockLlm();
+const INST = "t1";
+let port = 0;
+
+const env = {
+  ...process.env,
+  BOBBER_HOME: home,
+  BOBBER_INSTANCE: "",
+  BOBBER_AGENT: "",
+  BOBBER_ROUTER_URL: llm.url,
+  BOBBER_ROUTER_MODEL: "mock-router",
+  BOBBER_SUPER_URL: llm.url,
+  BOBBER_SUPER_MODEL: "mock-super",
+  BOBBER_TEST_CLI: CLI,
+};
+
+function cli(...args: string[]) {
+  const r = Bun.spawnSync(["bun", CLI, ...args], { env });
+  return { code: r.exitCode, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() };
+}
+function ok(...args: string[]) {
+  const r = cli(...args);
+  if (r.code !== 0) throw new Error(`bobber ${args.join(" ")} -> ${r.code}: ${r.err}`);
+  return r.out;
+}
+function sql(q: string): any[] {
+  return JSON.parse(ok("sql", q, "--instance", INST));
+}
+async function waitFor<T>(fn: () => T | undefined | null | false, ms = 15000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      const v = fn();
+      if (v) return v;
+    } catch {}
+    if (Date.now() > end) throw new Error("timeout waiting for condition");
+    await Bun.sleep(100);
+  }
+}
+function msgsSince(startId: string | number) {
+  return sql(`SELECT id, "from", "to", content, summary, reason FROM messages WHERE id >= ${Number(startId)} ORDER BY id`);
+}
+const ended = (startId: string | number, to = "stop") => () => {
+  const m = msgsSince(startId);
+  return m.length && m[m.length - 1].to === to ? m : null;
+};
+
+beforeAll(async () => {
+  ok("init", sopDir);
+  writeFileSync(join(sopDir, "agent-worker.md"), "Worker: handles requests.\nDo the task.");
+  ok("create", INST, "--sop", sopDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
+  // port 0 is not usable for a fixed URL; pick a free one
+  const cfgPath = join(home, "instances", INST, "config.json");
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+  port = probe.port!;
+  probe.stop(true);
+  cfg.port = port;
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  ok("up", INST);
+});
+
+afterAll(() => {
+  cli("down", INST);
+  llm.stop();
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("ls shows the running instance", () => {
+  expect(ok("ls")).toContain("up (pid");
+});
+
+test("serves index.html with window.bobber injected", async () => {
+  const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+  expect(html).toContain('<script src="/__bobber/client.js"></script>');
+  const js = await (await fetch(`http://127.0.0.1:${port}/__bobber/client.js`)).text();
+  expect(js).toContain("window.bobber");
+});
+
+test("event -> router new:worker -> agent writes table -> router stop", async () => {
+  const chain = ok("emit", "hello world", "--instance", INST);
+  const msgs = await waitFor(ended(chain));
+  expect(msgs.map((m: any) => `${m.from}>${m.to}`)).toEqual([
+    "user:cli>router",
+    "router>agent:worker-1",
+    "agent:worker-1>router",
+    "router>stop",
+  ]);
+  expect(msgs[2].summary).toContain("bootstrap=yes");
+  const results = sql("SELECT * FROM results");
+  expect(results[0]).toMatchObject({ task: "hello world", agent: "worker-1" });
+  const agents = JSON.parse(ok("agent", "ls", "--instance", INST));
+  expect(agents[0]).toMatchObject({ name: "worker-1", profile: "worker", created_by: "router" });
+});
+
+test("second event reuses the running agent without re-bootstrapping; permission auto-allowed", async () => {
+  const chain = ok("emit", "second PERM task", "--instance", INST);
+  const msgs = await waitFor(ended(chain));
+  expect(msgs[1].to).toBe("agent:worker-1");
+  expect(msgs[2].summary).toContain("bootstrap=no");
+  expect(msgs[2].summary).toContain("perm=yes");
+});
+
+test("follow-up emit starts a new run and sees recent messages", async () => {
+  const id1 = ok("emit", "please ASK", "--instance", INST);
+  await waitFor(ended(id1));
+  const id2 = ok("emit", "REPLY yes go", "--instance", INST);
+  const after = await waitFor(ended(id2));
+  expect(after.some((m: any) => m.from === "user:cli" && m.content === "REPLY yes go")).toBe(true);
+});
+
+test("router escalates to super; super adds a trigger and dispatches", async () => {
+  const chain = ok("emit", "ESCALATE this", "--instance", INST);
+  const msgs = await waitFor(ended(chain));
+  const path = msgs.map((m: any) => `${m.from}>${m.to}`);
+  expect(path.slice(0, 3)).toEqual(["user:cli>router", "router>super", "super>agent:worker-1"]);
+  expect(msgs[2].reason).toContain("added trigger from-super");
+  const triggers = JSON.parse(ok("trigger", "ls", "--instance", INST));
+  expect(triggers.find((t: any) => t.name === "from-super")).toMatchObject({ type: "cron", created_by: "super" });
+  ok("trigger", "rm", "from-super", "--instance", INST);
+});
+
+test("invalid router target goes to super", async () => {
+  const chain = ok("emit", "BADTARGET x", "--instance", INST);
+  const msgs = await waitFor(ended(chain));
+  expect(msgs[1]).toMatchObject({ from: "router", to: "super" });
+  expect(msgs[1].reason).toContain('unknown target "ghost"');
+  expect(msgs[2].from).toBe("super");
+});
+
+test("built-in tables are read-only through sql", () => {
+  const r = cli("sql", "DELETE FROM messages", "--instance", INST);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("read-only");
+  const r2 = cli("sql", "UPDATE agents SET status = 'x'", "--instance", INST);
+  expect(r2.code).toBe(1);
+});
+
+test("file put stores name-hash", async () => {
+  const f = join(home, "report.md");
+  writeFileSync(f, "# report");
+  const stored = ok("file", "put", f, "--instance", INST);
+  expect(stored).toMatch(/^report-[0-9a-f]{6}\.md$/);
+  expect(existsSync(join(home, "instances", INST, "files", stored))).toBe(true);
+  const body = await (await fetch(`http://127.0.0.1:${port}/__bobber/files/${stored}`)).text();
+  expect(body).toBe("# report");
+});
+
+test("webhook and interval triggers fire events", async () => {
+  ok("trigger", "add", "hook", "--type", "webhook", "--path", "deploy", "--instance", INST);
+  await fetch(`http://127.0.0.1:${port}/hooks/deploy`, { method: "POST", body: "deployed v2" });
+  await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:hook' AND content = 'deployed v2'`).length);
+
+  ok("trigger", "add", "tick", "--type", "interval", "--every", "1s", "--command", "echo ping", "--instance", INST);
+  await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:tick'`).length);
+  ok("trigger", "rm", "tick", "--instance", INST);
+  ok("trigger", "rm", "hook", "--instance", INST);
+});
+
+test("websocket: sql, send, and table events", async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/__bobber/ws`);
+  const inbox: any[] = [];
+  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  await new Promise((r) => (ws.onopen = r));
+  ws.send(JSON.stringify({ id: 1, op: "sql", sql: "SELECT count(*) n FROM results" }));
+  const r1 = await waitFor(() => inbox.find((m) => m.id === 1));
+  expect(r1.result.rows[0].n).toBeGreaterThan(0);
+  ws.send(JSON.stringify({ id: 2, op: "send", text: "from the page" }));
+  const r2 = await waitFor(() => inbox.find((m) => m.id === 2));
+  expect(r2.result.id).toBeGreaterThan(0);
+  await waitFor(() => inbox.find((m) => m.type === "table" && m.data.tables.includes("messages")));
+  await waitFor(ended(r2.result.id));
+  const first = msgsSince(r2.result.id)[0];
+  expect(first.from).toBe("user:fe");
+  ws.close();
+});
+
+test("retire agent stops routing to it", async () => {
+  ok("agent", "retire", "worker-1", "--instance", INST);
+  const all = JSON.parse(ok("agent", "ls", "--all", "--instance", INST));
+  expect(all.find((a: any) => a.name === "worker-1").status).toBe("retired");
+  const chain = ok("emit", "after retire", "--instance", INST);
+  const msgs = await waitFor(ended(chain));
+  expect(msgs[1].to).toBe("agent:worker-2");
+});
+
+test("agent env pins the instance", () => {
+  const r = Bun.spawnSync(["bun", CLI, "create", "x", "--sop", sopDir], {
+    env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
+  });
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr.toString()).toContain("not available inside an agent");
+
+  for (const sub of [["agent", "add", "--profile", "worker"], ["agent", "retire", "worker-1"]]) {
+    const res = Bun.spawnSync(["bun", CLI, ...sub], {
+      env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr.toString()).toContain("not available inside an agent");
+  }
+
+  const ls = Bun.spawnSync(["bun", CLI, "agent", "ls"], {
+    env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
+  });
+  expect(ls.exitCode).toBe(0);
+
+  const lsInst = Bun.spawnSync(["bun", CLI, "ls", "--json"], {
+    env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
+  });
+  expect(lsInst.exitCode).toBe(0);
+  expect(JSON.parse(lsInst.stdout.toString())[0].name).toBe(INST);
+
+  const crossEmit = Bun.spawnSync(["bun", CLI, "emit", "cross instance ping", "--instance", INST], {
+    env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: "other-inst" },
+  });
+  expect(crossEmit.exitCode).toBe(0);
+  const emittedId = Number(crossEmit.stdout.toString().trim());
+  expect(msgsSince(emittedId)[0].from).toBe("instance:other-inst");
+});
+
+test("log shows daemon log", () => {
+  expect(ok("log", "--instance", INST)).toContain("daemon started");
+  expect(ok("log", "--agent", "worker-1", "--instance", INST)).toContain("session:");
+});

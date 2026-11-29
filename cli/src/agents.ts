@@ -1,0 +1,169 @@
+// Agent lifecycle: rows in the `agents` table, ACP processes started lazily, one prompt at a time per agent.
+import type { Database } from "bun:sqlite";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AcpAgent } from "./acp.ts";
+import { now, type AgentRow } from "./db.ts";
+import type { InstanceConfig } from "./instance.ts";
+import { agentBootstrap, type Profile } from "./prompts.ts";
+
+export function loadProfiles(sopDir: string): Profile[] {
+  if (!existsSync(sopDir)) return [];
+  return readdirSync(sopDir)
+    .filter((f) => /^agent-[\w-]+\.md$/.test(f))
+    .sort()
+    .map((f) => {
+      const text = readFileSync(join(sopDir, f), "utf8").trim();
+      const first = text.split("\n").find((l) => l.trim()) ?? "";
+      return { name: f.slice(6, -3), text, brief: first.replace(/^#+\s*/, "").trim() };
+    });
+}
+
+export class AgentManager {
+  private procs = new Map<string, AcpAgent>();
+  private queues = new Map<string, Promise<unknown>>();
+
+  constructor(
+    private db: Database,
+    private instance: string,
+    private cfg: () => InstanceConfig,
+    private logFor: (name: string) => string,
+    private onChange: (table: string) => void,
+  ) {}
+
+  profiles(): Profile[] {
+    return loadProfiles(this.cfg().sop);
+  }
+
+  get(name: string): AgentRow | null {
+    return (this.db.query(`SELECT * FROM agents WHERE name = ?`).get(name) as AgentRow) ?? null;
+  }
+
+  list(all = false): AgentRow[] {
+    return this.db
+      .query(`SELECT * FROM agents ${all ? "" : "WHERE status = 'active'"} ORDER BY created_at`)
+      .all() as AgentRow[];
+  }
+
+  add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; createdBy: string }): AgentRow {
+    const profile = this.profiles().find((p) => p.name === opts.profile);
+    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agent-${opts.profile}.md in SOP dir)`);
+    let name = opts.name;
+    if (name) {
+      if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid agent name: ${name}`);
+      if (this.get(name)) throw new Error(`agent already exists: ${name}`);
+    } else {
+      let n = 1;
+      while (this.get(`${opts.profile}-${n}`)) n++;
+      name = `${opts.profile}-${n}`;
+    }
+    const d = this.cfg().agentDefaults;
+    const ts = now();
+    this.db.run(
+      `INSERT INTO agents (name, profile, cmd, cwd, status, created_by, created_at, last_active_at)
+       VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
+      [name, opts.profile, opts.cmd || d.cmd, opts.cwd || d.cwd, opts.createdBy, ts, ts],
+    );
+    this.onChange("agents");
+    return this.get(name)!;
+  }
+
+  retire(name: string) {
+    const row = this.get(name);
+    if (!row) throw new Error(`unknown agent: ${name}`);
+    this.stopProc(name);
+    if (row.status !== "retired") {
+      this.db.run(`UPDATE agents SET status = 'retired' WHERE name = ?`, [name]);
+      this.onChange("agents");
+    }
+  }
+
+  /** Queue a prompt for an agent; agents handle one prompt at a time. */
+  prompt(name: string, message: string): Promise<string> {
+    const prev = this.queues.get(name) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.runPrompt(name, message));
+    this.queues.set(name, run);
+    return run;
+  }
+
+  private async runPrompt(name: string, message: string): Promise<string> {
+    this.markBusy(name, true);
+    try {
+      return await this.runPromptInner(name, message);
+    } finally {
+      this.markBusy(name, false);
+    }
+  }
+
+  private async runPromptInner(name: string, message: string): Promise<string> {
+    const row = this.get(name);
+    if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
+    let proc = this.procs.get(name);
+    let text = message;
+    if (!proc || !proc.alive) {
+      const profile = this.profiles().find((p) => p.name === row.profile);
+      if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
+      proc = new AcpAgent({
+        cmd: row.cmd,
+        cwd: row.cwd,
+        env: { BOBBER_INSTANCE: this.instance, BOBBER_AGENT: name },
+        logFile: this.logFor(name),
+      });
+      this.procs.set(name, proc);
+      try {
+        await proc.start();
+      } catch (e) {
+        proc.stop();
+        this.procs.delete(name);
+        throw e;
+      }
+      // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
+      text = `${agentBootstrap(name, profile.text)}\n\n# Task\n${message}`;
+    }
+    this.touch(name);
+    try {
+      return await proc.prompt(text);
+    } finally {
+      this.touch(name);
+    }
+  }
+
+  private touch(name: string) {
+    this.db.run(`UPDATE agents SET last_active_at = ? WHERE name = ?`, [now(), name]);
+  }
+
+  /** Retire active agents idle for longer than maxIdleMs (and not busy). */
+  retireIdle(maxIdleMs: number): string[] {
+    if (maxIdleMs <= 0) return [];
+    const cutoff = Date.now() - maxIdleMs;
+    const retired: string[] = [];
+    for (const a of this.list()) {
+      if (Date.parse(a.last_active_at) < cutoff && !this.isBusy(a.name)) {
+        this.retire(a.name);
+        retired.push(a.name);
+      }
+    }
+    return retired;
+  }
+
+  private busy = new Set<string>();
+  isBusy(name: string): boolean {
+    return this.busy.has(name);
+  }
+  markBusy(name: string, b: boolean) {
+    if (b) this.busy.add(name);
+    else this.busy.delete(name);
+  }
+
+  private stopProc(name: string) {
+    const p = this.procs.get(name);
+    if (p) {
+      p.stop();
+      this.procs.delete(name);
+    }
+  }
+
+  stopAll() {
+    for (const name of [...this.procs.keys()]) this.stopProc(name);
+  }
+}
