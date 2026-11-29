@@ -22,7 +22,7 @@
 4. 在仓库的 cli 目录执行：bun install && bun link
 5. 确认 ~/.bun/bin 在 PATH 里，执行 bobber --version 能输出版本号。
 6. 把仓库里的 skills/bobber 复制到我的 coding agent 对应的 skills 目录（如 ~/.agents/skills/bobber 或 ~/.claude/skills/bobber）。
-7. 创建 ~/.bobber/.env（已存在就只补缺的项）。先用通俗的话告诉我：Bobber 必须配置两个 OpenAI 兼容模型（一个快/便宜的小模型做日常分派，一个强模型做复杂兜底；两套可以共用同一个 URL 和 Key），再向我询问填入：BOBBER_ROUTER_URL、BOBBER_ROUTER_KEY、BOBBER_ROUTER_MODEL、BOBBER_SUPER_URL、BOBBER_SUPER_KEY、BOBBER_SUPER_MODEL。
+7. 创建 ~/.bobber/.env（已存在就只补缺的字段），写入这 6 个占位项：BOBBER_ROUTER_URL、BOBBER_ROUTER_KEY、BOBBER_ROUTER_MODEL、BOBBER_SUPER_URL、BOBBER_SUPER_KEY、BOBBER_SUPER_MODEL。用通俗的话告诉我：Bobber 必须配置两个 OpenAI 兼容模型（一个快/便宜的小模型做日常分派，一个强模型做复杂兜底；两套可以共用同一个 URL 和 Key），并提示我直接去 ~/.bobber/.env 文件里填写，不要在对话里发 Key。
 8. 在仓库的 cli 目录执行 bun test，确认全部通过。
 9. 告诉我安装结果，以及 skill 装到了哪些目录。
 ```

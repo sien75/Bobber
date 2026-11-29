@@ -22,7 +22,7 @@ Steps:
 4. In the repo's cli directory run: bun install && bun link
 5. Make sure ~/.bun/bin is on PATH, and that running bobber --version prints a version.
 6. Copy skills/bobber from the repo into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber).
-7. Create ~/.bobber/.env (if it exists, only fill in missing entries). Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), then ask me for: BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, BOBBER_SUPER_MODEL.
+7. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), and remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
 8. In the repo's cli directory run bun test and confirm everything passes.
 9. Tell me the install result and which directories the skill was installed into.
 ```
