@@ -13,18 +13,19 @@ Supports macOS and Linux (including WSL2).
 Copy this prompt to your coding agent (Claude Code, opencode, agy, etc.):
 
 ```text
-Please install Bobber for me. Bobber repo: https://github.com/sien75/Bobber
+Please install or upgrade Bobber for me. Bobber repo: https://github.com/sien75/Bobber
 
 Steps:
 1. Check the OS first: Bobber only supports macOS and Linux (including WSL2). If this is native Windows or another unsupported OS, stop immediately and tell me.
 2. Clone this repo to /tmp/Bobber.
-3. Check if Bun is installed (bun --version). If Bun is not installed, ask me whether to install it before running: curl -fsSL https://bun.sh/install | bash
-4. In the repo's cli directory run: bun install && bun link
-5. Make sure ~/.bun/bin is on PATH, and that running bobber --version prints a version.
-6. Copy skills/bobber from the repo into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber).
-7. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), and remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
-8. In the repo's cli directory run bun test and confirm everything passes.
-9. Tell me the install result and which directories the skill was installed into.
+3. Check if `bobber --version` is already installed locally and compare it with `version` in `/tmp/Bobber/cli/package.json`. If the local version is already the same or newer, skip reinstalling and tell me it is up to date. Otherwise, proceed to install or upgrade.
+4. Check if Bun is installed (bun --version). If Bun is not installed, ask me whether to install it before running: curl -fsSL https://bun.sh/install | bash
+5. In /tmp/Bobber/cli run: bun install && bun link
+6. Make sure ~/.bun/bin is on PATH, and that running `bobber --version` matches `/tmp/Bobber/cli/package.json`.
+7. Copy skills/bobber from /tmp/Bobber into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber), overwriting if upgrading.
+8. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), and remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
+9. In /tmp/Bobber/cli run bun test and confirm everything passes.
+10. Tell me the install/upgrade result, the active version, and which directories the skill was installed into.
 ```
 
 ---

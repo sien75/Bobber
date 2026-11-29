@@ -15,7 +15,12 @@ Which section to read:
 
 ## As an agent (`BOBBER_AGENT` is set)
 
-Focus only on your own task—the dispatcher decides what happens next. `BOBBER_INSTANCE` is already set in your environment, so `sql`, `file`, `trigger`, `agent ls`, and `log` target your instance automatically.
+Focus only on your own task—the dispatcher decides what happens next. `BOBBER_INSTANCE` is already set in your environment, so `sql`, `file`, `trigger`, and `log` target your instance automatically.
+
+When it is your turn, check recent messages first if you need context:
+```bash
+bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
+```
 
 ### Store results
 
@@ -39,8 +44,8 @@ bobber trigger add new-pr --type interval --every 5m --command "./scripts/check-
 bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly check"
 bobber trigger add deploy --type webhook --path deploy
 bobber trigger add data-watch --type watch --path ./data
-bobber trigger ls
 bobber trigger rm <name>
+bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
 ### Inspect or hand off to another instance
@@ -48,7 +53,7 @@ bobber trigger rm <name>
 ```bash
 bobber ls [--json]                              # discover running instances and their SOP briefs
 bobber emit "<text>" --instance <target-name>   # forward an event to another instance
-bobber agent ls [--all]                         # read-only check of agents in your instance
+bobber sql "SELECT * FROM agents"               # read-only check of agents in your instance
 bobber log [--agent <name>]                     # read-only check of recent logs
 ```
 
@@ -114,7 +119,7 @@ Use the right command for each stage:
   bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<text>"] --instance my-flow
   bobber trigger add <name> --type webhook --path <p> --instance my-flow
   bobber trigger add <name> --type watch --path <file-or-dir> --instance my-flow
-  bobber trigger ls | rm <name> --instance my-flow
+  bobber trigger rm <name> --instance my-flow
   ```
 - **Test & inspect**:
   ```bash
@@ -128,7 +133,7 @@ Use the right command for each stage:
   ```bash
   bobber reload my-flow             # after editing SOP files
   bobber agent add --profile <role> [--name <n>] [--cmd <cmd>] [--cwd <dir>] --instance my-flow
-  bobber agent ls [--all] | retire <name> --instance my-flow
+  bobber agent retire <name> --instance my-flow
   bobber down my-flow | rm my-flow
   ```
 

@@ -104,8 +104,6 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
       case "agent/retire":
         agents.retire(String(body.name));
         return json({ ok: true });
-      case "agent/ls":
-        return json(agents.list(q.get("all") === "1"));
       case "trigger/add":
         triggers.add(String(body.name), String(body.type), body.spec, body.createdBy || "user");
         broadcast(["triggers"]);
@@ -114,8 +112,6 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         triggers.remove(String(body.name));
         broadcast(["triggers"]);
         return json({ ok: true });
-      case "trigger/ls":
-        return json(triggers.list());
       case "reload":
         cfg = readConfig(name);
         triggers.reload();

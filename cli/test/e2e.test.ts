@@ -97,10 +97,11 @@ test("event -> router new:worker -> agent writes table -> router stop", async ()
     "agent:worker-1>router",
     "router>stop",
   ]);
+  expect(msgs[1].content).toBe("");
   expect(msgs[2].summary).toContain("bootstrap=yes");
   const results = sql("SELECT * FROM results");
   expect(results[0]).toMatchObject({ task: "hello world", agent: "worker-1" });
-  const agents = JSON.parse(ok("agent", "ls", "--instance", INST));
+  const agents = sql("SELECT * FROM agents");
   expect(agents[0]).toMatchObject({ name: "worker-1", profile: "worker", created_by: "router" });
 });
 
@@ -126,7 +127,8 @@ test("router escalates to super; super adds a trigger and dispatches", async () 
   const path = msgs.map((m: any) => `${m.from}>${m.to}`);
   expect(path.slice(0, 3)).toEqual(["user:cli>router", "router>super", "super>agent:worker-1"]);
   expect(msgs[2].reason).toContain("added trigger from-super");
-  const triggers = JSON.parse(ok("trigger", "ls", "--instance", INST));
+  expect(msgs[2].content).toBe("escalated task");
+  const triggers = sql("SELECT * FROM triggers");
   expect(triggers.find((t: any) => t.name === "from-super")).toMatchObject({ type: "cron", created_by: "super" });
   ok("trigger", "rm", "from-super", "--instance", INST);
 });
@@ -188,7 +190,7 @@ test("websocket: sql, send, and table events", async () => {
 
 test("retire agent stops routing to it", async () => {
   ok("agent", "retire", "worker-1", "--instance", INST);
-  const all = JSON.parse(ok("agent", "ls", "--all", "--instance", INST));
+  const all = sql("SELECT * FROM agents");
   expect(all.find((a: any) => a.name === "worker-1").status).toBe("retired");
   const chain = ok("emit", "after retire", "--instance", INST);
   const msgs = await waitFor(ended(chain));
@@ -210,10 +212,10 @@ test("agent env pins the instance", () => {
     expect(res.stderr.toString()).toContain("not available inside an agent");
   }
 
-  const ls = Bun.spawnSync(["bun", CLI, "agent", "ls"], {
+  const sqlAgents = Bun.spawnSync(["bun", CLI, "sql", "SELECT * FROM agents"], {
     env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
   });
-  expect(ls.exitCode).toBe(0);
+  expect(sqlAgents.exitCode).toBe(0);
 
   const lsInst = Bun.spawnSync(["bun", CLI, "ls", "--json"], {
     env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },

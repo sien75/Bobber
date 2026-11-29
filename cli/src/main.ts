@@ -24,7 +24,7 @@ import {
 } from "./instance.ts";
 import { TEMPLATE } from "./template.ts";
 
-const VERSION = "0.1.0";
+const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
 const HELP = `bobber ${VERSION} — always-on multi-agent runtime
 
@@ -43,9 +43,9 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"]
   bobber trigger add <name> --type webhook --path <path>      (POST http://127.0.0.1:<port>/hooks/<path>)
   bobber trigger add <name> --type watch --path <file-or-dir>
-  bobber trigger ls | rm <name>
+  bobber trigger rm <name>
   bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>]
-  bobber agent ls [--all] | retire <name>
+  bobber agent retire <name>
   bobber log [--agent <name>] [-f]
   bobber --version
 `;
@@ -300,7 +300,6 @@ async function main(argv: string[]) {
     case "trigger": {
       const inst = resolveInstance(str(a, "instance"));
       const sub = rest[0];
-      if (sub === "ls") return print(await call(inst, "trigger/ls"));
       if (sub === "rm") {
         await call(inst, "trigger/rm", { name: need(rest[1], "<name>") });
         return console.log("removed");
@@ -317,12 +316,11 @@ async function main(argv: string[]) {
         await call(inst, "trigger/add", { name, type, spec, createdBy: createdBy() });
         return console.log(`added trigger: ${name}`);
       }
-      throw new Error("usage: bobber trigger add|ls|rm");
+      throw new Error("usage: bobber trigger add|rm");
     }
     case "agent": {
       const inst = resolveInstance(str(a, "instance"));
       const sub = rest[0];
-      if (sub === "ls") return print(await call(inst, `agent/ls${a.flags.all ? "?all=1" : ""}`));
       if ((sub === "retire" || sub === "add") && inAgent()) {
         throw new Error(`"agent ${sub}" is not available inside an agent`);
       }
@@ -340,7 +338,7 @@ async function main(argv: string[]) {
         });
         return console.log(r.name);
       }
-      throw new Error("usage: bobber agent add|ls|retire");
+      throw new Error("usage: bobber agent add|retire");
     }
     case "log": {
       const inst = resolveInstance(str(a, "instance"));

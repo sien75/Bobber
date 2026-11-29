@@ -15,7 +15,12 @@ Bobber 是一个常驻运行的多 agent 协作运行时。每个实例跑一个
 
 ## 作为 agent（`BOBBER_AGENT` 已设置）
 
-你只管做好自己的任务，下一步交给谁由调度器决定。环境变量 `BOBBER_INSTANCE` 已自动设置，`sql`、`file`、`trigger`、`agent ls`、`log` 都会直接作用在当前实例上。
+你只管做好自己的任务，下一步交给谁由调度器决定。环境变量 `BOBBER_INSTANCE` 已自动设置，`sql`、`file`、`trigger`、`log` 都会直接作用在当前实例上。
+
+轮到你处理时，如需了解上下文，先查最近 10 条消息：
+```bash
+bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
+```
 
 ### 存结果
 
@@ -39,8 +44,8 @@ bobber trigger add new-pr --type interval --every 5m --command "./scripts/check-
 bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly check"
 bobber trigger add deploy --type webhook --path deploy
 bobber trigger add data-watch --type watch --path ./data
-bobber trigger ls
 bobber trigger rm <name>
+bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
 ### 查看其他实例或跨实例转发
@@ -48,7 +53,7 @@ bobber trigger rm <name>
 ```bash
 bobber ls [--json]                              # 查看本机有哪些实例及各自 SOP 简介
 bobber emit "<text>" --instance <target-name>   # 把事件转发给另一个实例
-bobber agent ls [--all]                         # 只读查看当前实例的 agent
+bobber sql "SELECT * FROM agents"               # 只读查看当前实例的 agent
 bobber log [--agent <name>]                     # 只读查看当前实例日志
 ```
 
@@ -114,7 +119,7 @@ bobber log [--agent <name>]                     # 只读查看当前实例日志
   bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<文本>"] --instance my-flow
   bobber trigger add <name> --type webhook --path <p> --instance my-flow
   bobber trigger add <name> --type watch --path <file-or-dir> --instance my-flow
-  bobber trigger ls | rm <name> --instance my-flow
+  bobber trigger rm <name> --instance my-flow
   ```
 - **测试与排查**：
   ```bash
@@ -128,7 +133,7 @@ bobber log [--agent <name>]                     # 只读查看当前实例日志
   ```bash
   bobber reload my-flow             # 修改 SOP 目录里的文件后执行
   bobber agent add --profile <role> [--name <n>] [--cmd <cmd>] [--cwd <dir>] --instance my-flow
-  bobber agent ls [--all] | retire <name> --instance my-flow
+  bobber agent retire <name> --instance my-flow
   bobber down my-flow | rm my-flow
   ```
 

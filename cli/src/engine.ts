@@ -22,6 +22,8 @@ export const MAX_HOPS = 20; // router/super decisions per run
 export const MAX_ESCALATIONS = 3; // escalations to super per run
 export const HISTORY_LIMIT = 100;
 export const LINE_LIMIT = 200;
+export const ROUTER_DISPATCH_PROMPT =
+  'It is your turn. Check recent messages via `bobber sql \'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10\'` and handle what your role is responsible for.';
 
 export interface Decision {
   to: string;
@@ -116,7 +118,8 @@ export class Engine {
       const res = await this.execute(by, d, hop, escalations);
       escalations = res.escalations;
       if (!res.agent) return; // stop
-      await this.dispatch(res.agent, d.message);
+      const promptText = res.by === "super" && res.message ? res.message : ROUTER_DISPATCH_PROMPT;
+      await this.dispatch(res.agent, promptText);
     }
   }
 
@@ -168,7 +171,7 @@ export class Engine {
     d: Decision,
     hop: number,
     escalations: number,
-  ): Promise<{ agent: string | null; escalations: number }> {
+  ): Promise<{ agent: string | null; by: "router" | "super"; message: string; escalations: number }> {
     const notes: string[] = [];
     if (by === "super") {
       for (const name of d.retire ?? []) {
@@ -199,8 +202,8 @@ export class Engine {
     const reason = [d.reason, ...notes].filter(Boolean).join("; ");
 
     if (d.to === "stop") {
-      this.record({ from: by, to: "stop", content: d.message, reason });
-      return { agent: null, escalations };
+      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason });
+      return { agent: null, by, message: "", escalations };
     }
 
     let agentName: string | null = null;
@@ -229,11 +232,12 @@ export class Engine {
         return this.execute("super", sd, hop, escalations);
       }
       this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}` });
-      return { agent: null, escalations };
+      return { agent: null, by: "super", message: "", escalations };
     }
 
-    this.record({ from: by, to: `agent:${agentName}`, content: d.message, reason });
-    return { agent: agentName, escalations };
+    const msg = by === "super" ? d.message : "";
+    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason });
+    return { agent: agentName, by, message: msg, escalations };
   }
 
   private async dispatch(agent: string, message: string) {

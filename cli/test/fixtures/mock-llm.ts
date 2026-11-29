@@ -31,13 +31,13 @@ function routerDecide(input: string) {
   const from = head!.split(" → ")[0]!;
   const running = section(input, "Running agents");
   if (from.startsWith("agent:")) {
-    return { to: "stop", message: "", reason: "agent done" };
+    return { to: "stop", reason: "agent done" };
   }
-  if (text.includes("REPLY")) return { to: "stop", message: "", reason: "user replied" };
-  if (text.includes("ESCALATE")) return { to: "super", message: "", reason: "not sure" };
-  if (text.includes("BADTARGET")) return { to: "ghost", message: text, reason: "typo" };
+  if (text.includes("REPLY")) return { to: "stop", reason: "user replied" };
+  if (text.includes("ESCALATE")) return { to: "super", reason: "not sure" };
+  if (text.includes("BADTARGET")) return { to: "ghost", reason: "typo" };
   const target = running.includes("- worker-1 ") ? "worker-1" : "new:worker";
-  return { to: target, message: text, reason: "worker handles requests" };
+  return { to: target, reason: "worker handles requests" };
 }
 
 function superDecide(input: string) {

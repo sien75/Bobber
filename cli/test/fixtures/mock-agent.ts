@@ -49,7 +49,10 @@ rl.on("line", async (line) => {
     promptCount++;
     const text: string = msg.params.prompt.map((b: any) => b.text).join("");
     const bootstrap = text.includes("# Your role") ? "yes" : "no";
-    const task = text.includes("# Task\n") ? text.split("# Task\n").pop()!.trim() : text.trim();
+    const rawTask = text.includes("# Task\n") ? text.split("# Task\n").pop()!.trim() : text.trim();
+    const task = rawTask.startsWith("It is your turn.")
+      ? JSON.parse(bobber("sql", 'SELECT content FROM messages WHERE content != "" ORDER BY id DESC LIMIT 1'))[0]?.content ?? rawTask
+      : rawTask;
     let perm = "none";
     if (task.includes("PERM")) {
       const r = await askPermission(msg.params.sessionId);

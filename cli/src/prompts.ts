@@ -1,11 +1,11 @@
 // Prompt templates for router, super and agents. All plain text; only router/super output is JSON.
 
-export const ROUTER_SYSTEM = `You are a dispatcher. Based on the SOP and recent messages, choose the next step:
-- <agent name>: an existing agent fits; state clearly what it should do.
-- new:<profile>: no existing agent fits but a profile does; a new agent will be created.
+export const ROUTER_SYSTEM = `You are a decision-only dispatcher. Based on the SOP and recent messages, pick ONE target:
+- <agent name>: an existing running agent should handle the next step.
+- new:<profile>: create a new agent from a profile for the next step.
 - stop: this round is done, or there is nothing to do.
-- super: you are unsure about any of the above.
-Do not do the work yourself. Output JSON only: {"to": "...", "message": "...", "reason": "..."}`;
+- super: you are unsure, or complex instructions / agent or trigger changes are needed.
+Do not write task instructions or do the work yourself. Output JSON only: {"to": "...", "reason": "..."}`;
 
 export const SUPER_SYSTEM = `You are the supervisor. The dispatcher could not decide the next step.
 Based on the full state below, decide:
@@ -95,6 +95,8 @@ ${args.why || "(no reason given)"}`;
 export function agentBootstrap(name: string, profileText: string): string {
   return `You are ${name}, an agent in a Bobber workflow.
 Use bobber to read/write shared data, store files, and register triggers.
+To check recent context, run:
+bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
 
 # Your role
 ${profileText}
