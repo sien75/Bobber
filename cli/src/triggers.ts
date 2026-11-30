@@ -1,13 +1,14 @@
 // Trigger runner. All triggers are dynamic rows in the `triggers` table; the daemon executes them.
 import type { Database } from "bun:sqlite";
-import { spawn } from "node:child_process";
-import { watch, type FSWatcher } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { appendFileSync, mkdirSync, watch, type FSWatcher } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { now, type TriggerRow } from "./db.ts";
-import { parseDuration } from "./instance.ts";
+import { killProcessGroup, parseDuration } from "./instance.ts";
 
 export type TriggerType = TriggerRow["type"];
-export const TRIGGER_TYPES: TriggerType[] = ["cron", "interval", "webhook", "watch"];
+export const TRIGGER_TYPES: TriggerType[] = ["cron", "interval", "stream", "webhook", "watch"];
 
 export function validateSpec(type: string, spec: any): void {
   if (!TRIGGER_TYPES.includes(type as TriggerType)) throw new Error(`invalid trigger type: ${type}`);
@@ -15,9 +16,47 @@ export function validateSpec(type: string, spec: any): void {
   if (type === "cron") parseCron(String(spec.expr ?? ""));
   if (type === "interval") {
     parseDuration(String(spec.every ?? ""));
-    if (!spec.command) throw new Error("interval trigger needs spec.command");
+    if (!spec.command || typeof spec.command !== "string" || !spec.command.trim())
+      throw new Error("interval trigger needs spec.command");
+  }
+  if (type === "stream") {
+    if (!spec.command || typeof spec.command !== "string" || !spec.command.trim())
+      throw new Error("stream trigger needs spec.command");
   }
   if ((type === "webhook" || type === "watch") && !spec.path) throw new Error(`${type} trigger needs spec.path`);
+}
+
+/**
+ * Parse one stdout line from a `stream` trigger:
+ * - Blank line -> null
+ * - JSON string literal -> unescaped string
+ * - `{"event": "..."}` (single-key envelope) -> unescaped string
+ * - Anything else (including arbitrary NDJSON) -> raw trimmed line
+ */
+export function parseStreamLine(rawLine: string): string | null {
+  const line = rawLine.trim();
+  if (!line) return null;
+  if (line.startsWith('"') && line.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(line);
+      if (typeof parsed === "string") return parsed.trim() || null;
+    } catch {}
+  }
+  if (line.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(line);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Object.keys(parsed).length === 1 &&
+        typeof parsed.event === "string"
+      ) {
+        return parsed.event.trim() || null;
+      }
+    } catch {}
+  }
+  return line;
 }
 
 // ---- cron (5 fields: minute hour day-of-month month day-of-week) ----
@@ -60,10 +99,19 @@ export function cronMatches(fields: CronField[], d: Date): boolean {
   );
 }
 
+type StreamEntry = {
+  proc: ChildProcess | null;
+  stopped: boolean;
+  backoffMs: number;
+  restartTimer: ReturnType<typeof setTimeout> | null;
+};
+
 // ---- runner ----
 export class TriggerRunner {
   private timers = new Map<string, ReturnType<typeof setInterval>>();
   private watchers = new Map<string, FSWatcher>();
+  private streams = new Map<string, StreamEntry>();
+  private intervalProcs = new Map<string, ChildProcess>();
   private cronTimer: ReturnType<typeof setInterval> | null = null;
   private running = new Set<string>();
 
@@ -72,7 +120,21 @@ export class TriggerRunner {
     private cwd: () => string,
     private fire: (name: string, text: string) => void,
     private log: (s: string) => void,
+    private opts: { instance?: string; triggerLog?: (name: string) => string } = {},
   ) {}
+
+  private appendTriggerLog(name: string, chunk: string) {
+    const file = this.opts.triggerLog?.(name);
+    if (!file || !chunk) return;
+    try {
+      mkdirSync(dirname(file), { recursive: true });
+      appendFileSync(file, chunk);
+    } catch {}
+  }
+
+  private logTriggerLine(name: string, msg: string) {
+    this.appendTriggerLog(name, `[${new Date().toISOString()}] ${msg}\n`);
+  }
 
   list(): TriggerRow[] {
     return this.db.query(`SELECT * FROM triggers ORDER BY name`).all() as TriggerRow[];
@@ -121,6 +183,8 @@ export class TriggerRunner {
         if (t.type === "interval") {
           const ms = parseDuration(spec.every);
           this.timers.set(t.name, setInterval(() => this.runCommand(t.name, spec.command), ms));
+        } else if (t.type === "stream") {
+          this.startStream(t.name, spec.command);
         } else if (t.type === "cron") {
           crons.push({ name: t.name, fields: parseCron(spec.expr), text: spec.text || `cron trigger ${t.name} fired` });
         } else if (t.type === "watch") {
@@ -154,28 +218,131 @@ export class TriggerRunner {
     }
   }
 
+  private startStream(name: string, command: string) {
+    const entry: StreamEntry = { proc: null, stopped: false, backoffMs: 1000, restartTimer: null };
+    this.streams.set(name, entry);
+
+    const launch = () => {
+      if (entry.stopped) return;
+      const startedAt = Date.now();
+      this.logTriggerLine(name, `starting stream: ${command}`);
+      const proc = spawn("sh", ["-c", command], {
+        cwd: this.cwd(),
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          BOBBER_INSTANCE: this.opts.instance ?? "",
+          BOBBER_TRIGGER: name,
+          BOBBER_AGENT: "",
+        },
+      });
+      entry.proc = proc;
+
+      const rl = createInterface({ input: proc.stdout! });
+      rl.on("line", (rawLine) => {
+        if (entry.stopped) return;
+        const text = parseStreamLine(rawLine);
+        if (text) this.fireNow(name, text);
+      });
+      proc.stderr?.on("data", (d) => this.appendTriggerLog(name, String(d)));
+
+      const scheduleRestart = (why: string) => {
+        if (entry.stopped) return;
+        if (Date.now() - startedAt >= 10_000) entry.backoffMs = 1000;
+        const delay = entry.backoffMs;
+        entry.backoffMs = Math.min(entry.backoffMs * 2, 30_000);
+        const msg = `trigger ${name} stream ${why}; restarting in ${delay}ms`;
+        this.log(msg);
+        this.logTriggerLine(name, msg);
+        entry.restartTimer = setTimeout(() => {
+          entry.restartTimer = null;
+          launch();
+        }, delay);
+        entry.restartTimer.unref();
+      };
+
+      proc.on("error", (e) => {
+        entry.proc = null;
+        scheduleRestart(`spawn error: ${e.message}`);
+      });
+      proc.on("close", (code, signal) => {
+        rl.close();
+        entry.proc = null;
+        scheduleRestart(`exited (code=${code}, signal=${signal})`);
+      });
+    };
+
+    launch();
+  }
+
   private runCommand(name: string, command: string) {
     if (this.running.has(name)) return; // previous run still going
     this.running.add(name);
-    const p = spawn("sh", ["-c", command], { cwd: this.cwd(), env: process.env });
+    const p = spawn("sh", ["-c", command], {
+      cwd: this.cwd(),
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        BOBBER_INSTANCE: this.opts.instance ?? "",
+        BOBBER_TRIGGER: name,
+        BOBBER_AGENT: "",
+      },
+    });
+    this.intervalProcs.set(name, p);
     let out = "";
     let err = "";
-    p.stdout.on("data", (d) => (out += d));
-    p.stderr.on("data", (d) => (err += d));
-    p.on("close", (code) => {
+    p.stdout?.on("data", (d) => (out += d));
+    p.stderr?.on("data", (d) => {
+      const s = String(d);
+      err += s;
+      this.appendTriggerLog(name, s);
+    });
+    p.on("error", (e) => {
+      this.intervalProcs.delete(name);
       this.running.delete(name);
-      if (code !== 0) this.log(`trigger ${name} command exited ${code}: ${err.trim().slice(0, 500)}`);
+      const msg = `trigger ${name} spawn error: ${e.message}`;
+      this.log(msg);
+      this.logTriggerLine(name, msg);
+    });
+    p.on("close", (code) => {
+      this.intervalProcs.delete(name);
+      this.running.delete(name);
+      if (code !== 0) {
+        const msg = `trigger ${name} command exited ${code}: ${err.trim().slice(0, 500)}`;
+        this.log(msg);
+        this.logTriggerLine(name, msg);
+      }
       const text = out.trim();
       if (text) this.fireNow(name, text);
     });
   }
 
-  stop() {
+  stop(): number[] {
+    const pids: number[] = [];
     for (const t of this.timers.values()) clearInterval(t);
     this.timers.clear();
     for (const w of this.watchers.values()) w.close();
     this.watchers.clear();
+    for (const entry of this.streams.values()) {
+      entry.stopped = true;
+      if (entry.restartTimer) {
+        clearTimeout(entry.restartTimer);
+        entry.restartTimer = null;
+      }
+      const pid = killProcessGroup(entry.proc);
+      if (pid) pids.push(pid);
+      entry.proc = null;
+    }
+    this.streams.clear();
+    for (const p of this.intervalProcs.values()) {
+      const pid = killProcessGroup(p);
+      if (pid) pids.push(pid);
+    }
+    this.intervalProcs.clear();
     if (this.cronTimer) clearInterval(this.cronTimer);
     this.cronTimer = null;
+    return pids;
   }
 }

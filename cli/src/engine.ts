@@ -10,6 +10,7 @@ import { chat, modelConfig, parseJsonObject } from "./llm.ts";
 import {
   extractSummary,
   ROUTER_SYSTEM,
+  routerDispatchPrompt,
   routerInput,
   SUPER_SYSTEM,
   superInput,
@@ -55,10 +56,17 @@ export class Engine {
   ) {}
 
   // ---------- messages ----------
-  record(m: { from: string; to: string; content?: string; summary?: string; reason?: string }): number {
+  record(m: {
+    from: string;
+    to: string;
+    content?: string;
+    summary?: string;
+    reason?: string;
+    run_id?: number | null;
+  }): number {
     const r = this.db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason) VALUES (?, ?, ?, ?, ?, ?)`,
-      [now(), m.from, m.to, m.content ?? "", m.summary ?? "", m.reason ?? ""],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [now(), m.from, m.to, m.content ?? "", m.summary ?? "", m.reason ?? "", m.run_id ?? null],
     );
     this.onChange("messages");
     return Number(r.lastInsertRowid);
@@ -67,6 +75,14 @@ export class Engine {
   private recentMessages(limit = HISTORY_LIMIT): MessageRow[] {
     const rows = this.db.query(`SELECT * FROM messages ORDER BY id DESC LIMIT ?`).all(limit) as MessageRow[];
     return rows.reverse();
+  }
+
+  private runMessages(runId: number): MessageRow[] {
+    return this.db.query(`SELECT * FROM messages WHERE run_id = ? ORDER BY id`).all(runId) as MessageRow[];
+  }
+
+  private inboundMessage(runId: number): MessageRow | null {
+    return (this.db.query(`SELECT * FROM messages WHERE id = ?`).get(runId) as MessageRow) ?? null;
   }
 
   private history(msgs: MessageRow[], limit?: number): HistoryLine[] {
@@ -89,42 +105,46 @@ export class Engine {
    */
   emit(from: string, content: string): number {
     const id = this.record({ from, to: "router", content, summary: truncate(content, LINE_LIMIT) });
-    this.run().catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
+    // run_id equals the inbound message id; every hop in this dispatch shares it.
+    this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
+    this.run(id).catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
     return id;
   }
 
-  private async run(): Promise<void> {
+  private async run(runId: number): Promise<void> {
     // Loop: route → (maybe super) → execute → if dispatched to an agent, wait for its reply and route again.
     let escalations = 0;
     for (let hop = 1; ; hop++) {
       const msgs = this.recentMessages();
+      const sawActiveProfiles = new Set(this.agents.list().map((a) => a.profile));
       let d: Decision;
       let by: "router" | "super" = "router";
       if (hop > MAX_HOPS) {
         d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
       } else {
-        d = await this.callRouter(msgs, hop);
+        d = await this.callRouter(msgs, hop, runId);
       }
       if (d.to === "super") {
         escalations++;
-        this.record({ from: "router", to: "super", content: d.message, reason: d.reason });
+        this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId });
         if (escalations > MAX_ESCALATIONS) {
           d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
         } else {
-          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations);
+          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations, runId);
         }
         by = "super";
       }
-      const res = await this.execute(by, d, hop, escalations);
+      const res = await this.execute(by, d, hop, escalations, runId, sawActiveProfiles);
       escalations = res.escalations;
       if (!res.agent) return; // stop
-      const promptText = res.by === "super" && res.message ? res.message : ROUTER_DISPATCH_PROMPT;
-      await this.dispatch(res.agent, promptText);
+      const promptText =
+        res.by === "super" && res.message ? res.message : routerDispatchPrompt(runId, this.inboundMessage(runId));
+      await this.dispatch(res.agent, promptText, runId);
     }
   }
 
   // ---------- model calls ----------
-  private async callRouter(msgs: MessageRow[], hop: number): Promise<Decision> {
+  private async callRouter(msgs: MessageRow[], hop: number, runId: number): Promise<Decision> {
     const running = this.agents.list();
     const profiles = this.agents.profiles();
     const brief = new Map(profiles.map((p) => [p.name, p.brief]));
@@ -133,6 +153,8 @@ export class Engine {
       running: running.map((a) => ({ name: a.name, profile: a.profile, brief: brief.get(a.profile) ?? "" })),
       profiles,
       hop,
+      runId,
+      currentRun: this.history(this.runMessages(runId)),
       history: this.history(msgs, HISTORY_LIMIT),
     });
     try {
@@ -143,7 +165,13 @@ export class Engine {
     }
   }
 
-  private async callSuper(msgs: MessageRow[], hop: number, why: string, escalation: number): Promise<Decision> {
+  private async callSuper(
+    msgs: MessageRow[],
+    hop: number,
+    why: string,
+    escalation: number,
+    runId: number,
+  ): Promise<Decision> {
     const input = superInput({
       sop: this.sopText(),
       profiles: this.agents.profiles(),
@@ -151,6 +179,8 @@ export class Engine {
       triggers: this.triggers.list(),
       hop,
       escalation,
+      runId,
+      currentRun: this.history(this.runMessages(runId)),
       history: this.history(msgs),
       why,
     });
@@ -171,6 +201,8 @@ export class Engine {
     d: Decision,
     hop: number,
     escalations: number,
+    runId: number,
+    sawActiveProfiles: Set<string>,
   ): Promise<{ agent: string | null; by: "router" | "super"; message: string; escalations: number }> {
     const notes: string[] = [];
     if (by === "super") {
@@ -202,17 +234,27 @@ export class Engine {
     const reason = [d.reason, ...notes].filter(Boolean).join("; ");
 
     if (d.to === "stop") {
-      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason });
+      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason, run_id: runId });
       return { agent: null, by, message: "", escalations };
     }
 
     let agentName: string | null = null;
     let problem = "";
     if (d.to.startsWith("new:")) {
-      try {
-        agentName = this.agents.add({ profile: d.to.slice(4), createdBy: by }).name;
-      } catch (e) {
-        problem = (e as Error).message;
+      const profileName = d.to.slice(4);
+      // Coalesce concurrent cold-start `new:<profile>` decisions when no active agent existed at decision time.
+      const coalesced = !sawActiveProfiles.has(profileName)
+        ? this.agents.list().find((a) => a.profile === profileName)
+        : undefined;
+      if (coalesced) {
+        agentName = coalesced.name;
+        notes.push(`reused ${agentName}`);
+      } else {
+        try {
+          agentName = this.agents.add({ profile: profileName, createdBy: by }).name;
+        } catch (e) {
+          problem = (e as Error).message;
+        }
       }
     } else {
       const row = this.agents.get(d.to);
@@ -224,23 +266,30 @@ export class Engine {
       // Invalid target: router's mistake goes to super; super's mistake stops the run.
       if (by === "router") {
         escalations++;
-        this.record({ from: "router", to: "super", content: d.message, reason: `${reason}; ${problem}` });
+        this.record({
+          from: "router",
+          to: "super",
+          content: d.message,
+          reason: `${reason}; ${problem}`,
+          run_id: runId,
+        });
+        const superSawProfiles = new Set(this.agents.list().map((a) => a.profile));
         const sd =
           escalations > MAX_ESCALATIONS
             ? { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` }
-            : await this.callSuper(this.recentMessages(), hop, problem, escalations);
-        return this.execute("super", sd, hop, escalations);
+            : await this.callSuper(this.recentMessages(), hop, problem, escalations, runId);
+        return this.execute("super", sd, hop, escalations, runId, superSawProfiles);
       }
-      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}` });
+      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}`, run_id: runId });
       return { agent: null, by: "super", message: "", escalations };
     }
 
     const msg = by === "super" ? d.message : "";
-    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason });
+    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason, run_id: runId });
     return { agent: agentName, by, message: msg, escalations };
   }
 
-  private async dispatch(agent: string, message: string) {
+  private async dispatch(agent: string, message: string, runId: number) {
     let reply: string;
     try {
       reply = await this.agents.prompt(agent, message);
@@ -248,7 +297,13 @@ export class Engine {
       reply = `[error] agent ${agent} failed: ${(e as Error).message}\n[summary] failed: ${truncate((e as Error).message, 80)}`;
       this.log(`agent ${agent} failed: ${(e as Error).message}`);
     }
-    this.record({ from: `agent:${agent}`, to: "router", content: reply, summary: extractSummary(reply) });
+    this.record({
+      from: `agent:${agent}`,
+      to: "router",
+      content: reply,
+      summary: extractSummary(reply),
+      run_id: runId,
+    });
   }
 }
 

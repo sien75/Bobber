@@ -5,7 +5,7 @@ description: Use the `bobber` CLI. Two cases. (1) You are running inside a Bobbe
 
 # Bobber
 
-Bobber is an always-on multi-agent runtime. Each instance runs a daemon that receives events (triggers, user messages, agent replies, or cross-instance emits), asks a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and sends work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
+Bobber is an always-on multi-agent runtime. Each instance runs a daemon that receives events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), asks a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and sends work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
 
 Which section to read:
 - **Running inside a Bobber workflow** (your first prompt says you are an agent in a Bobber workflow, or `BOBBER_AGENT` is set) -> read **As an agent**.
@@ -17,19 +17,19 @@ Which section to read:
 
 Focus only on your own task—the dispatcher decides what happens next. `BOBBER_INSTANCE` is already set in your environment, so `sql`, `file`, `trigger`, and `log` target your instance automatically.
 
-When it is your turn, check recent messages first if you need context:
+Your turn prompt already includes `run_id`, the inbound `message id`, `from`, and the inbound event content. If you need surrounding history from earlier runs or messages, query `messages`:
 ```bash
-bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
+bobber sql 'SELECT id, run_id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
 ```
 
-### Store results
+### Store results (Read-Before-Write)
 
-Follow the table and column conventions in your role file:
+Follow the table and column conventions in your role file. For stateful tracking, clustering, or classification tables, **always `SELECT` existing active rows/threads first** before inserting so related events merge into the same workstream/topic instead of creating duplicates:
 
 ```bash
 bobber sql "CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY, pr TEXT, verdict TEXT, risks TEXT, report TEXT)"
+bobber sql "SELECT id, pr, verdict FROM reviews ORDER BY id DESC LIMIT 20"
 bobber sql "INSERT INTO reviews (pr, verdict, risks) VALUES (?, ?, ?)" --params '["#12","ok","none"]'
-bobber sql "SELECT * FROM reviews ORDER BY id DESC LIMIT 5"
 ```
 
 - Put key structured text in tables.
@@ -40,6 +40,7 @@ bobber sql "SELECT * FROM reviews ORDER BY id DESC LIMIT 5"
 Let the daemon watch for events—never sleep or poll in a loop yourself:
 
 ```bash
+bobber trigger add im-stream --type stream --command "./scripts/listen-im.sh"
 bobber trigger add new-pr --type interval --every 5m --command "./scripts/check-new-pr.sh"
 bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly check"
 bobber trigger add deploy --type webhook --path deploy
@@ -48,13 +49,15 @@ bobber trigger rm <name>
 bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
+- **`stream` stdout protocol**: each non-empty line on `stdout` fires one event. For multi-line event text, emit a single-line JSON string literal (`"line1\nline2"`) or single-key envelope (`{"event": "line1\nline2"}`). Standard NDJSON objects (like `dws event -f ndjson`) are passed through as raw text.
+
 ### Inspect or hand off to another instance
 
 ```bash
 bobber ls [--json]                              # discover running instances and their SOP briefs
 bobber emit "<text>" --instance <target-name>   # forward an event to another instance
 bobber sql "SELECT * FROM agents"               # read-only check of agents in your instance
-bobber log [--agent <name>]                     # read-only check of recent logs
+bobber log [--agent <name> | --trigger <name>]  # read-only check of recent logs
 ```
 
 *(Lifecycle commands like `init/create/rm/up/down/reload` and `agent add/retire` are disabled inside an agent.)*
@@ -73,78 +76,90 @@ If you need another capability or want to report a blocker, state it clearly in 
 
 ## As a developer (guiding a user to build & run a workflow)
 
-When a user wants to automate a workflow with Bobber, walk them through these 4 steps:
+When a user wants to automate a workflow with Bobber, follow this **5-step engineering methodology**—do not skip context discovery or end-to-end verification.
 
-### Step 1: Clarify the workflow & instance boundaries (`sop.md`)
+### Step 1: Context & Boundary Discovery (Before writing files)
 
-Help the user answer:
-- **One instance or multiple?** Each instance should focus on one coherent job (because router/super read the most recent 100 messages in that instance). If they have separate domains—or a shared `im` gateway that filters incoming messages and forwards them—split into separate instances.
-- **How does work start?** Manual trigger (`bobber emit` / frontend `bobber.send`) or automated (`interval`, `cron`, `webhook`, `watch`)?
-- **When does a round end?** Define clear `stop` conditions. If a human needs to be notified (via IM or a custom frontend notification table), state explicitly in `sop.md` which agent sends the notification before stopping.
+Clarify these 4 things with the user before scaffolding:
+1. **Instance & concurrency model**:
+   - **Singleton reuse** (e.g., high-frequency IM gateway / classifier / stateful tracker): keep ONE active agent and reuse it so it maintains context and avoids cold-start token/process storms.
+   - **Parallel worker pool** (e.g., isolated PR reviews / bug fixes): allow `new:<role>` per task and `retire` when done.
+   - Split separate domains (or a shared `im` triage gateway that forwards via `bobber emit --instance <target>`) into separate instances, since router/super read the most recent 100 messages.
+2. **Channel coverage & metadata completeness**:
+   - Verify all input channels are covered (e.g., for IM: **both group chats and direct/private messages**, not just one).
+   - If raw events only carry opaque IDs (like `cid...==`), resolve and cache human-readable chat/project names in the ingestion script before emitting—never make the LLM guess from raw IDs.
+   - Treat the user's own replies, initiated meetings, direct messages, and `@mentions` as primary active-work signals.
+3. **Domain Dictionary (10–15 lines) & Workstream Clustering**:
+   - For classification/triage workflows, ask for or bootstrap a short **Domain Dictionary** (`config/context.md` or inside the role file): owned systems/repos/codenames, key collaborators, and explicit out-of-scope topics.
+   - Prefer **workstream clustering** (merging updates into active topics/tasks and folding low-value chatter) over flat per-message labeling.
+4. **Stop & notification conditions**:
+   - Define clear `stop` conditions and where human-facing outputs land (business tables, frontend UI, or external IM).
 
-Scaffold the directory with `bobber init <dir>`, then write `sop.md` in short, concrete natural language (the router reads it on every event).
+Scaffold the directory with `bobber init <dir>`.
 
-### Step 2: Define roles & data storage (`agent-<role>.md`)
+### Step 2: Write `sop.md` as Router `if/else` Rules Only
 
-Create one `agent-<role>.md` per role. The **first line** must be a one-sentence summary (the router only sees this first line; agents only see their own role file, not `sop.md`).
+**Router** is a lightweight model that only decides the next hop (`<agent>`, `new:<profile>`, `stop`, `super`). Never put business classification rules, SQL schemas, or formatting rules in `sop.md`.
 
-In each role file, specify:
-- What the role is responsible for.
-- Which **custom business tables** it creates (`CREATE TABLE IF NOT EXISTS ...`) and writes via `bobber sql`.
-- When to store large outputs/binaries via `bobber file put`.
-- Whether it needs to register triggers (`bobber trigger add`) or forward work to another instance (`bobber ls --json` + `bobber emit --instance <target>`).
+Write `sop.md` using the 4-part template:
+- **Line 1**: one-sentence instance brief (shown in `bobber ls --json` for cross-instance routing).
+- **`## Who you are`**: remind Router it is a decision-only dispatcher.
+- **`## What you do`**: explicit `if/else` rules referencing `# Current run`:
+  - New inbound (`user:*`, `trigger:*`, `instance:*` → `router`) → reuse existing `<role>-*` (if singleton) or `new:<profile>`.
+  - `agent:<role>-* → router` → `stop` immediately (never re-dispatch to "confirm" or "stand by").
+  - Unsure / cleanup needed → `super`.
+- **`## Output`** & **`## Examples`**: concrete JSON examples.
 
-### Step 3: Design the frontend dashboard (optional, `index.html`)
+### Step 3: Write `agent-<role>.md` with the 4-Part Role Template
 
-Ask the user what they want to see on the page (e.g. task board, results table, notification feed, internal `messages` log, or a manual trigger form). Build `index.html` in the SOP directory using the injected `window.bobber` bridge:
+Create one `agent-<role>.md` per role. **Line 1** must be a one-sentence summary (Router only sees Line 1; agents only see their own role file, not `sop.md`).
 
-- `await bobber.ready` — wait for the WebSocket connection
-- `await bobber.sql(sql, params)` — returns `{rows}` for reads, `{changes, tables}` for writes (built-in tables are read-only)
-- `await bobber.send(text)` — send a new event to the daemon (`user:fe`)
-- `bobber.on("table", ({tables}) => ...)` — fires on any table write so the UI refreshes live
-- `bobber.fileUrl(name)` — URL for a file stored via `bobber file put`
+Structure every `agent-<role>.md` into 4 sections:
+1. **`## Who you are`**: role identity, user perspective/alias (`config/me.txt`), and domain dictionary reference.
+2. **`## What you do`**: step-by-step instructions, explicit `CREATE TABLE IF NOT EXISTS ...` schema, **read-before-write** rule (`SELECT` active threads/rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary assets, and `bobber emit --instance <target>` if forwarding.
+3. **`## Your output`**: SQL writes + mandatory `[summary] ...` ending line (<= 100 chars).
+4. **`## Examples`**: 3–4 concrete input → table/action examples.
 
-### Step 4: Start, wire triggers & debug with CLI
+*Tip: `bobber reload <instance>` automatically refreshes idle ACP agents whose `agent-<role>.md` changed on disk.*
 
-Use the right command for each stage:
+### Step 4: Build `index.html` Safely
 
-- **Create & start**:
-  ```bash
-  bobber create my-flow --sop ./my-flow [--cmd "agy acp"] [--cwd ~/code/repo] [--port 7801]
-  bobber up my-flow                 # prints the frontend URL: http://127.0.0.1:<port>
-  ```
-- **Attach dynamic triggers** (triggers are never declared in SOP files):
-  ```bash
-  bobber trigger add <name> --type interval --every 5m --command "<cmd>" --instance my-flow
-  bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<text>"] --instance my-flow
-  bobber trigger add <name> --type webhook --path <p> --instance my-flow
-  bobber trigger add <name> --type watch --path <file-or-dir> --instance my-flow
-  bobber trigger rm <name> --instance my-flow
-  ```
-- **Test & inspect**:
-  ```bash
-  bobber emit "review PR #12" --instance my-flow
-  bobber sql 'SELECT id, "from", "to", summary, reason FROM messages ORDER BY id DESC LIMIT 20' --instance my-flow
-  bobber log --instance my-flow [-f]
-  bobber log --agent worker-1 --instance my-flow
-  bobber ls [--json]
-  ```
-- **Update & manage**:
-  ```bash
-  bobber reload my-flow             # after editing SOP files
-  bobber agent add --profile <role> [--name <n>] [--cmd <cmd>] [--cwd <dir>] --instance my-flow
-  bobber agent retire <name> --instance my-flow
-  bobber down my-flow | rm my-flow
-  ```
+Ask what the user wants on the dashboard, then build `index.html` using `window.bobber`:
+- `await bobber.ready` — wait for WebSocket connection
+- `await bobber.sql(sql, params)` — `{rows}` for reads, `{changes, tables}` for writes (built-in tables are read-only)
+- `await bobber.send(text)` — send a `user:fe` event
+- `bobber.on("table", cb)` — fires on actual table writes
+- `bobber.fileUrl(name)` — URL for `bobber file put` files
 
-**Model config**: router and super use OpenAI-compatible chat endpoints configured in `~/.bobber/.env` (or shell env):
-`BOBBER_ROUTER_URL`, `BOBBER_ROUTER_KEY`, `BOBBER_ROUTER_MODEL` (lightweight) and `BOBBER_SUPER_URL`, `BOBBER_SUPER_KEY`, `BOBBER_SUPER_MODEL` (strong).
+**Frontend Anti-Pitfalls (Mandatory)**:
+- **Never** run `CREATE TABLE IF NOT EXISTS` or any write SQL inside `render()` or `bobber.on("table", ...)` callbacks—run table initialization once on `bobber.ready` (or let the agent create tables) to avoid WebSocket broadcast loops.
+- **Always debounce** `bobber.on("table", ...)` (e.g. `80ms`).
+- Group `messages` by `run_id` when showing trace pipelines, and strip noisy transport prefixes/raw JSON in the UI display.
+
+### Step 5: Wire Triggers (`stream` vs `interval`) & Run Pre-Flight Smoke Test
+
+Choose the right trigger type—**never use external `launchd`/`nohup` daemons or `interval` keepalive hacks for long-lived listeners**:
+
+| Need | Trigger Type | Command |
+|---|---|---|
+| Long-lived listener (`dws event +listen-im`, tail, SSE/WS) | **`stream`** (daemon-managed, auto-restart with backoff, stops on `bobber down`) | `bobber trigger add im --type stream --command "./scripts/listen.sh" --instance my-flow` |
+| Short periodic poll (exits each run, stdout = event) | **`interval`** | `bobber trigger add poll --type interval --every 5m --command "./scripts/poll.sh" --instance my-flow` |
+| Scheduled tick | **`cron`** | `bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly" --instance my-flow` |
+| Inbound HTTP POST | **`webhook`** | `bobber trigger add hook --type webhook --path deploy --instance my-flow` |
+| Directory/file changes | **`watch`** | `bobber trigger add data --type watch --path ./data --instance my-flow` |
+
+**Pre-flight Smoke Test (Required before reporting "ready")**:
+1. Verify `~/.bobber/.env` has valid `BOBBER_ROUTER_*` and `BOBBER_SUPER_*` models, and verify the configured ACP CLI (`agy acp` / `opencode acp`) has a working default model with quota.
+2. Start the instance (`bobber up <name>`) and inspect `bobber log --trigger <name> --instance <name>` for any `stream` triggers to confirm connected/ready status.
+3. Send **one real test event** via `bobber emit "..." --instance <name>`, wait for the run to reach `stop`, and verify both:
+   - `bobber sql 'SELECT id, run_id, "from", "to", summary, reason FROM messages ORDER BY id DESC LIMIT 10' --instance <name>`
+   - Business table rows actually landed as expected.
 
 ### Built-in tables (read-only via `sql`)
 
-- **`messages`** (`id, ts, from, to, content, summary, reason`):
+- **`messages`** (`id, ts, from, to, content, summary, reason, run_id`):
   - `from`: `trigger:<name>` / `user:fe` / `user:cli` / `instance:<name>` / `agent:<name>` / `router` / `super`
   - `to`: `router` / `super` / `agent:<name>` / `stop`
-  - Each dispatch round ends at `stop`; router and super read the most recent 100 messages.
+  - Every hop in a dispatch shares the inbound message's `run_id`; router/super see `# Current run` plus the most recent 100 messages.
 - **`agents`**: `name, profile, cmd, cwd, status, created_by, created_at, last_active_at`
 - **`triggers`**: `name, type, spec, created_by, enabled, last_fired_at`

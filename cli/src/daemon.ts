@@ -6,7 +6,7 @@ import { AgentManager } from "./agents.ts";
 import { execExternalSql, openDb } from "./db.ts";
 import { defaultModel, Engine, type ModelFn } from "./engine.ts";
 import { CLIENT_JS } from "./frontend-client.ts";
-import { loadEnvFile, parseDuration, paths, readConfig, type InstanceConfig } from "./instance.ts";
+import { loadEnvFile, parseDuration, paths, readConfig, waitProcessGroupsDead, type InstanceConfig } from "./instance.ts";
 import { TriggerRunner } from "./triggers.ts";
 
 const MIME: Record<string, string> = {
@@ -65,6 +65,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
       engine.emit(`trigger:${tname}`, text);
     },
     log,
+    { instance: name, triggerLog: (t) => p.triggerLog(t) },
   );
   engine = new Engine(db, agents, triggers, () => cfg.sop, (t) => broadcast([t]), log, opts.model ?? defaultModel);
   triggers.reload();
@@ -81,7 +82,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
 
   const sqlOp = (sql: string, params: unknown[]) => {
     const res = execExternalSql(db, sql, params);
-    broadcast(res.tables);
+    // Skip no-op writes (e.g. CREATE TABLE IF NOT EXISTS when table already exists).
+    // Broadcasting those caused frontend render loops: ensureTables → broadcast → render → …
+    if ((res.changes ?? 0) > 0 && res.tables.length) broadcast(res.tables);
     return res;
   };
 
@@ -115,6 +118,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
       case "reload":
         cfg = readConfig(name);
         triggers.reload();
+        agents.reloadProfiles();
         log("reloaded");
         return json({ ok: true });
       case "shutdown":
@@ -209,13 +213,13 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   log(`daemon started: instance=${name} pid=${process.pid} http://127.0.0.1:${server.port} sop=${cfg.sop}`);
 
   let stopping = false;
-  function shutdown() {
+  async function shutdown() {
     if (stopping) return;
     stopping = true;
     log("daemon stopping");
     clearInterval(idleTimer);
-    triggers.stop();
-    agents.stopAll();
+    const pids = [...triggers.stop(), ...agents.stopAll()];
+    await waitProcessGroupsDead(pids, 500);
     server.stop(true);
     db.close();
     try {

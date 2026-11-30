@@ -4,7 +4,7 @@ import { execExternalSql, isRead, openDb, writtenTables } from "../src/db.ts";
 import { parseDuration } from "../src/instance.ts";
 import { parseJsonObject } from "../src/llm.ts";
 import { extractSummary } from "../src/prompts.ts";
-import { cronMatches, parseCron } from "../src/triggers.ts";
+import { cronMatches, parseCron, parseStreamLine, validateSpec } from "../src/triggers.ts";
 
 test("cron", () => {
   const f = parseCron("*/15 9-17 * * 1-5");
@@ -64,4 +64,80 @@ test("env file", async () => {
   expect(process.env.BOBBER_X_B).toBe("keep");
   if (prev === undefined) delete process.env.BOBBER_HOME;
   else process.env.BOBBER_HOME = prev;
+});
+
+test("stream line parsing and spec validation", () => {
+  expect(parseStreamLine("")).toBeNull();
+  expect(parseStreamLine("   \n")).toBeNull();
+  expect(parseStreamLine("hello world")).toBe("hello world");
+  expect(parseStreamLine('"line1\\nline2"')).toBe("line1\nline2");
+  expect(parseStreamLine('{"event":"line1\\nline2"}')).toBe("line1\nline2");
+  // Arbitrary NDJSON objects (such as dws event -f ndjson) must pass through intact
+  const ndjson = '{"type":"user_im_message_receive_group_all","content":"hi"}';
+  expect(parseStreamLine(ndjson)).toBe(ndjson);
+
+  expect(() => validateSpec("stream", { command: "echo hi" })).not.toThrow();
+  expect(() => validateSpec("stream", { command: "   " })).toThrow();
+  expect(() => validateSpec("stream", {})).toThrow();
+});
+
+test("engine coalesces concurrent cold-start new:<profile> and propagates run_id", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-coalesce-"));
+  try {
+    writeFileSync(join(dir, "sop.md"), "Route inbound events to worker.");
+    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({ sop: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+    // Stub prompt so we don't spawn an actual ACP process in unit test
+    agents.prompt = async (name: string, message: string) => `[summary] ${name} handled: ${message.slice(0, 20)}`;
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
+
+    let routerCalls = 0;
+    const engine = new Engine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
+      routerCalls++;
+      // Simulate slight async delay so all concurrent cold-start emits decide `new:worker` before any add() runs
+      await Bun.sleep(20);
+      const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages)/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      return JSON.stringify({ to: "new:worker", reason: "cold start" });
+    });
+
+    const id1 = engine.emit("user:cli", "msg one");
+    const id2 = engine.emit("user:cli", "msg two");
+    const id3 = engine.emit("user:cli", "msg three");
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE "to" = 'stop'`).get() as { n: number };
+      if (stops.n === 3) break;
+      await Bun.sleep(20);
+    }
+
+    const activeWorkers = agents.list();
+    expect(activeWorkers.map((a) => a.name)).toEqual(["worker-1"]);
+    expect(routerCalls).toBe(6);
+
+    for (const rid of [id1, id2, id3]) {
+      const rows = db.query(`SELECT "from", "to", run_id FROM messages WHERE run_id = ? ORDER BY id`).all(rid) as any[];
+      expect(rows.length).toBe(4);
+      expect(rows.every((r) => r.run_id === rid)).toBe(true);
+      expect(rows[1].to).toBe("agent:worker-1");
+      expect(rows[3].to).toBe("stop");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

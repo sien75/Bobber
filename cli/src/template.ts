@@ -1,15 +1,49 @@
 // Files written by `bobber init <dir>`: a minimal, editable SOP dir.
 export const TEMPLATE: Record<string, string> = {
-  "sop.md": `When a user sends a request, create a worker to handle it.
-When the worker finishes, stop.
-The worker records each finished request in the \`results\` table (request, result, created_at).
-`,
-  "agent-worker.md": `General worker: handles one user request end to end.
+  "sop.md": `Router dispatcher rules for this workflow: route inbound events to the worker and stop when done.
 
-- Do the task you are given.
-- Record the outcome with bobber: create the \`results\` table if it does not exist
-  (columns: id INTEGER PRIMARY KEY, request TEXT, result TEXT, created_at TEXT), then insert one row.
-- Large outputs (logs, long reports, images) go to a file via \`bobber file put\`; store the returned name in the row.
+## Who you are
+You are the router (dispatcher) for this instance. You only decide the next hop; you do not do the worker's job or write SQL.
+
+## What you do
+Check \`# Current run\` first, then pick ONE target:
+1. If the latest message in \`# Current run\` is a new inbound event (\`user:*\`, \`trigger:*\`, or \`instance:*\` → \`router\`):
+   - If an active \`worker\` agent is already running, reuse it by name (e.g. \`worker-1\`).
+   - Otherwise, output \`new:worker\`.
+2. If the latest message in \`# Current run\` is \`agent:worker-* → router\`:
+   - Output \`stop\`. Do not re-dispatch just to confirm or stand by.
+3. If unsure, or agent/trigger cleanup is needed:
+   - Output \`super\`.
+
+## Output
+JSON only: \`{"to": "...", "reason": "..."}\`
+
+## Examples
+- Inbound \`user:cli → router\` with \`worker-1\` running → \`{"to":"worker-1","reason":"reuse active worker"}\`
+- Inbound \`trigger:stream → router\` with no running worker → \`{"to":"new:worker","reason":"start a worker"}\`
+- \`agent:worker-1 → router\` replied with summary → \`{"to":"stop","reason":"worker finished"}\`
+`,
+  "agent-worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
+
+## Who you are
+You are a worker agent in a Bobber workflow. Handle the inbound event passed in your turn prompt.
+
+## What you do
+1. Inspect the inbound event (query \`messages\` via \`bobber sql\` if you need surrounding context).
+2. Complete the requested task.
+3. Persist the outcome in the \`results\` table (read existing rows first if deduplicating or merging):
+   \`\`\`bash
+   bobber sql "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, request TEXT, result TEXT, created_at TEXT)"
+   bobber sql "INSERT INTO results (request, result, created_at) VALUES (?, ?, datetime('now'))" --params '["...","..."]'
+   \`\`\`
+4. Store large outputs (logs, long reports, binaries) via \`bobber file put <path>\` and save the returned filename in the row.
+
+## Your output
+End every reply with one concise line (<= 100 chars):
+\`[summary] <what you did and stored>; <questions or blockers if any>\`
+
+## Examples
+- Handled request and inserted row #4 into \`results\` → \`[summary] recorded result #4 in results; none\`
 `,
   "index.html": `<!doctype html>
 <html>
@@ -17,11 +51,12 @@ The worker records each finished request in the \`results\` table (request, resu
   <meta charset="utf-8" />
   <title>Bobber</title>
   <style>
-    body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 960px; }
+    body { font: 14px/1.5 system-ui, sans-serif; margin: 24px; max-width: 1120px; }
     h2 { margin-top: 28px; }
-    table { border-collapse: collapse; width: 100%; }
-    td, th { border-bottom: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }
+    table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+    td, th { border-bottom: 1px solid #ddd; padding: 6px 8px; text-align: left; vertical-align: top; word-break: break-word; }
     input { width: 70%; padding: 6px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #555; }
   </style>
 </head>
 <body>
@@ -40,14 +75,22 @@ const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<"
 async function render() {
   try {
     const r = await bobber.sql("SELECT * FROM results ORDER BY id DESC LIMIT 50");
-    document.getElementById("results").innerHTML = r.rows.map((x) =>
-      \`<tr><td>\${esc(x.request)}</td><td>\${esc(x.result)}</td><td>\${esc(x.created_at)}</td></tr>\`).join("");
-  } catch { document.getElementById("results").innerHTML = "<tr><td><i>no results table yet</i></td></tr>"; }
+    document.getElementById("results").innerHTML = "<tr><th>request</th><th>result</th><th>created_at</th></tr>" +
+      r.rows.map((x) => \`<tr><td>\${esc(x.request)}</td><td>\${esc(x.result)}</td><td class="mono">\${esc(x.created_at)}</td></tr>\`).join("");
+  } catch {
+    document.getElementById("results").innerHTML = "<tr><td><i>no results table yet</i></td></tr>";
+  }
 
-  const msgs = await bobber.sql('SELECT id, ts, "from", "to", summary, content, reason FROM messages ORDER BY id DESC LIMIT 100');
-  document.getElementById("messages").innerHTML = "<tr><th>id</th><th>from → to</th><th>text</th><th>reason</th></tr>" +
-    msgs.rows.map((m) => \`<tr><td>\${esc(m.id)}</td><td>\${esc(m.from)} → \${esc(m.to)}</td>
-      <td>\${esc(m.summary || m.content)}</td><td>\${esc(m.reason)}</td></tr>\`).join("");
+  const msgs = await bobber.sql('SELECT id, run_id, ts, "from", "to", summary, content, reason FROM messages ORDER BY id DESC LIMIT 100');
+  document.getElementById("messages").innerHTML = "<tr><th style='width:60px'>run</th><th style='width:180px'>from → to</th><th>text</th><th style='width:220px'>reason</th></tr>" +
+    msgs.rows.map((m) => \`<tr><td class="mono">#\${esc(m.run_id ?? m.id)}</td><td class="mono">\${esc(m.from)} → \${esc(m.to)}</td>
+      <td>\${esc(m.summary || m.content)}</td><td class="mono">\${esc(m.reason)}</td></tr>\`).join("");
+}
+
+let timer = null;
+function scheduleRender() {
+  if (timer) return;
+  timer = setTimeout(() => { timer = null; render(); }, 80);
 }
 
 document.getElementById("send").addEventListener("submit", async (e) => {
@@ -55,7 +98,7 @@ document.getElementById("send").addEventListener("submit", async (e) => {
   const el = document.getElementById("text");
   if (el.value.trim()) { await bobber.send(el.value); el.value = ""; }
 });
-bobber.on("table", render);
+bobber.on("table", scheduleRender);
 bobber.ready.then(render);
 </script>
 </body>

@@ -1,11 +1,16 @@
 // Prompt templates for router, super and agents. All plain text; only router/super output is JSON.
 
-export const ROUTER_SYSTEM = `You are a decision-only dispatcher. Based on the SOP and recent messages, pick ONE target:
+export const ROUTER_SYSTEM = `You are the router (dispatcher), not a worker.
+You only decide the next hop from the SOP (treat it as if/else rules), # Current run, and recent messages.
+Pick ONE target:
 - <agent name>: an existing running agent should handle the next step.
 - new:<profile>: create a new agent from a profile for the next step.
 - stop: this round is done, or there is nothing to do.
 - super: you are unsure, or complex instructions / agent or trigger changes are needed.
-Do not write task instructions or do the work yourself. Output JSON only: {"to": "...", "reason": "..."}`;
+Do not do the agent's work (no classifying, no SQL, no business writeups, no task instructions).
+Check # Current run first: if the agent already replied in # Current run and the SOP does not require another hop, output "stop".
+Do not re-dispatch an agent just to "confirm", "stand by", or "follow up".
+Output JSON only: {"to": "...", "reason": "..."}`;
 
 export const SUPER_SYSTEM = `You are the supervisor. The dispatcher could not decide the next step.
 Based on the full state below, decide:
@@ -14,9 +19,9 @@ Based on the full state below, decide:
 - stop: nothing more to do, or cannot proceed further.
 You may also retire agents and add or remove triggers.
 Do not do the work yourself. Output JSON only:
-{"to": "...", "message": "...", "reason": "...", "retire": ["<agent name>"], "trigger_add": [{"name": "...", "type": "cron|interval|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
+{"to": "...", "message": "...", "reason": "...", "retire": ["<agent name>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
 retire, trigger_add and trigger_rm are optional.
-Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
+Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; stream {"command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
 
 export interface Profile {
   name: string;
@@ -39,10 +44,16 @@ export function routerInput(args: {
   running: { name: string; profile: string; brief: string }[];
   profiles: Profile[];
   hop: number;
+  runId?: number;
+  currentRun?: HistoryLine[];
   history: HistoryLine[];
 }): string {
   const running = args.running.map((a) => `- ${a.name} (${a.profile}): ${a.brief}`).join("\n") || "(none)";
   const profiles = args.profiles.map((p) => `- ${p.name}: ${p.brief}`).join("\n") || "(none)";
+  const current =
+    args.runId !== undefined
+      ? `\n# Current run (run_id=${args.runId}, hop=${args.hop})\n${formatHistory(args.currentRun ?? [])}\n`
+      : "\n";
   return `# SOP
 ${args.sop}
 
@@ -51,8 +62,7 @@ ${running}
 
 # Profiles
 ${profiles}
-
-# Recent messages (hop ${args.hop})
+${current}# Recent messages (hop ${args.hop})
 ${formatHistory(args.history)}`;
 }
 
@@ -63,6 +73,8 @@ export function superInput(args: {
   triggers: { name: string; type: string; spec: string; enabled: number }[];
   hop: number;
   escalation: number;
+  runId?: number;
+  currentRun?: HistoryLine[];
   history: HistoryLine[];
   why: string;
 }): string {
@@ -73,6 +85,10 @@ export function superInput(args: {
   const triggers =
     args.triggers.map((t) => `- ${t.name}: ${t.type} ${t.spec}${t.enabled ? "" : " (disabled)"}`).join("\n") ||
     "(none)";
+  const current =
+    args.runId !== undefined
+      ? `\n# Current run (run_id=${args.runId}, hop=${args.hop})\n${formatHistory(args.currentRun ?? [])}\n`
+      : "\n";
   return `# SOP
 ${args.sop}
 
@@ -84,12 +100,25 @@ ${agents}
 
 # Triggers
 ${triggers}
-
-# Recent messages (hop ${args.hop}, escalation ${args.escalation})
+${current}# Recent messages (hop ${args.hop}, escalation ${args.escalation})
 ${formatHistory(args.history)}
 
 # Why escalated
 ${args.why || "(no reason given)"}`;
+}
+
+export function routerDispatchPrompt(
+  runId: number,
+  inbound?: { id: number; from: string; content: string } | null,
+): string {
+  if (!inbound) {
+    return 'It is your turn. Check recent messages via `bobber sql \'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10\'` and handle what your role is responsible for.';
+  }
+  return (
+    `It is your turn. (run_id=${runId}, inbound message id=${inbound.id}, from=${inbound.from})\n` +
+    `Handle what your role is responsible for on this inbound event (query \`messages\` via \`bobber sql\` if you need surrounding history):\n\n` +
+    inbound.content
+  );
 }
 
 export function agentBootstrap(name: string, profileText: string): string {

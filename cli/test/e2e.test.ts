@@ -49,7 +49,7 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 15000): P
   }
 }
 function msgsSince(startId: string | number) {
-  return sql(`SELECT id, "from", "to", content, summary, reason FROM messages WHERE id >= ${Number(startId)} ORDER BY id`);
+  return sql(`SELECT id, run_id, "from", "to", content, summary, reason FROM messages WHERE id >= ${Number(startId)} ORDER BY id`);
 }
 const ended = (startId: string | number, to = "stop") => () => {
   const m = msgsSince(startId);
@@ -185,6 +185,69 @@ test("websocket: sql, send, and table events", async () => {
   await waitFor(ended(r2.result.id));
   const first = msgsSince(r2.result.id)[0];
   expect(first.from).toBe("user:fe");
+  ws.close();
+});
+
+test("stream trigger fires plain + multiline envelope events, writes trigger log, and cleans up on rm", async () => {
+  const pidFile = join(home, "stream.pid");
+  const cmd = `echo $$ > "${pidFile}"; echo "stream-stderr-ready" >&2; echo "stream one"; printf '%s\\n' '{"event":"stream\\nmultiline"}'; exec sleep 30`;
+  ok("trigger", "add", "s1", "--type", "stream", "--command", cmd, "--instance", INST);
+
+  await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:s1' AND content = 'stream one'`).length);
+  await waitFor(() =>
+    sql(`SELECT * FROM messages WHERE "from" = 'trigger:s1' AND content = 'stream' || char(10) || 'multiline'`).length,
+  );
+  expect(ok("log", "--trigger", "s1", "--instance", INST)).toContain("stream-stderr-ready");
+
+  const pid = Number(readFileSync(pidFile, "utf8").trim());
+  expect(pid).toBeGreaterThan(0);
+  ok("trigger", "rm", "s1", "--instance", INST);
+  await waitFor(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+});
+
+test("run_id stays consistent across hops and reload refreshes modified agent profile", async () => {
+  const byRun = (id: string | number) => () => {
+    const m = sql(`SELECT id, run_id, "from", "to", content, summary, reason FROM messages WHERE run_id = ${Number(id)} ORDER BY id`);
+    return m.length && m[m.length - 1].to === "stop" ? m : null;
+  };
+  const chain1 = ok("emit", "before reload", "--instance", INST);
+  const msgs1 = await waitFor(byRun(chain1));
+  expect(msgs1.map((m: any) => `${m.from}>${m.to}`)).toEqual([
+    "user:cli>router",
+    "router>agent:worker-1",
+    "agent:worker-1>router",
+    "router>stop",
+  ]);
+  expect(msgs1.every((m: any) => m.run_id === Number(chain1))).toBe(true);
+  expect(msgs1[2].summary).toContain("bootstrap=no");
+
+  writeFileSync(join(sopDir, "agent-worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
+  ok("reload", INST);
+
+  const chain2 = ok("emit", "after reload", "--instance", INST);
+  const msgs2 = await waitFor(byRun(chain2));
+  expect(msgs2[1].to).toBe("agent:worker-1");
+  expect(msgs2[2].summary).toContain("bootstrap=yes");
+});
+
+test("no-op CREATE TABLE IF NOT EXISTS does not broadcast table events over WebSocket", async () => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/__bobber/ws`);
+  const inbox: any[] = [];
+  ws.onmessage = (e) => inbox.push(JSON.parse(String(e.data)));
+  await new Promise((r) => (ws.onopen = r));
+
+  ws.send(JSON.stringify({ id: 101, op: "sql", sql: "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, task TEXT, agent TEXT)" }));
+  const res = await waitFor(() => inbox.find((m) => m.id === 101));
+  expect(res.result.changes).toBe(0);
+  await Bun.sleep(150);
+  expect(inbox.filter((m) => m.type === "table" && m.data?.tables?.includes("results"))).toHaveLength(0);
   ws.close();
 });
 

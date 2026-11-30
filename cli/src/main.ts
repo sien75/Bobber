@@ -40,13 +40,14 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
   bobber trigger add <name> --type interval --every 5m --command "<cmd>"
+  bobber trigger add <name> --type stream --command "<cmd>"
   bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"]
   bobber trigger add <name> --type webhook --path <path>      (POST http://127.0.0.1:<port>/hooks/<path>)
   bobber trigger add <name> --type watch --path <file-or-dir>
   bobber trigger rm <name>
   bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>]
   bobber agent retire <name>
-  bobber log [--agent <name>] [-f]
+  bobber log [--agent <name> | --trigger <name>] [-f]
   bobber --version
 `;
 
@@ -309,6 +310,7 @@ async function main(argv: string[]) {
         const type = need(str(a, "type"), "--type");
         let spec: any;
         if (type === "interval") spec = { every: need(str(a, "every"), "--every"), command: need(str(a, "command"), "--command") };
+        else if (type === "stream") spec = { command: need(str(a, "command"), "--command") };
         else if (type === "cron") spec = { expr: need(str(a, "expr"), "--expr"), ...(str(a, "text") ? { text: str(a, "text") } : {}) };
         else if (type === "webhook" || type === "watch") spec = { path: need(str(a, "path"), "--path") };
         else throw new Error(`invalid --type: ${type}`);
@@ -343,7 +345,11 @@ async function main(argv: string[]) {
     case "log": {
       const inst = resolveInstance(str(a, "instance"));
       const p = paths(inst);
-      const file = str(a, "agent") ? p.agentLog(str(a, "agent")!) : p.daemonLog;
+      const file = str(a, "agent")
+        ? p.agentLog(str(a, "agent")!)
+        : str(a, "trigger")
+          ? p.triggerLog(str(a, "trigger")!)
+          : p.daemonLog;
       if (!existsSync(file)) throw new Error(`no log yet: ${file}`);
       const follow = a.flags.f || a.flags.follow;
       const child = spawn("tail", follow ? ["-n", "200", "-f", file] : ["-n", "200", file], { stdio: "inherit" });

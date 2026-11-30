@@ -1,4 +1,5 @@
 // Instance directories and config. One instance = one SOP dir + one daemon + one store.
+import { type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -33,6 +34,7 @@ export function paths(name: string) {
     pid: join(dir, "daemon.pid"),
     daemonLog: join(dir, "logs", "daemon.log"),
     agentLog: (agent: string) => join(dir, "logs", `agent-${agent}.log`),
+    triggerLog: (trigger: string) => join(dir, "logs", `trigger-${trigger}.log`),
   };
 }
 
@@ -134,4 +136,69 @@ export function parseDuration(s: string): number {
   const unit = m[2] || "s";
   const mult = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[unit]!;
   return n * mult;
+}
+
+/**
+ * Send SIGTERM to a child's POSIX process group (falling back to the process itself),
+ * and schedule a SIGKILL fallback in case the daemon stays alive.
+ */
+export function killProcessGroup(proc: ChildProcess | null, forceKillAfterMs = 2000): number | null {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return null;
+  const pid = proc.pid ?? null;
+  if (!pid) return null;
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch {
+    try {
+      proc.kill("SIGTERM");
+    } catch {}
+  }
+  if (forceKillAfterMs > 0) {
+    const timer = setTimeout(() => {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }, forceKillAfterMs);
+    timer.unref();
+  }
+  return pid;
+}
+
+function isPidOrGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** Poll until signaled process groups exit, sending SIGKILL to any survivors after maxWaitMs. */
+export async function waitProcessGroupsDead(pids: number[], maxWaitMs = 500): Promise<void> {
+  const targets = [...new Set(pids.filter((p) => p > 0))];
+  if (!targets.length) return;
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (targets.every((pid) => !isPidOrGroupAlive(pid))) return;
+    await Bun.sleep(50);
+  }
+  for (const pid of targets) {
+    if (!isPidOrGroupAlive(pid)) continue;
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+  }
 }

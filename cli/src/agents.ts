@@ -21,6 +21,7 @@ export function loadProfiles(sopDir: string): Profile[] {
 
 export class AgentManager {
   private procs = new Map<string, AcpAgent>();
+  private procProfileText = new Map<string, string>();
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -98,11 +99,15 @@ export class AgentManager {
   private async runPromptInner(name: string, message: string): Promise<string> {
     const row = this.get(name);
     if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
+    const profile = this.profiles().find((p) => p.name === row.profile);
+    if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
     let proc = this.procs.get(name);
+    if (proc && proc.alive && this.procProfileText.get(name) !== profile.text) {
+      this.stopProc(name);
+      proc = undefined;
+    }
     let text = message;
     if (!proc || !proc.alive) {
-      const profile = this.profiles().find((p) => p.name === row.profile);
-      if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
       proc = new AcpAgent({
         cmd: row.cmd,
         cwd: row.cwd,
@@ -110,11 +115,13 @@ export class AgentManager {
         logFile: this.logFor(name),
       });
       this.procs.set(name, proc);
+      this.procProfileText.set(name, profile.text);
       try {
         await proc.start();
       } catch (e) {
         proc.stop();
         this.procs.delete(name);
+        this.procProfileText.delete(name);
         throw e;
       }
       // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
@@ -155,15 +162,37 @@ export class AgentManager {
     else this.busy.delete(name);
   }
 
-  private stopProc(name: string) {
-    const p = this.procs.get(name);
-    if (p) {
-      p.stop();
-      this.procs.delete(name);
+  /** Stop idle running ACP processes whose `agent-<profile>.md` changed on disk so they re-bootstrap next turn. */
+  reloadProfiles(): string[] {
+    const byName = new Map(this.profiles().map((p) => [p.name, p.text]));
+    const refreshed: string[] = [];
+    for (const name of [...this.procs.keys()]) {
+      if (this.isBusy(name)) continue;
+      const row = this.get(name);
+      const nextText = row ? byName.get(row.profile) : undefined;
+      if (nextText === undefined || this.procProfileText.get(name) !== nextText) {
+        this.stopProc(name);
+        refreshed.push(name);
+      }
     }
+    return refreshed;
   }
 
-  stopAll() {
-    for (const name of [...this.procs.keys()]) this.stopProc(name);
+  private stopProc(name: string): number | null {
+    const p = this.procs.get(name);
+    this.procProfileText.delete(name);
+    if (!p) return null;
+    const pid = p.stop();
+    this.procs.delete(name);
+    return pid;
+  }
+
+  stopAll(): number[] {
+    const pids: number[] = [];
+    for (const name of [...this.procs.keys()]) {
+      const pid = this.stopProc(name);
+      if (pid) pids.push(pid);
+    }
+    return pids;
   }
 }

@@ -17,14 +17,14 @@ Please install or upgrade Bobber for me. Bobber repo: https://github.com/sien75/
 
 Steps:
 1. Check the OS first: Bobber only supports macOS and Linux (including WSL2). If this is native Windows or another unsupported OS, stop immediately and tell me.
-2. Clone this repo to /tmp/Bobber.
-3. Check if `bobber --version` is already installed locally and compare it with `version` in `/tmp/Bobber/cli/package.json`. If the local version is already the same or newer, skip reinstalling and tell me it is up to date. Otherwise, proceed to install or upgrade.
+2. Clone this repo to ~/.bobber/src (or `git pull` if it already exists).
+3. Check if `bobber --version` is already installed locally and compare it with `version` in `~/.bobber/src/cli/package.json`. If the local version is already the same or newer, skip reinstalling and tell me it is up to date. Otherwise, proceed to install or upgrade.
 4. Check if Bun is installed (bun --version). If Bun is not installed, ask me whether to install it before running: curl -fsSL https://bun.sh/install | bash
-5. In /tmp/Bobber/cli run: bun install && bun link
-6. Make sure ~/.bun/bin is on PATH, and that running `bobber --version` matches `/tmp/Bobber/cli/package.json`.
-7. Copy skills/bobber from /tmp/Bobber into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber), overwriting if upgrading.
+5. In ~/.bobber/src/cli run: bun install && bun link
+6. Make sure ~/.bun/bin is on PATH, and that running `bobber --version` matches `~/.bobber/src/cli/package.json`.
+7. Copy skills/bobber from ~/.bobber/src into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber), overwriting if upgrading.
 8. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), and remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
-9. In /tmp/Bobber/cli run bun test and confirm everything passes.
+9. In ~/.bobber/src/cli run bun test and confirm everything passes.
 10. Tell me the install/upgrade result, the active version, and which directories the skill was installed into.
 ```
 
@@ -53,7 +53,7 @@ Send a test request to my-flow, check the status, and show me the frontend URL.
 ![Bobber Architecture](plans/architecture.jpg)
 
 1. **SOP defines the workflow**: write `sop.md` (flow rules) and `agent-<role>.md` (role instructions) in plain natural language.
-2. **Events enter the daemon**: triggers (`interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
+2. **Events enter the daemon**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Built-in tables (`agents`, `messages`, `triggers`) are managed by the daemon; custom business tables & `files/` are written by agents and read live by your `index.html` frontend via `window.bobber`.
 

@@ -1,6 +1,6 @@
 {
   "name": "bobber",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Always-on multi-agent runtime: SOP + router/super dispatch + ACP agents.",
   "type": "module",
   "bin": {

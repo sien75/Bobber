@@ -1,8 +1,12 @@
 // Minimal ACP (Agent Client Protocol) client over stdio JSON-RPC.
 // Bobber is the client: it starts the agent process, opens one long-lived session and sends prompts.
 import { spawn, type ChildProcess } from "node:child_process";
-import { createWriteStream, type WriteStream } from "node:fs";
+import { createWriteStream, readFileSync, type WriteStream } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { killProcessGroup } from "./instance.ts";
+
+const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
@@ -12,6 +16,7 @@ export interface AcpOptions {
   env: Record<string, string>;
   logFile: string;
   requestTimeoutMs?: number;
+  promptTimeoutMs?: number;
 }
 
 export class AcpAgent {
@@ -40,6 +45,7 @@ export class AcpAgent {
     this.logLine(`starting: ${this.opts.cmd} (cwd=${this.opts.cwd})`);
     const proc = spawn("sh", ["-c", this.opts.cmd], {
       cwd: this.opts.cwd,
+      detached: true,
       env: { ...process.env, ...this.opts.env },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -65,7 +71,7 @@ export class AcpAgent {
     await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: "bobber", version: "0.1.0" },
+      clientInfo: { name: "bobber", version: VERSION },
     });
     const res = await this.request("session/new", { cwd: this.opts.cwd, mcpServers: [] });
     this.sessionId = res?.sessionId;
@@ -78,21 +84,32 @@ export class AcpAgent {
     if (!this.sessionId) throw new Error("agent not started");
     this.buffer = "";
     this.logLine(`>>> prompt (${text.length} chars)`);
-    const res = await this.request("session/prompt", {
-      sessionId: this.sessionId,
-      prompt: [{ type: "text", text }],
-    }, 0);
+    const timeoutMs = this.opts.promptTimeoutMs ?? (Number(process.env.BOBBER_PROMPT_TIMEOUT_MS) || 600_000);
+    let res: any;
+    try {
+      res = await this.request(
+        "session/prompt",
+        {
+          sessionId: this.sessionId,
+          prompt: [{ type: "text", text }],
+        },
+        timeoutMs,
+      );
+    } catch (e) {
+      this.logLine(`prompt error: ${(e as Error).message}`);
+      if (!this.exited) this.stop();
+      throw e;
+    }
     const reply = this.buffer;
     this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason})`);
     return reply;
   }
 
-  stop() {
-    if (this.proc && !this.exited) {
-      this.logLine("stopping");
-      this.proc.kill("SIGTERM");
-    }
+  stop(): number | null {
+    const pid = !this.exited ? killProcessGroup(this.proc) : null;
+    if (pid) this.logLine("stopping");
     this.log.end();
+    return pid;
   }
 
   private send(obj: unknown) {

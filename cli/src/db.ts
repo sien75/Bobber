@@ -22,11 +22,13 @@ export interface MessageRow {
   content: string;
   summary: string;
   reason: string;
+  /** Inbound emit id; all hops in that dispatch share it. */
+  run_id: number | null;
 }
 
 export interface TriggerRow {
   name: string;
-  type: "cron" | "interval" | "webhook" | "watch";
+  type: "cron" | "interval" | "stream" | "webhook" | "watch";
   spec: string; // JSON
   created_by: string;
   enabled: number;
@@ -59,7 +61,8 @@ export function openDb(path: string): Database {
       "to" TEXT NOT NULL,
       content TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',
-      reason TEXT NOT NULL DEFAULT ''
+      reason TEXT NOT NULL DEFAULT '',
+      run_id INTEGER
     );
     CREATE TABLE IF NOT EXISTS triggers (
       name TEXT PRIMARY KEY,
@@ -70,6 +73,10 @@ export function openDb(path: string): Database {
       last_fired_at TEXT
     );
   `);
+  const cols = db.query(`PRAGMA table_info(messages)`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === "run_id")) {
+    db.exec(`ALTER TABLE messages ADD COLUMN run_id INTEGER`);
+  }
   return db;
 }
 
