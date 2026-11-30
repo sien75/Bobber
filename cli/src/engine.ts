@@ -6,9 +6,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentManager } from "./agents.ts";
 import { now, type MessageRow } from "./db.ts";
-import { chat, modelConfig, parseJsonObject } from "./llm.ts";
+import { chat, decideChoice, modelConfig, parseJsonObject, type ChoiceResult } from "./llm.ts";
 import {
   extractSummary,
+  ROUTER_DECISION_INSTRUCTIONS,
   ROUTER_SYSTEM,
   routerDispatchPrompt,
   routerInput,
@@ -38,6 +39,13 @@ export interface Decision {
 /** Model hook (overridable in tests). */
 export type ModelFn = (role: "router" | "super", system: string, input: string) => Promise<string>;
 
+/** Decision-model hook (overridable in tests). */
+export type DecisionModelFn = (
+  state: string,
+  instructions: string,
+  criteria: Record<string, string>,
+) => Promise<ChoiceResult>;
+
 export const defaultModel: ModelFn = async (role, system, input) => {
   const cfg = modelConfig(role);
   if (!cfg) throw new Error(`${role} model not configured (set BOBBER_${role.toUpperCase()}_URL and _MODEL)`);
@@ -53,6 +61,7 @@ export class Engine {
     private onChange: (table: string) => void,
     private log: (s: string) => void,
     private model: ModelFn = defaultModel,
+    private decisionModel?: DecisionModelFn,
   ) {}
 
   // ---------- messages ----------
@@ -157,6 +166,43 @@ export class Engine {
       currentRun: this.history(this.runMessages(runId)),
       history: this.history(msgs, HISTORY_LIMIT),
     });
+
+    const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
+    const useDecision = !!this.decisionModel || (routerCfg?.protocol && routerCfg.protocol !== "openai");
+    if (useDecision) {
+      const criteria: Record<string, string> = {};
+      for (const a of running) {
+        criteria[a.name] = `Dispatch next step to running ${a.profile} agent "${a.name}": ${brief.get(a.profile) ?? ""}`;
+      }
+      for (const p of profiles) {
+        criteria[`new:${p.name}`] = `Create a new agent from profile "${p.name}" and dispatch to it: ${p.brief}`;
+      }
+      criteria.stop = "This round is done (agent already replied in # Current run and SOP requires no further step), or nothing to do.";
+      criteria.super = "Unsure, ambiguous, or agent retirement / trigger changes / complex custom instructions are needed.";
+      try {
+        const r = this.decisionModel
+          ? await this.decisionModel(input, ROUTER_DECISION_INSTRUCTIONS, criteria)
+          : await decideChoice(routerCfg!, input, ROUTER_DECISION_INSTRUCTIONS, criteria);
+        const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
+        const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
+        if (r.choice !== "super" && minConf > 0 && r.confidence < minConf) {
+          return {
+            to: "super",
+            message: "",
+            reason: `low confidence: ${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)} < ${minConf})`,
+          };
+        }
+        return {
+          to: r.choice,
+          message: "",
+          reason: `decision=${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+        };
+      } catch (e) {
+        this.log(`router failed: ${(e as Error).message}`);
+        return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
+      }
+    }
+
     try {
       return normalize(parseJsonObject(await this.model("router", ROUTER_SYSTEM, input)));
     } catch (e) {

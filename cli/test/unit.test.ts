@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { execExternalSql, isRead, openDb, writtenTables } from "../src/db.ts";
 import { parseDuration } from "../src/instance.ts";
-import { parseJsonObject } from "../src/llm.ts";
+import { decideChoice, parseJsonObject, resolveRouterProtocol, type ChoiceResult } from "../src/llm.ts";
 import { extractSummary } from "../src/prompts.ts";
 import { cronMatches, parseCron, parseStreamLine, validateSpec } from "../src/triggers.ts";
 
@@ -137,6 +137,171 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
       expect(rows[1].to).toBe("agent:worker-1");
       expect(rows[3].to).toBe("stop");
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("decision protocol resolution and jev/google REST adapters", async () => {
+  expect(resolveRouterProtocol("https://api.openai.com/v1", "gpt-5-mini")).toBe("openai");
+  expect(resolveRouterProtocol("https://zenmux.ai/api/v1", "typesafe/jev-latest")).toBe("jev");
+  expect(resolveRouterProtocol("https://zenmux.ai/api/v1/systemone", "custom")).toBe("jev");
+  expect(resolveRouterProtocol("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-decision-1")).toBe("google");
+  expect(resolveRouterProtocol("https://generativelanguage.googleapis.com/v1beta/decisions", "custom")).toBe("google");
+  expect(resolveRouterProtocol("https://example.com", "any", "gemini-decision")).toBe("google");
+  expect(resolveRouterProtocol("https://example.com", "any", "systemone")).toBe("jev");
+  expect(() => resolveRouterProtocol("https://example.com", "any", "unknown")).toThrow(/BOBBER_ROUTER_PROTOCOL/);
+
+  const calls: { path: string; auth: string | null; googKey: string | null; body: any }[] = [];
+  const srv = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const url = new URL(req.url);
+      const body = await req.json();
+      calls.push({
+        path: url.pathname,
+        auth: req.headers.get("authorization"),
+        googKey: req.headers.get("x-goog-api-key"),
+        body,
+      });
+      return Response.json({
+        answers: {
+          next: {
+            type: "choice",
+            choice: "stop",
+            probabilities: { "worker-1": 0.08, stop: 0.9, super: 0.02 },
+            confidence: 0.89,
+          },
+        },
+      });
+    },
+  });
+
+  try {
+    const base = `http://127.0.0.1:${srv.port}`;
+    const rJev = await decideChoice(
+      { url: `${base}/v1`, key: "k-jev", model: "typesafe/jev-latest", protocol: "jev" },
+      "state-text",
+      "pick next",
+      { "worker-1": "reuse", stop: "done", super: "unsure" },
+    );
+    expect(rJev).toMatchObject({ choice: "stop", probability: 0.9, confidence: 0.89 });
+    expect(calls[0]).toMatchObject({
+      path: "/v1/systemone",
+      auth: "Bearer k-jev",
+      googKey: null,
+    });
+    expect(calls[0]!.body).toMatchObject({
+      model: "typesafe/jev-latest",
+      state: "state-text",
+      questions: { next: { type: "choice", instructions: "pick next" } },
+    });
+
+    const rGoog = await decideChoice(
+      { url: `${base}/v1beta/openai`, key: "k-goog", model: "gemini-decision-1", protocol: "google" },
+      "input-text",
+      "pick next",
+      { "worker-1": "reuse", stop: "done", super: "unsure" },
+    );
+    expect(rGoog).toMatchObject({ choice: "stop", probability: 0.9, confidence: 0.89 });
+    expect(calls[1]).toMatchObject({
+      path: "/v1beta/decisions",
+      auth: null,
+      googKey: "k-goog",
+    });
+    expect(calls[1]!.body).toMatchObject({
+      model: "gemini-decision-1",
+      input: "input-text",
+      questions: { next: { type: "choice", instructions: "pick next" } },
+    });
+  } finally {
+    srv.stop(true);
+  }
+});
+
+test("engine router uses decisionModel and escalates on low confidence", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-decision-"));
+  try {
+    writeFileSync(join(dir, "sop.md"), "Route inbound events to worker.");
+    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({ sop: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+    agents.prompt = async (name: string) => `[summary] ${name} done`;
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
+
+    let superCalls = 0;
+    const engine = new Engine(
+      db,
+      agents,
+      triggers,
+      () => dir,
+      () => {},
+      () => {},
+      async (role) => {
+        if (role === "super") {
+          superCalls++;
+          return JSON.stringify({ to: "stop", reason: "super handled low confidence" });
+        }
+        throw new Error("openai router should not be called when decisionModel is set");
+      },
+      async (state): Promise<ChoiceResult> => {
+        const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages)/.exec(state)?.[0] ?? "";
+        if (currentRun.includes("agent:worker-")) {
+          return { choice: "stop", probability: 0.94, confidence: 0.91, probabilities: { stop: 0.94 } };
+        }
+        if (currentRun.includes("UNCERTAIN")) {
+          return {
+            choice: "new:worker",
+            probability: 0.38,
+            confidence: 0.35,
+            probabilities: { "new:worker": 0.38, stop: 0.32, super: 0.3 },
+          };
+        }
+        return { choice: "new:worker", probability: 0.91, confidence: 0.9, probabilities: { "new:worker": 0.91 } };
+      },
+    );
+
+    const id1 = engine.emit("user:cli", "normal task");
+    const id2 = engine.emit("user:cli", "UNCERTAIN task");
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE "to" = 'stop'`).get() as { n: number };
+      if (stops.n === 2) break;
+      await Bun.sleep(20);
+    }
+
+    const rows1 = db.query(`SELECT "from", "to", reason FROM messages WHERE run_id = ? ORDER BY id`).all(id1) as any[];
+    expect(rows1.map((r) => `${r.from}>${r.to}`)).toEqual([
+      "user:cli>router",
+      "router>agent:worker-1",
+      "agent:worker-1>router",
+      "router>stop",
+    ]);
+    expect(rows1[1].reason).toContain("decision=new:worker");
+
+    const rows2 = db.query(`SELECT "from", "to", reason FROM messages WHERE run_id = ? ORDER BY id`).all(id2) as any[];
+    expect(rows2.map((r) => `${r.from}>${r.to}`)).toEqual([
+      "user:cli>router",
+      "router>super",
+      "super>stop",
+    ]);
+    expect(rows2[1].reason).toContain("low confidence");
+    expect(superCalls).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

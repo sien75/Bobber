@@ -163,3 +163,7 @@ Choose the right trigger type—**never use external `launchd`/`nohup` daemons o
   - Every hop in a dispatch shares the inbound message's `run_id`; router/super see `# Current run` plus the most recent 100 messages.
 - **`agents`**: `name, profile, cmd, cwd, status, created_by, created_at, last_active_at`
 - **`triggers`**: `name, type, spec, created_by, enabled, last_fired_at`
+
+**Model config** (`~/.bobber/.env` or shell env):
+- `BOBBER_ROUTER_URL`, `BOBBER_ROUTER_KEY`, `BOBBER_ROUTER_MODEL` — supports OpenAI Chat Completions (`openai`, default) or native System-1 decision models (`jev` for TypeSafe/ZenMux `/systemone`, `google` for Google AI Studio `/decisions`, controlled or auto-detected via `BOBBER_ROUTER_PROTOCOL` and optional `BOBBER_ROUTER_MIN_CONFIDENCE`, default `0.5`).
+- `BOBBER_SUPER_URL`, `BOBBER_SUPER_KEY`, `BOBBER_SUPER_MODEL` — OpenAI Chat Completions (standard capable model).

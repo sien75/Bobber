@@ -159,3 +159,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
   - 每轮调度的所有跳转共享入站消息的 `run_id`；router 和 super 会看到 `# Current run` 以及最近 100 条消息。
 - **`agents`**：`name, profile, cmd, cwd, status, created_by, created_at, last_active_at`
 - **`triggers`**：`name, type, spec, created_by, enabled, last_fired_at`
+
+**模型配置**（`~/.bobber/.env` 或环境变量）：
+- `BOBBER_ROUTER_URL`、`BOBBER_ROUTER_KEY`、`BOBBER_ROUTER_MODEL` — 支持 OpenAI Chat Completions（`openai`，默认）以及原生 System-1 决策模型（`jev` 对应 TypeSafe/ZenMux `/systemone`，`google` 对应 Google AI Studio `/decisions`，可通过 `BOBBER_ROUTER_PROTOCOL` 显式指定或自动识别，另有置信度升级阈值 `BOBBER_ROUTER_MIN_CONFIDENCE`，默认 `0.5`）。
+- `BOBBER_SUPER_URL`、`BOBBER_SUPER_KEY`、`BOBBER_SUPER_MODEL` — OpenAI Chat Completions（标准主力模型即可）。

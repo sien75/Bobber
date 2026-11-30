@@ -1,5 +1,11 @@
 // Prompt templates for router, super and agents. All plain text; only router/super output is JSON.
 
+export const ROUTER_DECISION_INSTRUCTIONS =
+  "You are the router (dispatcher). Follow the # SOP if/else rules and check # Current run first. " +
+  "Pick ONE next target: reuse a running agent or create new:<profile> for an unhandled inbound event; " +
+  'pick "stop" if an agent already replied in # Current run and no further step is needed; ' +
+  'pick "super" if unsure or if agent retirement / trigger changes / complex instructions are needed.';
+
 export const ROUTER_SYSTEM = `You are the router (dispatcher), not a worker.
 You only decide the next hop from the SOP (treat it as if/else rules), # Current run, and recent messages.
 Pick ONE target:
