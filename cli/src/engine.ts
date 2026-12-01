@@ -57,7 +57,7 @@ export class Engine {
     private db: Database,
     private agents: AgentManager,
     private triggers: TriggerRunner,
-    private sopDir: () => string,
+    private blueprintDir: () => string,
     private onChange: (table: string) => void,
     private log: (s: string) => void,
     private model: ModelFn = defaultModel,
@@ -104,7 +104,7 @@ export class Engine {
   }
 
   private sopText(): string {
-    const p = join(this.sopDir(), "sop.md");
+    const p = join(this.blueprintDir(), "sop.md");
     return existsSync(p) ? readFileSync(p, "utf8").trim() : "(sop.md missing)";
   }
 

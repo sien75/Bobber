@@ -1,8 +1,8 @@
 # Bobber
 
-An always-on collaboration runtime for coding agents.
+An always-on multi-agent app runtime for coding agents.
 
-Coding agents (`agy`, `opencode`, etc.) normally wait for one prompt at a time. Bobber lets you define a workflow in plain language (**SOP**), then runs a lightweight **daemon** that listens for events, routes tasks between agents, and stores everything in SQLite.
+Coding agents (`agy`, `opencode`, etc.) normally wait for one prompt at a time. Bobber lets you define an **app** with a **blueprint** (`sop.md` + `agent-*.md` + `index.html`), then runs a lightweight **daemon** instance that listens for events, routes tasks between agents, and stores everything in SQLite.
 
 ---
 
@@ -35,15 +35,15 @@ Steps:
 Just talk to your coding agent (e.g. `agy`, `opencode`, Claude Code) in plain language—it will read the `bobber` skill and set everything up for you:
 
 ```text
-Help me build a Bobber workflow in ./my-flow:
+Help me build a Bobber app blueprint in ./my-app:
 when I send a repo path or PR link, review the code, write the summary into a table,
-and show the results on a simple web page. Then start it for me.
+and show the results on a simple web page. Then start an instance for me.
 ```
 
 Once it's running, you can also tell your agent:
 
 ```text
-Send a test request to my-flow, check the status, and show me the frontend URL.
+Send a test request to my-app, check the status, and show me the frontend URL.
 ```
 
 ---
@@ -52,9 +52,9 @@ Send a test request to my-flow, check the status, and show me the frontend URL.
 
 ![Bobber Architecture](plans/architecture.jpg)
 
-1. **SOP defines the workflow**: write `sop.md` (flow rules) and `agent-<role>.md` (role instructions) in plain natural language.
-2. **Events enter the daemon**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
+1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (UI) in plain natural language.
+2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
-4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Built-in tables (`agents`, `messages`, `triggers`) are managed by the daemon; custom business tables & `files/` are written by agents and read live by your `index.html` frontend via `window.bobber`.
+4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Built-in tables (`agents`, `messages`, `triggers`) are managed by the daemon; custom business tables & `files/` are written by agents and read live by your blueprint's `index.html` frontend via `window.bobber`.
 
 中文版：[README-zh.md](README-zh.md)

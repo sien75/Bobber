@@ -1,8 +1,8 @@
 # Bobber
 
-让现有的 coding agent（`agy`、`opencode` 等）变成能持续协作的常驻团队。
+让现有的 coding agent（`agy`、`opencode` 等）变成能持续协作的常驻应用。
 
-平时用 coding agent 只能你问一句它答一句。Bobber 的做法是：你用自然语言写一份 **SOP**（流程规则 + 角色分工），再起一个轻量 **daemon** 常驻运行——有事件进来就自动流转、派给现成 agent 干活，所有状态都落进 SQLite。
+平时用 coding agent 只能你问一句它答一句。Bobber 的做法是：你用自然语言写一份**应用蓝图（Blueprint：`sop.md` + `agent-*.md` + `index.html`）**，再拉起一个轻量 **daemon 实例（Instance）**常驻运行——有事件进来就自动流转、派给现成 agent 干活，所有状态都落进 SQLite。
 
 ---
 
@@ -35,15 +35,15 @@
 安装好 skill 后，不需要记命令，直接像下面这样和你的 coding agent（如 `agy`、`opencode`、Claude Code）对话就行：
 
 ```text
-帮我用 Bobber 在 ./my-flow 建一个工作流：
+帮我用 Bobber 在 ./my-app 建一个应用蓝图：
 我发一个仓库路径或 PR 链接后，自动做代码审查并把结论记进表里，
-再配一个简单的网页看板展示结果。弄好后帮我启动起来。
+再配一个简单的网页看板展示结果。弄好后帮我启动一个实例。
 ```
 
 跑起来之后，也可以继续直接对它说：
 
 ```text
-帮我往 my-flow 发一条测试请求，看看运行状态，并把前端页面地址发给我。
+帮我往 my-app 发一条测试请求，看看运行状态，并把前端页面地址发给我。
 ```
 
 ---
@@ -52,9 +52,9 @@
 
 ![Bobber 架构图](plans/architecture.jpg)
 
-1. **SOP 定义流程**：用纯自然语言编写 `sop.md`（流转规则）和 `agent-<角色>.md`（角色职责）。
-2. **事件进入 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）、前端 WebSocket 消息，以及跨实例 `bobber emit`。
+1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `sop.md`（路由规则）、`agent-<角色>.md`（角色职责）和 `index.html`（前端界面）。
+2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）、前端 WebSocket 消息，以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
-4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。内置表（`agents`、`messages`、`triggers`）由 daemon 统一维护；自定义业务表与 `files/` 由 agent 读写，SOP 目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
+4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。内置表（`agents`、`messages`、`triggers`）由 daemon 统一维护；自定义业务表与 `files/` 由 agent 读写，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
 
 English version: [README.md](README.md)

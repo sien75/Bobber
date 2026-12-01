@@ -5,11 +5,26 @@ description: bobber 技能的中文翻译版，仅供人阅读参考，不安装
 
 # Bobber
 
-Bobber 是一个常驻运行的多 agent 协作运行时。每个实例跑一个 daemon，负责接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），先交给调度器（**router**，拿不准再升级给 **super**）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
+Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`sop.md`、`agent-*.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），先交给调度器（**router**，拿不准再升级给 **super**）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
 
 先确认你当前的角色：
-- **你正在运行中的工作流里干活**（首条消息说明了你是 Bobber workflow 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
-- **你在帮用户设计、搭建或操作工作流** -> 读 **「作为开发者」**。
+- **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
+- **你在帮用户设计、搭建或操作 Bobber 应用** -> 读 **「作为开发者」**。
+
+### 先查后用原则（所有外部 Harness 必遵）
+
+在查询、派发、创建或启动任何 Bobber 实例之前，必须先检查当前运行状态：
+1. **先查状态**：
+   ```bash
+   bobber ls --json
+   bobber gateway status --json
+   ```
+2. **已运行直接复用**：若目标实例已是 `"status": "up"`，直接通过 `bobber sql ... --instance <name>` 或 `bobber emit ... --instance <name>` 交互，优先使用 `gatewayUrl`（`http://127.0.0.1:<gwPort>/<name>/`），不要盲目重启或重复新建实例。
+3. **未运行再启动**：
+   - 若实例存在但为 `"status": "down"`，执行 `bobber up <name>`（会自动拉起统一网关）。
+   - 若仅网关未启动，执行 `bobber gateway up`（支持 `bobber gateway [up|down|status] [--port <n>]`）。
+   - 只有确认没有匹配的现有实例时，才执行 `bobber create`。
+4. **端口约定**：统一网关默认从 `7500` 起监听（被占自动 `+1` 顺延），按 `/<instance>/` 路径转发所有实例；实例内部 daemon 默认从 `7501` 起分配（被占自动顺延）。
 
 ---
 
@@ -54,7 +69,7 @@ bobber sql "SELECT * FROM triggers ORDER BY name"
 ### 查看其他实例或跨实例转发
 
 ```bash
-bobber ls [--json]                              # 查看本机有哪些实例及各自 SOP 简介
+bobber ls [--json]                              # 查看本机有哪些实例及各自蓝图简介
 bobber emit "<text>" --instance <target-name>   # 把事件转发给另一个实例
 bobber sql "SELECT * FROM agents"               # 只读查看当前实例的 agent
 bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触发器日志
@@ -74,13 +89,13 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 ---
 
-## 作为开发者（帮用户从零搭建并运行工作流）
+## 作为开发者（帮用户从零搭建并运行 Bobber 应用）
 
-当用户想用 Bobber 搭建一套自动化工作流时，按以下 **5 步工程方法论** 推进——不要跳过上下文访谈，也不要跳过端到端冒烟验证：
+当用户想用 Bobber 搭建一套常驻自动化应用时，按以下 **5 步工程方法论** 推进——不要跳过上下文访谈，也不要跳过端到端冒烟验证：
 
 ### 第一步：上下文与边界访谈（写代码前先对齐）
 
-在 `bobber init <dir>` 之前，先和用户对齐这 4 件事：
+在用 `bobber init <dir>` 初始化蓝图目录之前（后续通过 `bobber create <name> --blueprint <dir>` 创建实例），先和用户对齐这 4 件事：
 1. **实例边界与并发模式**：
    - **单实例复用（Singleton）**：高频事件流（如 IM 网关、分类器、状态追踪），固定复用 1 个 active agent 排队处理，保留上下文且避免冷启动风暴。
    - **并行工人池（Worker Pool）**：重任务（如修 Bug、审 PR），按任务 `new:<role>` 并在完成后 `retire`。

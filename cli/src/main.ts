@@ -22,18 +22,20 @@ import {
   removeInstance,
   resolveInstance,
 } from "./instance.ts";
+import { gatewayLogPath, readGateway, type GatewayInfo } from "./gateway.ts";
 import { TEMPLATE } from "./template.ts";
 
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
-const HELP = `bobber ${VERSION} — always-on multi-agent runtime
+const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold an SOP dir (sop.md, agent-worker.md, index.html)
-  bobber create <name> --sop <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
+  bobber init <dir>                         scaffold a blueprint dir (sop.md, agent-worker.md, index.html)
+  bobber create <name> --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
   bobber up <name> | down <name> | reload <name>
+  bobber gateway [up|down|status] [--port <n>]
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber emit "<text>"                      send an event to the router (supports cross-instance --instance)
@@ -128,6 +130,54 @@ function print(data: unknown) {
   console.log(typeof data === "string" ? data : JSON.stringify(data, null, 2));
 }
 
+async function ensureGateway(opts: { port?: number; foreground?: boolean } = {}): Promise<GatewayInfo> {
+  const existing = readGateway();
+  if (existing) return existing;
+  if (opts.foreground) {
+    const { runGateway } = await import("./gateway.ts");
+    await runGateway({ port: opts.port });
+    return readGateway()!;
+  }
+  mkdirSync(bobberHome(), { recursive: true });
+  const out = openSync(gatewayLogPath(), "a");
+  const args = [import.meta.path, "__gateway", ...(opts.port ? ["--port", String(opts.port)] : [])];
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: ["ignore", out, out],
+    env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
+  });
+  child.unref();
+  for (let i = 0; i < 50; i++) {
+    await Bun.sleep(100);
+    const info = readGateway();
+    if (info) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${info.port}/__gateway/health`);
+        if (res.ok) return info;
+      } catch {}
+    }
+  }
+  throw new Error(`gateway did not start; see ${gatewayLogPath()}`);
+}
+
+async function stopGateway() {
+  const info = readGateway();
+  if (!info) {
+    console.log("gateway: not running");
+    return;
+  }
+  try {
+    await fetch(`http://127.0.0.1:${info.port}/__gateway/shutdown`, { method: "POST" });
+  } catch {
+    try { process.kill(info.pid, "SIGTERM"); } catch {}
+  }
+  for (let i = 0; i < 30; i++) {
+    await Bun.sleep(100);
+    if (!readGateway()) break;
+  }
+  console.log("gateway: stopped");
+}
+
 // ---------- commands ----------
 async function up(name: string, foreground: boolean) {
   readConfig(name);
@@ -159,7 +209,14 @@ async function up(name: string, foreground: boolean) {
     await Bun.sleep(100);
     try {
       await call(name, "health");
-      console.log(`up: ${name}  http://127.0.0.1:${cfg.port}  (pid ${readPid(name) ?? child.pid})`);
+      let gwSuffix = "";
+      try {
+        const gw = await ensureGateway();
+        gwSuffix = `  gateway=http://127.0.0.1:${gw.port}/${name}/`;
+      } catch (e) {
+        console.warn(`warning: gateway did not start: ${(e as Error).message}`);
+      }
+      console.log(`up: ${name}  http://127.0.0.1:${cfg.port}${gwSuffix}  (pid ${readPid(name) ?? child.pid})`);
       return;
     } catch {}
   }
@@ -218,7 +275,7 @@ async function main(argv: string[]) {
   if (a.flags.version || a.flags.v) return print(VERSION);
   if (!cmd || cmd === "help" || a.flags.help || a.flags.h) return print(HELP);
 
-  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init"]);
+  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway"]);
   if (inAgent() && instanceCmds.has(cmd)) throw new Error(`"${cmd}" is not available inside an agent`);
 
   switch (cmd) {
@@ -227,31 +284,63 @@ async function main(argv: string[]) {
       await runDaemon(need(rest[0], "instance name"));
       return;
     }
+    case "__gateway": {
+      const { runGateway } = await import("./gateway.ts");
+      await runGateway({ port: str(a, "port") ? Number(str(a, "port")) : undefined });
+      return;
+    }
+    case "gateway": {
+      const sub = rest[0] || "up";
+      if (sub === "up") {
+        const port = str(a, "port") ? Number(str(a, "port")) : undefined;
+        const info = await ensureGateway({ port, foreground: !!a.flags.foreground });
+        if (!a.flags.foreground) console.log(`gateway: http://127.0.0.1:${info.port}/  (pid ${info.pid})`);
+        return;
+      }
+      if (sub === "down") return stopGateway();
+      if (sub === "status") {
+        const info = readGateway();
+        if (a.flags.json) return print(info ?? { running: false });
+        console.log(info ? `gateway: up  http://127.0.0.1:${info.port}/  (pid ${info.pid})` : "gateway: down");
+        return;
+      }
+      throw new Error("usage: bobber gateway [up|down|status] [--port <n>] [--foreground]");
+    }
     case "init":
       return init(need(rest[0], "<dir>"));
     case "create": {
       const name = need(rest[0], "<name>");
-      const cfg = createInstance(name, need(str(a, "sop"), "--sop <dir>"), {
+      const blueprint = need(str(a, "blueprint") || str(a, "sop"), "--blueprint <dir>");
+      const cfg = createInstance(name, blueprint, {
         port: str(a, "port") ? Number(str(a, "port")) : undefined,
         cmd: str(a, "cmd"),
         cwd: str(a, "cwd"),
       });
-      console.log(`created: ${name}  sop=${cfg.sop}  port=${cfg.port}  agent cmd="${cfg.agentDefaults.cmd}"`);
+      console.log(`created: ${name}  blueprint=${cfg.blueprint}  port=${cfg.port}  agent cmd="${cfg.agentDefaults.cmd}"`);
       return;
     }
     case "ls": {
+      const gw = readGateway();
       const items = listInstances().map((n) => {
         const c = readConfig(n);
         const pid = readPid(n);
-        const sopFile = join(c.sop, "sop.md");
+        const sopFile = join(c.blueprint, "sop.md");
         const brief = existsSync(sopFile)
           ? readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? ""
           : "";
-        return { name: n, status: pid ? "up" : "down", pid, url: `http://127.0.0.1:${c.port}`, sop: c.sop, brief };
+        return {
+          name: n,
+          status: pid ? "up" : "down",
+          pid,
+          url: `http://127.0.0.1:${c.port}`,
+          ...(gw ? { gatewayUrl: `http://127.0.0.1:${gw.port}/${n}/` } : {}),
+          blueprint: c.blueprint,
+          brief,
+        };
       });
       if (a.flags.json) return print(items);
       const rows = items.map(
-        (x) => `${x.name}\t${x.pid ? `up (pid ${x.pid})` : "down"}\t${x.url}\t${x.sop}${x.brief ? `\t${x.brief}` : ""}`,
+        (x) => `${x.name}\t${x.pid ? `up (pid ${x.pid})` : "down"}\t${x.gatewayUrl ?? x.url}\t${x.blueprint}${x.brief ? `\t${x.brief}` : ""}`,
       );
       console.log(rows.join("\n") || "(no instances)");
       return;

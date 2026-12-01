@@ -8,9 +8,14 @@ export const CLIENT_JS = `(() => {
   let readyResolve;
   const ready = new Promise((r) => (readyResolve = r));
 
+  const scriptUrl = document.currentScript && document.currentScript.src
+    ? new URL(document.currentScript.src, location.href).pathname
+    : "/__bobber/client.js";
+  const basePath = scriptUrl.replace(/\\/__bobber\\/client\\.js$/, "");
+
   function connect() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/__bobber/ws");
+    ws = new WebSocket(proto + "//" + location.host + basePath + "/__bobber/ws");
     ws.onopen = () => {
       const q = queue; queue = [];
       q.forEach((m) => ws.send(m));
@@ -50,7 +55,7 @@ export const CLIENT_JS = `(() => {
     on: (type, cb) => { (listeners[type] = listeners[type] || []).push(cb); return () => window.bobber.off(type, cb); },
     off: (type, cb) => { listeners[type] = (listeners[type] || []).filter((f) => f !== cb); },
     /** URL for a file stored with "bobber file put". */
-    fileUrl: (path) => "/__bobber/files/" + String(path).replace(/^\\/?files\\//, "").split("/").map(encodeURIComponent).join("/"),
+    fileUrl: (path) => basePath + "/__bobber/files/" + String(path).replace(/^\\/?files\\//, "").split("/").map(encodeURIComponent).join("/"),
   };
   connect();
 })();

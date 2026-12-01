@@ -128,7 +128,7 @@ export function routerDispatchPrompt(
 }
 
 export function agentBootstrap(name: string, profileText: string): string {
-  return `You are ${name}, an agent in a Bobber workflow.
+  return `You are ${name}, an agent in a Bobber app.
 Use bobber to read/write shared data, store files, and register triggers.
 To check recent context, run:
 bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'

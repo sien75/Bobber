@@ -8,7 +8,7 @@ import { startMockLlm } from "./fixtures/mock-llm.ts";
 const CLI = resolve(import.meta.dir, "../src/main.ts");
 const MOCK_AGENT = resolve(import.meta.dir, "fixtures/mock-agent.ts");
 const home = mkdtempSync(join(tmpdir(), "bobber-test-"));
-const sopDir = join(home, "flow");
+const blueprintDir = join(home, "flow");
 const llm = startMockLlm();
 const INST = "t1";
 let port = 0;
@@ -57,9 +57,9 @@ const ended = (startId: string | number, to = "stop") => () => {
 };
 
 beforeAll(async () => {
-  ok("init", sopDir);
-  writeFileSync(join(sopDir, "agent-worker.md"), "Worker: handles requests.\nDo the task.");
-  ok("create", INST, "--sop", sopDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
+  ok("init", blueprintDir);
+  writeFileSync(join(blueprintDir, "agent-worker.md"), "Worker: handles requests.\nDo the task.");
+  ok("create", INST, "--blueprint", blueprintDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
   // port 0 is not usable for a fixed URL; pick a free one
   const cfgPath = join(home, "instances", INST, "config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
@@ -79,11 +79,13 @@ afterAll(() => {
 
 test("ls shows the running instance", () => {
   expect(ok("ls")).toContain("up (pid");
+  const items = JSON.parse(ok("ls", "--json"));
+  expect(items[0].blueprint).toBe(blueprintDir);
 });
 
 test("serves index.html with window.bobber injected", async () => {
   const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  expect(html).toContain('<script src="/__bobber/client.js"></script>');
+  expect(html).toContain('<script src="./__bobber/client.js"></script>');
   const js = await (await fetch(`http://127.0.0.1:${port}/__bobber/client.js`)).text();
   expect(js).toContain("window.bobber");
 });
@@ -228,7 +230,7 @@ test("run_id stays consistent across hops and reload refreshes modified agent pr
   expect(msgs1.every((m: any) => m.run_id === Number(chain1))).toBe(true);
   expect(msgs1[2].summary).toContain("bootstrap=no");
 
-  writeFileSync(join(sopDir, "agent-worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
+  writeFileSync(join(blueprintDir, "agent-worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
   ok("reload", INST);
 
   const chain2 = ok("emit", "after reload", "--instance", INST);
@@ -261,7 +263,7 @@ test("retire agent stops routing to it", async () => {
 });
 
 test("agent env pins the instance", () => {
-  const r = Bun.spawnSync(["bun", CLI, "create", "x", "--sop", sopDir], {
+  const r = Bun.spawnSync(["bun", CLI, "create", "x", "--blueprint", blueprintDir], {
     env: { ...env, BOBBER_AGENT: "worker-1", BOBBER_INSTANCE: INST },
   });
   expect(r.exitCode).toBe(1);

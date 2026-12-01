@@ -6,7 +6,8 @@ import { AgentManager } from "./agents.ts";
 import { execExternalSql, openDb } from "./db.ts";
 import { defaultModel, Engine, type ModelFn } from "./engine.ts";
 import { CLIENT_JS } from "./frontend-client.ts";
-import { loadEnvFile, parseDuration, paths, readConfig, waitProcessGroupsDead, type InstanceConfig } from "./instance.ts";
+import { listInstances, loadEnvFile, parseDuration, paths, readConfig, waitProcessGroupsDead, writeConfig, type InstanceConfig } from "./instance.ts";
+import { readGateway } from "./gateway.ts";
 import { TriggerRunner } from "./triggers.ts";
 
 const MIME: Record<string, string> = {
@@ -59,7 +60,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   let engine!: Engine;
   const triggers = new TriggerRunner(
     db,
-    () => cfg.sop,
+    () => cfg.blueprint,
     (tname, text) => {
       log(`trigger ${tname} fired`);
       engine.emit(`trigger:${tname}`, text);
@@ -67,7 +68,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
     log,
     { instance: name, triggerLog: (t) => p.triggerLog(t) },
   );
-  engine = new Engine(db, agents, triggers, () => cfg.sop, (t) => broadcast([t]), log, opts.model ?? defaultModel);
+  engine = new Engine(db, agents, triggers, () => cfg.blueprint, (t) => broadcast([t]), log, opts.model ?? defaultModel);
   triggers.reload();
 
   const idleTimer = setInterval(() => {
@@ -130,11 +131,11 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
 
   function serveStatic(pathname: string): Response {
     const rel = pathname === "/" ? "index.html" : pathname.slice(1);
-    const file = safeJoin(cfg.sop, rel);
+    const file = safeJoin(cfg.blueprint, rel);
     if (!file || !existsSync(file) || !statSync(file).isFile()) {
       if (pathname === "/")
         return new Response(
-          `Bobber instance "${name}" is running. No index.html in ${cfg.sop}.\n`,
+          `Bobber app instance "${name}" is running. No index.html in ${cfg.blueprint}.\n`,
           { headers: { "content-type": "text/plain; charset=utf-8" } },
         );
       return new Response("not found", { status: 404 });
@@ -142,75 +143,106 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
     const ext = extname(file).toLowerCase();
     if (ext === ".html") {
       let html = readFileSync(file, "utf8");
-      const tag = `<script src="/__bobber/client.js"></script>`;
+      const depth = Math.max(0, rel.split("/").length - 1);
+      const prefix = depth === 0 ? "./" : "../".repeat(depth);
+      const tag = `<script src="${prefix}__bobber/client.js"></script>`;
       html = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`) : tag + "\n" + html;
       return new Response(html, { headers: { "content-type": MIME[".html"]!, "cache-control": "no-store" } });
     }
     return new Response(Bun.file(file), { headers: { "content-type": MIME[ext] ?? "application/octet-stream" } });
   }
 
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: cfg.port,
-    async fetch(req, srv) {
-      const url = new URL(req.url);
-      const pathname = url.pathname;
-      try {
-        if (pathname === "/__bobber/ws") {
-          if (srv.upgrade(req)) return undefined as any;
-          return new Response("upgrade failed", { status: 400 });
-        }
-        if (pathname === "/__bobber/client.js")
-          return new Response(CLIENT_JS, { headers: { "content-type": MIME[".js"]!, "cache-control": "no-store" } });
-        if (pathname.startsWith("/__bobber/api/")) return await api(pathname.slice("/__bobber/api/".length), req);
-        if (pathname.startsWith("/__bobber/files/")) {
-          const f = safeJoin(p.files, pathname.slice("/__bobber/files/".length));
-          if (!f || !existsSync(f)) return new Response("not found", { status: 404 });
-          return new Response(Bun.file(f));
-        }
-        if (pathname.startsWith("/hooks/")) {
-          const tname = triggers.webhookFor(pathname.slice("/hooks/".length));
-          if (!tname) return new Response("no webhook trigger for this path", { status: 404 });
-          const text = (await req.text()).trim() || `webhook ${tname} called`;
-          triggers.fireNow(tname, text);
-          return json({ ok: true });
-        }
-        return serveStatic(pathname);
-      } catch (e) {
-        return json({ error: (e as Error).message }, 400);
-      }
-    },
-    websocket: {
-      open(ws) {
-        sockets.add(ws);
-      },
-      close(ws) {
-        sockets.delete(ws);
-      },
-      async message(ws, raw) {
-        let msg: any;
-        try {
-          msg = JSON.parse(String(raw));
-        } catch {
-          return;
-        }
-        const reply = (result: unknown, error?: string) => ws.send(JSON.stringify({ id: msg.id, result, error }));
-        try {
-          if (msg.op === "sql") reply(sqlOp(String(msg.sql ?? ""), msg.params ?? []));
-          else if (msg.op === "send") {
-            const text = String(msg.text ?? "").trim();
-            if (!text) throw new Error("empty text");
-            reply({ id: engine.emit("user:fe", text) });
-          } else reply(null, `unknown op: ${msg.op}`);
-        } catch (e) {
-          reply(null, (e as Error).message);
-        }
-      },
-    },
-  });
+  const usedPorts = new Set(
+    listInstances()
+      .filter((n) => n !== name)
+      .map((n) => readConfig(n).port),
+  );
+  const gwPort = readGateway()?.port;
+  if (gwPort) usedPorts.add(gwPort);
+
+  const isAddrInUse = (err: unknown) => {
+    const e = err as { code?: string; message?: string };
+    return e?.code === "EADDRINUSE" || /address already in use|port.*in use|EADDRINUSE/i.test(e?.message ?? "");
+  };
+
+  let server!: ReturnType<typeof Bun.serve<undefined>>;
+  const startPort = cfg.port;
+  for (let port = startPort; port <= startPort + 100; port++) {
+    if (port !== startPort && usedPorts.has(port)) continue;
+    try {
+      server = Bun.serve<undefined>({
+        hostname: "127.0.0.1",
+        port,
+        async fetch(req, srv) {
+          const url = new URL(req.url);
+          const pathname = url.pathname;
+          try {
+            if (pathname === "/__bobber/ws") {
+              if (srv.upgrade(req)) return undefined as any;
+              return new Response("upgrade failed", { status: 400 });
+            }
+            if (pathname === "/__bobber/client.js")
+              return new Response(CLIENT_JS, { headers: { "content-type": MIME[".js"]!, "cache-control": "no-store" } });
+            if (pathname.startsWith("/__bobber/api/")) return await api(pathname.slice("/__bobber/api/".length), req);
+            if (pathname.startsWith("/__bobber/files/")) {
+              const f = safeJoin(p.files, pathname.slice("/__bobber/files/".length));
+              if (!f || !existsSync(f)) return new Response("not found", { status: 404 });
+              return new Response(Bun.file(f));
+            }
+            if (pathname.startsWith("/hooks/")) {
+              const tname = triggers.webhookFor(pathname.slice("/hooks/".length));
+              if (!tname) return new Response("no webhook trigger for this path", { status: 404 });
+              const text = (await req.text()).trim() || `webhook ${tname} called`;
+              triggers.fireNow(tname, text);
+              return json({ ok: true });
+            }
+            return serveStatic(pathname);
+          } catch (e) {
+            return json({ error: (e as Error).message }, 400);
+          }
+        },
+        websocket: {
+          open(ws) {
+            sockets.add(ws);
+          },
+          close(ws) {
+            sockets.delete(ws);
+          },
+          async message(ws, raw) {
+            let msg: any;
+            try {
+              msg = JSON.parse(String(raw));
+            } catch {
+              return;
+            }
+            const reply = (result: unknown, error?: string) => ws.send(JSON.stringify({ id: msg.id, result, error }));
+            try {
+              if (msg.op === "sql") reply(sqlOp(String(msg.sql ?? ""), msg.params ?? []));
+              else if (msg.op === "send") {
+                const text = String(msg.text ?? "").trim();
+                if (!text) throw new Error("empty text");
+                reply({ id: engine.emit("user:fe", text) });
+              } else reply(null, `unknown op: ${msg.op}`);
+            } catch (e) {
+              reply(null, (e as Error).message);
+            }
+          },
+        },
+      });
+      break;
+    } catch (err) {
+      if (isAddrInUse(err) && port < startPort + 100) continue;
+      throw err;
+    }
+  }
+
+  if (server.port && server.port !== cfg.port) {
+    cfg.port = server.port;
+    writeConfig(name, cfg);
+  }
 
   writeFileSync(p.pid, String(process.pid));
-  log(`daemon started: instance=${name} pid=${process.pid} http://127.0.0.1:${server.port} sop=${cfg.sop}`);
+  log(`daemon started: instance=${name} pid=${process.pid} http://127.0.0.1:${server.port} blueprint=${cfg.blueprint}`);
 
   let stopping = false;
   async function shutdown() {

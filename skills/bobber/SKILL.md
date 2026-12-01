@@ -1,15 +1,30 @@
 ---
 name: bobber
-description: Use the `bobber` CLI. Two cases. (1) You are running inside a Bobber workflow (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events if needed. (2) A user wants to design, build, run, or debug a Bobber workflow (sop.md, agent-*.md, index.html, instances, triggers) - guide them through designing the SOP, roles, frontend, and driving the runtime.
+description: Use the `bobber` CLI. Two cases. (1) You are running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events if needed. (2) A user wants to design, build, run, or debug a Bobber app blueprint (sop.md, agent-*.md, index.html) and its instances/triggers - guide them through designing the blueprint, roles, frontend, and driving the runtime.
 ---
 
 # Bobber
 
-Bobber is an always-on multi-agent runtime. Each instance runs a daemon that receives events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), asks a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and sends work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
+Bobber is an always-on multi-agent **app** runtime. You define an app's static **blueprint** (`sop.md`, `agent-*.md`, `index.html`, and scripts), then run one or more **instances** (each with its own daemon and SQLite store) that receive events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), ask a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and send work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
 
 Which section to read:
-- **Running inside a Bobber workflow** (your first prompt says you are an agent in a Bobber workflow, or `BOBBER_AGENT` is set) -> read **As an agent**.
-- **Helping a user design, build, or operate a workflow** -> read **As a developer**.
+- **Running inside a Bobber app instance** (your first prompt says you are an agent in a Bobber app, or `BOBBER_AGENT` is set) -> read **As an agent**.
+- **Helping a user design, build, or operate a Bobber app** -> read **As a developer**.
+
+### Check-First Rule (Always inspect before acting)
+
+Before querying, emitting, creating, or starting any Bobber instance:
+1. **Check status first**:
+   ```bash
+   bobber ls --json
+   bobber gateway status --json
+   ```
+2. **Reuse if running**: If a matching instance has `"status": "up"`, use it directly via `bobber sql ... --instance <name>` or `bobber emit ... --instance <name>`, and prefer its `gatewayUrl` (`http://127.0.0.1:<gwPort>/<name>/`). Do not blindly restart or create duplicates.
+3. **Start only if down/missing**:
+   - If the instance exists with `"status": "down"`, run `bobber up <name>` (which also auto-starts the unified gateway).
+   - If only the gateway is down, run `bobber gateway up` (`bobber gateway [up|down|status] [--port <n>]`).
+   - Only `bobber create` if no existing instance fits.
+4. **Port convention**: The unified gateway starts at `7500` (auto-incrementing `7500 -> 7501 -> ...` if occupied) and routes all instances by `/<instance>/`; internal instance daemons start at `7501` (auto-incrementing if occupied).
 
 ---
 
@@ -54,7 +69,7 @@ bobber sql "SELECT * FROM triggers ORDER BY name"
 ### Inspect or hand off to another instance
 
 ```bash
-bobber ls [--json]                              # discover running instances and their SOP briefs
+bobber ls [--json]                              # discover running instances and their blueprint briefs
 bobber emit "<text>" --instance <target-name>   # forward an event to another instance
 bobber sql "SELECT * FROM agents"               # read-only check of agents in your instance
 bobber log [--agent <name> | --trigger <name>]  # read-only check of recent logs
@@ -74,9 +89,9 @@ If you need another capability or want to report a blocker, state it clearly in 
 
 ---
 
-## As a developer (guiding a user to build & run a workflow)
+## As a developer (guiding a user to build & run a Bobber app)
 
-When a user wants to automate a workflow with Bobber, follow this **5-step engineering methodology**—do not skip context discovery or end-to-end verification.
+When a user wants to build an automated app with Bobber, follow this **5-step engineering methodology**—do not skip context discovery or end-to-end verification.
 
 ### Step 1: Context & Boundary Discovery (Before writing files)
 
@@ -95,7 +110,7 @@ Clarify these 4 things with the user before scaffolding:
 4. **Stop & notification conditions**:
    - Define clear `stop` conditions and where human-facing outputs land (business tables, frontend UI, or external IM).
 
-Scaffold the directory with `bobber init <dir>`.
+Scaffold the blueprint directory with `bobber init <dir>` (and later create an instance with `bobber create <name> --blueprint <dir>`).
 
 ### Step 2: Write `sop.md` as Router `if/else` Rules Only
 

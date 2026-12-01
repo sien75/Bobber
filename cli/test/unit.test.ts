@@ -97,7 +97,7 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
     const agents = new AgentManager(
       db,
       "test",
-      () => ({ sop: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => ({ blueprint: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
       () => join(dir, "agent.log"),
       () => {},
     );
@@ -236,7 +236,7 @@ test("engine router uses decisionModel and escalates on low confidence", async (
     const agents = new AgentManager(
       db,
       "test",
-      () => ({ sop: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => ({ blueprint: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
       () => join(dir, "agent.log"),
       () => {},
     );
@@ -304,5 +304,29 @@ test("engine router uses decisionModel and escalates on low confidence", async (
     expect(superCalls).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readConfig falls back to legacy sop field as blueprint", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { readConfig } = await import("../src/instance.ts");
+  const home = mkdtempSync(join(tmpdir(), "bobber-legacy-cfg-"));
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    const instDir = join(home, "instances", "legacy-1");
+    mkdirSync(instDir, { recursive: true });
+    writeFileSync(
+      join(instDir, "config.json"),
+      JSON.stringify({ sop: "/tmp/old-sop-dir", port: 7501, agentDefaults: { cmd: "agy acp", cwd: "/tmp/old-sop-dir" }, idleRetire: "24h" }),
+    );
+    const cfg = readConfig("legacy-1");
+    expect(cfg.blueprint).toBe("/tmp/old-sop-dir");
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
   }
 });

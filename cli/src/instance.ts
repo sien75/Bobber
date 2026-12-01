@@ -1,14 +1,15 @@
-// Instance directories and config. One instance = one SOP dir + one daemon + one store.
+// Instance directories and config. One instance = one blueprint dir + one daemon + one store.
 import { type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 export interface InstanceConfig {
-  sop: string; // absolute path of the SOP dir
+  blueprint: string; // absolute path of the blueprint dir
   port: number;
   agentDefaults: { cmd: string; cwd: string };
   idleRetire: string; // e.g. "24h"; "0" disables
+  maxSessionTurns?: number; // 0 or omitted disables automatic session rotation
 }
 
 export function bobberHome(): string {
@@ -50,36 +51,55 @@ export function listInstances(): string[] {
 export function readConfig(name: string): InstanceConfig {
   const p = paths(name);
   if (!existsSync(p.config)) throw new Error(`instance not found: ${name}`);
-  return JSON.parse(readFileSync(p.config, "utf8"));
+  const raw = JSON.parse(readFileSync(p.config, "utf8")) as Record<string, any>;
+  if (!raw.blueprint && typeof raw.sop === "string") {
+    raw.blueprint = raw.sop;
+  }
+  return raw as InstanceConfig;
 }
 
 export function writeConfig(name: string, cfg: InstanceConfig) {
   writeFileSync(paths(name).config, JSON.stringify(cfg, null, 2) + "\n");
 }
 
+function activeGatewayPort(): number | null {
+  try {
+    const p = join(bobberHome(), "gateway.json");
+    if (!existsSync(p)) return null;
+    const info = JSON.parse(readFileSync(p, "utf8")) as { pid?: number; port?: number };
+    if (!info?.pid || !info?.port) return null;
+    process.kill(info.pid, 0);
+    return info.port;
+  } catch {
+    return null;
+  }
+}
+
 function nextPort(): number {
   const used = new Set(listInstances().map((n) => readConfig(n).port));
-  let port = 7801;
+  const gwPort = activeGatewayPort();
+  if (gwPort) used.add(gwPort);
+  let port = 7501;
   while (used.has(port)) port++;
   return port;
 }
 
 export function createInstance(
   name: string,
-  sop: string,
+  blueprint: string,
   opts: { port?: number; cmd?: string; cwd?: string } = {},
 ): InstanceConfig {
   if (!validName(name)) throw new Error(`invalid instance name: ${name}`);
   const p = paths(name);
   if (existsSync(p.config)) throw new Error(`instance already exists: ${name}`);
-  const sopDir = resolve(sop);
-  if (!existsSync(join(sopDir, "sop.md"))) throw new Error(`no sop.md in ${sopDir}`);
+  const blueprintDir = resolve(blueprint);
+  if (!existsSync(join(blueprintDir, "sop.md"))) throw new Error(`no sop.md in ${blueprintDir}`);
   mkdirSync(p.files, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
   const cfg: InstanceConfig = {
-    sop: sopDir,
+    blueprint: blueprintDir,
     port: opts.port ?? nextPort(),
-    agentDefaults: { cmd: opts.cmd ?? "agy acp", cwd: resolve(opts.cwd ?? sopDir) },
+    agentDefaults: { cmd: opts.cmd ?? "agy acp", cwd: resolve(opts.cwd ?? blueprintDir) },
     idleRetire: "24h",
   };
   writeConfig(name, cfg);

@@ -7,13 +7,13 @@ import { now, type AgentRow } from "./db.ts";
 import type { InstanceConfig } from "./instance.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
-export function loadProfiles(sopDir: string): Profile[] {
-  if (!existsSync(sopDir)) return [];
-  return readdirSync(sopDir)
+export function loadProfiles(blueprintDir: string): Profile[] {
+  if (!existsSync(blueprintDir)) return [];
+  return readdirSync(blueprintDir)
     .filter((f) => /^agent-[\w-]+\.md$/.test(f))
     .sort()
     .map((f) => {
-      const text = readFileSync(join(sopDir, f), "utf8").trim();
+      const text = readFileSync(join(blueprintDir, f), "utf8").trim();
       const first = text.split("\n").find((l) => l.trim()) ?? "";
       return { name: f.slice(6, -3), text, brief: first.replace(/^#+\s*/, "").trim() };
     });
@@ -22,6 +22,7 @@ export function loadProfiles(sopDir: string): Profile[] {
 export class AgentManager {
   private procs = new Map<string, AcpAgent>();
   private procProfileText = new Map<string, string>();
+  private procTurns = new Map<string, number>();
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -33,7 +34,7 @@ export class AgentManager {
   ) {}
 
   profiles(): Profile[] {
-    return loadProfiles(this.cfg().sop);
+    return loadProfiles(this.cfg().blueprint);
   }
 
   get(name: string): AgentRow | null {
@@ -48,7 +49,7 @@ export class AgentManager {
 
   add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; createdBy: string }): AgentRow {
     const profile = this.profiles().find((p) => p.name === opts.profile);
-    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agent-${opts.profile}.md in SOP dir)`);
+    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agent-${opts.profile}.md in blueprint dir)`);
     let name = opts.name;
     if (name) {
       if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid agent name: ${name}`);
@@ -102,7 +103,8 @@ export class AgentManager {
     const profile = this.profiles().find((p) => p.name === row.profile);
     if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
     let proc = this.procs.get(name);
-    if (proc && proc.alive && this.procProfileText.get(name) !== profile.text) {
+    const maxTurns = this.cfg().maxSessionTurns ?? 0;
+    if (proc && proc.alive && (this.procProfileText.get(name) !== profile.text || (maxTurns > 0 && (this.procTurns.get(name) ?? 0) >= maxTurns))) {
       this.stopProc(name);
       proc = undefined;
     }
@@ -116,12 +118,14 @@ export class AgentManager {
       });
       this.procs.set(name, proc);
       this.procProfileText.set(name, profile.text);
+      this.procTurns.set(name, 0);
       try {
         await proc.start();
       } catch (e) {
         proc.stop();
         this.procs.delete(name);
         this.procProfileText.delete(name);
+        this.procTurns.delete(name);
         throw e;
       }
       // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
@@ -131,6 +135,7 @@ export class AgentManager {
     try {
       return await proc.prompt(text);
     } finally {
+      if (proc.alive) this.procTurns.set(name, (this.procTurns.get(name) ?? 0) + 1);
       this.touch(name);
     }
   }
@@ -181,6 +186,7 @@ export class AgentManager {
   private stopProc(name: string): number | null {
     const p = this.procs.get(name);
     this.procProfileText.delete(name);
+    this.procTurns.delete(name);
     if (!p) return null;
     const pid = p.stop();
     this.procs.delete(name);

@@ -1,6 +1,6 @@
-// Files written by `bobber init <dir>`: a minimal, editable SOP dir.
+// Files written by `bobber init <dir>`: a minimal, editable blueprint dir.
 export const TEMPLATE: Record<string, string> = {
-  "sop.md": `Router dispatcher rules for this workflow: route inbound events to the worker and stop when done.
+  "sop.md": `Router dispatcher rules for this app: route inbound events to the worker and stop when done.
 
 ## Who you are
 You are the router (dispatcher) for this instance. You only decide the next hop; you do not do the worker's job or write SQL.
@@ -26,7 +26,7 @@ JSON only: \`{"to": "...", "reason": "..."}\`
   "agent-worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
 
 ## Who you are
-You are a worker agent in a Bobber workflow. Handle the inbound event passed in your turn prompt.
+You are a worker agent in a Bobber app. Handle the inbound event passed in your turn prompt.
 
 ## What you do
 1. Inspect the inbound event (query \`messages\` via \`bobber sql\` if you need surrounding context).
