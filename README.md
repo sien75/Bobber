@@ -50,7 +50,7 @@ Send a test request to my-app, check the status, and show me the frontend URL.
 
 ## How it works
 
-![Bobber Architecture](plans/architecture.jpg)
+![Bobber Architecture](plans/architecture-en.jpg)
 
 1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
