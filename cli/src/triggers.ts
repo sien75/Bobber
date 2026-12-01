@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, watch, type FSWatcher } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { now, type TriggerRow } from "./db.ts";
-import { killProcessGroup, parseDuration } from "./instance.ts";
+import { killProcessGroup, parseDuration, paths } from "./instance.ts";
 
 export type TriggerType = TriggerRow["type"];
 export const TRIGGER_TYPES: TriggerType[] = ["cron", "interval", "stream", "webhook", "watch"];
@@ -218,6 +218,24 @@ export class TriggerRunner {
     }
   }
 
+  private triggerEnv(name: string): NodeJS.ProcessEnv {
+    const base: NodeJS.ProcessEnv = {
+      ...process.env,
+      BOBBER_INSTANCE: this.opts.instance ?? "",
+      BOBBER_TRIGGER: name,
+      BOBBER_AGENT: "",
+    };
+    if (this.opts.instance) {
+      const p = paths(this.opts.instance);
+      mkdirSync(p.configDir, { recursive: true });
+      mkdirSync(p.stateDir, { recursive: true });
+      base.BOBBER_INSTANCE_DIR = p.dir;
+      base.BOBBER_CONFIG_DIR = p.configDir;
+      base.BOBBER_STATE_DIR = p.stateDir;
+    }
+    return base;
+  }
+
   private startStream(name: string, command: string) {
     const entry: StreamEntry = { proc: null, stopped: false, backoffMs: 1000, restartTimer: null };
     this.streams.set(name, entry);
@@ -230,12 +248,7 @@ export class TriggerRunner {
         cwd: this.cwd(),
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: {
-          ...process.env,
-          BOBBER_INSTANCE: this.opts.instance ?? "",
-          BOBBER_TRIGGER: name,
-          BOBBER_AGENT: "",
-        },
+        env: this.triggerEnv(name),
       });
       entry.proc = proc;
 
@@ -283,12 +296,7 @@ export class TriggerRunner {
       cwd: this.cwd(),
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        BOBBER_INSTANCE: this.opts.instance ?? "",
-        BOBBER_TRIGGER: name,
-        BOBBER_AGENT: "",
-      },
+      env: this.triggerEnv(name),
     });
     this.intervalProcs.set(name, p);
     let out = "";

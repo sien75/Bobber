@@ -166,8 +166,11 @@ test("webhook and interval triggers fire events", async () => {
   await fetch(`http://127.0.0.1:${port}/hooks/deploy`, { method: "POST", body: "deployed v2" });
   await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:hook' AND content = 'deployed v2'`).length);
 
-  ok("trigger", "add", "tick", "--type", "interval", "--every", "1s", "--command", "echo ping", "--instance", INST);
-  await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:tick'`).length);
+  ok("trigger", "add", "tick", "--type", "interval", "--every", "1s", "--command", "echo ping:$BOBBER_CONFIG_DIR:$BOBBER_STATE_DIR", "--instance", INST);
+  const tickMsg = await waitFor(() =>
+    sql(`SELECT content FROM messages WHERE "from" = 'trigger:tick'`)[0]?.content as string | undefined,
+  );
+  expect(tickMsg).toBe(`ping:${join(home, "instances", INST, "config")}:${join(home, "instances", INST, "state")}`);
   ok("trigger", "rm", "tick", "--instance", INST);
   ok("trigger", "rm", "hook", "--instance", INST);
 });
@@ -294,6 +297,13 @@ test("agent env pins the instance", () => {
   expect(crossEmit.exitCode).toBe(0);
   const emittedId = Number(crossEmit.stdout.toString().trim());
   expect(msgsSince(emittedId)[0].from).toBe("instance:other-inst");
+});
+
+test("create defaults instance name to blueprint basename when omitted", () => {
+  ok("create", "--blueprint", blueprintDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
+  const items = JSON.parse(ok("ls", "--json"));
+  expect(items.some((x: any) => x.name === "flow" && x.blueprint === blueprintDir)).toBe(true);
+  ok("rm", "flow");
 });
 
 test("log shows daemon log", () => {

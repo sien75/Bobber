@@ -30,7 +30,7 @@ Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用�
 
 ## 作为 agent（`BOBBER_AGENT` 已设置）
 
-你只管做好自己的任务，下一步交给谁由调度器决定。环境变量 `BOBBER_INSTANCE` 已自动设置，`sql`、`file`、`trigger`、`log` 都会直接作用在当前实例上。
+你只管做好自己的任务，下一步交给谁由调度器决定。环境变量 `BOBBER_INSTANCE` 已自动设置，`sql`、`file`、`trigger`、`log` 都会直接作用在当前实例上。实例级配置目录为 `$BOBBER_CONFIG_DIR`（`~/.bobber/instances/<name>/config/`），脚本运行时状态/缓存目录为 `$BOBBER_STATE_DIR`（`~/.bobber/instances/<name>/state/`）。
 
 派活消息里已经直接附带了 `run_id`、入站消息 `id`、`from` 和事件正文。如需查看跨轮次的上下文，先查最近消息：
 ```bash
@@ -95,7 +95,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 ### 第一步：上下文与边界访谈（写代码前先对齐）
 
-在用 `bobber init <dir>` 初始化蓝图目录之前（后续通过 `bobber create <name> --blueprint <dir>` 创建实例），先和用户对齐这 4 件事：
+在用 `bobber init <dir>` 初始化蓝图目录之前（后续通过 `bobber create [<name>] --blueprint <dir>` 创建实例，省略 `<name>` 默认取蓝图目录名），先和用户对齐这 4 件事：
 1. **实例边界与并发模式**：
    - **单实例复用（Singleton）**：高频事件流（如 IM 网关、分类器、状态追踪），固定复用 1 个 active agent 排队处理，保留上下文且避免冷启动风暴。
    - **并行工人池（Worker Pool）**：重任务（如修 Bug、审 PR），按任务 `new:<role>` 并在完成后 `retire`。
@@ -105,10 +105,16 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
    - 如果原始事件只有加密 ID（如 `cid...==`），**必须在采集脚本里先反查并缓存人类可读的群名/项目名**，绝不能让大模型对着乱码盲猜。
    - 把**用户本人的发言回复、发起的会议、单聊消息、以及 `@我`** 作为最强「我的在办事项」信号。
 3. **领域词典（10–15 行）与事项聚合**：
-   - 分类/分诊类工作流，先和用户整理一份精简的**领域词典**（放到 `config/context.md` 或角色文件里）：负责的系统/服务/仓库代号、高频协作搭档、以及明确不属于自己管辖的外部话题。
+   - 保持蓝图目录纯静态可分享：蓝图里只放脱敏模板 `config.example/`（`bobber create` 时自动拷贝到 `~/.bobber/instances/<name>/config/`），脚本与 agent 统一通过自动注入的 `$BOBBER_CONFIG_DIR`、`$BOBBER_STATE_DIR` 读写实例配置与运行状态。
+   - 分类/分诊类应用，先和用户整理一份精简的**领域词典**（放到 `$BOBBER_CONFIG_DIR/context.md` 或角色文件里）：负责的系统/服务/仓库代号、高频协作搭档、以及明确不属于自己管辖的外部话题。
    - 优先设计**按工作事项（Workstream）聚合**，把同一件事的进展合并进同一话题，把无关水群/杂音折叠展示，而不是一条消息建一张卡片。
 4. **结束条件与通知方式**：
    - 明确什么时候 `stop`，以及人工需要关注的结果落到哪张业务表或外部通知。
+5. **实例 `config.json` 与 `cwd`/`cmd` 配置**：
+   - `bobber create [<name>] --blueprint <dir> [--cmd "<acp-cmd>"] [--cwd <dir>] [--port <n>]` 会生成 `~/.bobber/instances/<name>/config.json`，其中 `agentDefaults.cwd` 默认指向 `~/.bobber/instances/<name>/workspace/`，避免 agent 或工具运行产物污染蓝图目录和 `state/`。
+   - 如需修改已有实例的 `agentDefaults.cmd`、`agentDefaults.cwd`、`idleRetire` 或 `maxSessionTurns`，直接编辑 `~/.bobber/instances/<name>/config.json`，执行 `bobber reload <name>`，并在更改了 `cmd`/`cwd` 时 `retire` 旧 agent，以便新拉起的 agent 生效。
+6. **前置依赖清单（`README.md`）**：
+   - `bobber init <dir>` 会生成一个 `README.md` 占位模板；依赖项统一记录在 `README.md`（不要写进 `sop.md`，避免干扰 Router），待脚本和角色写完后按实际依赖填全。
 
 ### 第二步：把 `sop.md` 写成纯粹的 Router `if/else` 派发规则
 
@@ -128,7 +134,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 每个角色写一个 `agent-<角色>.md`。**第一行必须是一句话简介**（router 只看第一行；agent 看不到 `sop.md`，只能看到自己的角色文件）。
 
 统一采用四段式结构：
-1. **`## 你是谁`**：角色定位、老板视角/花名（如 `config/me.txt`）与领域词典位置。
+1. **`## 你是谁`**：角色定位、老板视角/花名（如 `$BOBBER_CONFIG_DIR/me.txt`）与领域词典位置（如 `$BOBBER_CONFIG_DIR/context.md`）。
 2. **`## 你要做什么`**：具体操作步骤、`CREATE TABLE IF NOT EXISTS ...` 表结构、**先查后写**规则（写入前先 `SELECT` 已有活跃话题/记录）、大文件用 `bobber file put`、跨实例用 `bobber emit --instance <目标>`。
 3. **`## 你的输出`**：写库动作 + 末尾必须附 `[summary] ...`（<= 100 字）。
 4. **`## 例子`**：3–4 个典型输入 → 分类/写库动作示例。
@@ -161,8 +167,12 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 | 外部 HTTP Webhook | **`webhook`** | `bobber trigger add hook --type webhook --path deploy --instance my-flow` |
 | 文件/目录变更 | **`watch`** | `bobber trigger add data --type watch --path ./data --instance my-flow` |
 
+**`README.md` 依赖同步机制**：
+- **冒烟验证前填全**：当 `scripts/`、`agent-*.md`、`config.example/` 和触发器接好后，按实际用到的运行环境/OS、CLI 工具、登录态/权限/API Scope、`$BOBBER_CONFIG_DIR` 配置和关联实例，把 `README.md` 的前置依赖表、验证命令与快速启动命令填全。
+- **后续演进同步更新**：之后每次新增或修改 `scripts/` 与触发器、在 `agent-*.md` 中引入新 CLI/Skill/MCP/跨实例 `emit`、在 `config.example/` 新增配置项或环境变量、或更换 ACP 启动命令（`--cmd`）时，必须在同一次改动里同步更新 `README.md`。
+
 **交付前冒烟验证（必做）**：
-1. 核对 `~/.bobber/.env` 中的 `BOBBER_ROUTER_*` 与 `BOBBER_SUPER_*` 模型可用，且目标 ACP CLI（`agy acp` / `opencode acp`）的默认模型有额度。
+1. 逐项核对蓝图 `README.md` 中的前置依赖（CLI 已安装、登录态与权限就绪、`$BOBBER_CONFIG_DIR` 配置已填好），并确认 `~/.bobber/.env` 中的 `BOBBER_ROUTER_*` 与 `BOBBER_SUPER_*` 模型可用，目标 ACP CLI（`agy acp` / `opencode acp`）默认模型有额度。
 2. 启动实例（`bobber up <name>`），如有 `stream` 触发器，查看 `bobber log --trigger <name> --instance <name>` 确认已连上。
 3. 执行一次真实 `bobber emit "..." --instance <name>`，确认整条 `run_id` 顺利走到 `stop`，且业务表确实写入了预期数据。
 

@@ -1,5 +1,28 @@
 // Files written by `bobber init <dir>`: a minimal, editable blueprint dir.
 export const TEMPLATE: Record<string, string> = {
+  "README.md": `# <App Name>
+
+> One-sentence summary of what this Bobber blueprint does.
+
+## Prerequisites
+
+Check these dependencies before running \`bobber create\` / \`bobber up\`:
+
+| Category | Requirement | Verify / Setup |
+|---|---|---|
+| **Environment** | OS / runtime (e.g. macOS, Python 3.10+, Bun) | \`uname -s && bun --version\` |
+| **CLI Tools** | Required CLIs (e.g. \`agy\`, \`gh\`, \`jq\`) | \`which agy\` |
+| **Auth & Permissions** | Required logins, OAuth scopes, API keys / env vars | e.g. \`gh auth status\` |
+| **Instance Config** | Files to fill in \`~/.bobber/instances/<name>/config/\` | Copy/edit from \`config.example/\` |
+| **Related Instances / Skills** | Other Bobber instances or skills (if any) | \`bobber ls\` |
+
+## Quick Start
+
+\`\`\`bash
+bobber create --blueprint .
+bobber up <instance-name>
+\`\`\`
+`,
   "sop.md": `Router dispatcher rules for this app: route inbound events to the worker and stop when done.
 
 ## Who you are

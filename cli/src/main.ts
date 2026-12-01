@@ -30,8 +30,8 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint dir (sop.md, agent-worker.md, index.html)
-  bobber create <name> --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
+  bobber init <dir>                         scaffold a blueprint dir (README.md, sop.md, agent-worker.md, index.html)
+  bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
   bobber up <name> | down <name> | reload <name>
@@ -309,8 +309,8 @@ async function main(argv: string[]) {
     case "init":
       return init(need(rest[0], "<dir>"));
     case "create": {
-      const name = need(rest[0], "<name>");
       const blueprint = need(str(a, "blueprint") || str(a, "sop"), "--blueprint <dir>");
+      const name = rest[0] || basename(resolve(blueprint));
       const cfg = createInstance(name, blueprint, {
         port: str(a, "port") ? Number(str(a, "port")) : undefined,
         cmd: str(a, "cmd"),

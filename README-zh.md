@@ -55,6 +55,6 @@
 1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `sop.md`（路由规则）、`agent-<角色>.md`（角色职责）和 `index.html`（前端界面）。
 2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）、前端 WebSocket 消息，以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
-4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。内置表（`agents`、`messages`、`triggers`）由 daemon 统一维护；自定义业务表与 `files/` 由 agent 读写，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
+4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `config.example/`），每个实例自己的 `config/`、`state/`、`files/`、SQLite 与日志都存放在 `~/.bobber/instances/<name>/`，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
 
 English version: [README.md](README.md)

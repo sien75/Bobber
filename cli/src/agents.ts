@@ -1,10 +1,10 @@
 // Agent lifecycle: rows in the `agents` table, ACP processes started lazily, one prompt at a time per agent.
 import type { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
 import { now, type AgentRow } from "./db.ts";
-import type { InstanceConfig } from "./instance.ts";
+import { paths, type InstanceConfig } from "./instance.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
 export function loadProfiles(blueprintDir: string): Profile[] {
@@ -110,10 +110,19 @@ export class AgentManager {
     }
     let text = message;
     if (!proc || !proc.alive) {
+      const instPaths = paths(this.instance);
+      mkdirSync(instPaths.configDir, { recursive: true });
+      mkdirSync(instPaths.stateDir, { recursive: true });
       proc = new AcpAgent({
         cmd: row.cmd,
         cwd: row.cwd,
-        env: { BOBBER_INSTANCE: this.instance, BOBBER_AGENT: name },
+        env: {
+          BOBBER_INSTANCE: this.instance,
+          BOBBER_AGENT: name,
+          BOBBER_INSTANCE_DIR: instPaths.dir,
+          BOBBER_CONFIG_DIR: instPaths.configDir,
+          BOBBER_STATE_DIR: instPaths.stateDir,
+        },
         logFile: this.logFor(name),
       });
       this.procs.set(name, proc);

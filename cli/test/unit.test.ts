@@ -330,3 +330,30 @@ test("readConfig falls back to legacy sop field as blueprint", async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("createInstance creates config/ and state/ and copies config.example", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { createInstance, paths } = await import("../src/instance.ts");
+  const home = mkdtempSync(join(tmpdir(), "bobber-create-cfg-"));
+  const bpDir = join(home, "my-bp");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    mkdirSync(join(bpDir, "config.example"), { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Route events.");
+    writeFileSync(join(bpDir, "config.example", "me.txt"), "alice\n");
+    const cfg = createInstance("bp-1", bpDir);
+    const p = paths("bp-1");
+    expect(existsSync(p.configDir)).toBe(true);
+    expect(existsSync(p.stateDir)).toBe(true);
+    expect(existsSync(p.workspaceDir)).toBe(true);
+    expect(cfg.agentDefaults.cwd).toBe(p.workspaceDir);
+    expect(readFileSync(join(p.configDir, "me.txt"), "utf8")).toBe("alice\n");
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});

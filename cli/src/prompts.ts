@@ -130,6 +130,7 @@ export function routerDispatchPrompt(
 export function agentBootstrap(name: string, profileText: string): string {
   return `You are ${name}, an agent in a Bobber app.
 Use bobber to read/write shared data, store files, and register triggers.
+Instance config lives in $BOBBER_CONFIG_DIR and runtime state in $BOBBER_STATE_DIR.
 To check recent context, run:
 bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
 

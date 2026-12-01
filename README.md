@@ -55,6 +55,6 @@ Send a test request to my-app, check the status, and show me the frontend URL.
 1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
-4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Built-in tables (`agents`, `messages`, `triggers`) are managed by the daemon; custom business tables & `files/` are written by agents and read live by your blueprint's `index.html` frontend via `window.bobber`.
+4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `config.example/`), while per-instance `config/`, `state/`, `files/`, SQLite, and logs live in `~/.bobber/instances/<name>/` and are read live by your blueprint's `index.html` frontend via `window.bobber`.
 
 中文版：[README-zh.md](README-zh.md)

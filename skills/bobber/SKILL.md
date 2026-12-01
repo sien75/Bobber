@@ -30,7 +30,7 @@ Before querying, emitting, creating, or starting any Bobber instance:
 
 ## As an agent (`BOBBER_AGENT` is set)
 
-Focus only on your own task—the dispatcher decides what happens next. `BOBBER_INSTANCE` is already set in your environment, so `sql`, `file`, `trigger`, and `log` target your instance automatically.
+Focus only on your own task—the dispatcher decides what happens next. `BOBBER_INSTANCE` is already set in your environment, so `sql`, `file`, `trigger`, and `log` target your instance automatically. Instance-specific user config lives in `$BOBBER_CONFIG_DIR` (`~/.bobber/instances/<name>/config/`) and runtime state/caches live in `$BOBBER_STATE_DIR` (`~/.bobber/instances/<name>/state/`).
 
 Your turn prompt already includes `run_id`, the inbound `message id`, `from`, and the inbound event content. If you need surrounding history from earlier runs or messages, query `messages`:
 ```bash
@@ -105,12 +105,17 @@ Clarify these 4 things with the user before scaffolding:
    - If raw events only carry opaque IDs (like `cid...==`), resolve and cache human-readable chat/project names in the ingestion script before emitting—never make the LLM guess from raw IDs.
    - Treat the user's own replies, initiated meetings, direct messages, and `@mentions` as primary active-work signals.
 3. **Domain Dictionary (10–15 lines) & Workstream Clustering**:
-   - For classification/triage workflows, ask for or bootstrap a short **Domain Dictionary** (`config/context.md` or inside the role file): owned systems/repos/codenames, key collaborators, and explicit out-of-scope topics.
+   - Keep the blueprint directory purely static/shareable. Put sanitized templates in `config.example/` (auto-copied into `~/.bobber/instances/<name>/config/` on `bobber create`), and read per-instance config/state from `$BOBBER_CONFIG_DIR` and `$BOBBER_STATE_DIR` (auto-injected into both ACP agents and triggers).
+   - For classification/triage apps, ask for or bootstrap a short **Domain Dictionary** (`$BOBBER_CONFIG_DIR/context.md` or inside the role file): owned systems/repos/codenames, key collaborators, and explicit out-of-scope topics.
    - Prefer **workstream clustering** (merging updates into active topics/tasks and folding low-value chatter) over flat per-message labeling.
 4. **Stop & notification conditions**:
    - Define clear `stop` conditions and where human-facing outputs land (business tables, frontend UI, or external IM).
+5. **Prerequisites & dependencies (`README.md`)**:
+   - `bobber init <dir>` scaffolds a placeholder `README.md` for runtime dependencies—keep dependencies in `README.md` (never in `sop.md`, which goes to Router) and populate them once the blueprint's scripts and roles are written.
 
-Scaffold the blueprint directory with `bobber init <dir>` (and later create an instance with `bobber create <name> --blueprint <dir>`).
+Scaffold the blueprint directory with `bobber init <dir>` (and later create an instance with `bobber create [<name>] --blueprint <dir> [--cmd "<acp-cmd>"] [--cwd <dir>] [--port <n>]`, where `<name>` defaults to the blueprint directory name).
+
+- **Instance `config.json` & `cwd`/`cmd`**: `bobber create` writes instance settings to `~/.bobber/instances/<name>/config.json`, with `agentDefaults.cwd` defaulting to `~/.bobber/instances/<name>/workspace/` so agent/tool files stay isolated from the blueprint directory and `state/`. To change `agentDefaults.cmd`, `agentDefaults.cwd`, `idleRetire`, or `maxSessionTurns` on an existing instance, edit `~/.bobber/instances/<name>/config.json`, run `bobber reload <name>`, and retire existing agents if `cmd`/`cwd` changed so new agents pick up the updated defaults.
 
 ### Step 2: Write `sop.md` as Router `if/else` Rules Only
 
@@ -130,7 +135,7 @@ Write `sop.md` using the 4-part template:
 Create one `agent-<role>.md` per role. **Line 1** must be a one-sentence summary (Router only sees Line 1; agents only see their own role file, not `sop.md`).
 
 Structure every `agent-<role>.md` into 4 sections:
-1. **`## Who you are`**: role identity, user perspective/alias (`config/me.txt`), and domain dictionary reference.
+1. **`## Who you are`**: role identity, user perspective/alias (`$BOBBER_CONFIG_DIR/me.txt`), and domain dictionary reference (`$BOBBER_CONFIG_DIR/context.md`).
 2. **`## What you do`**: step-by-step instructions, explicit `CREATE TABLE IF NOT EXISTS ...` schema, **read-before-write** rule (`SELECT` active threads/rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary assets, and `bobber emit --instance <target>` if forwarding.
 3. **`## Your output`**: SQL writes + mandatory `[summary] ...` ending line (<= 100 chars).
 4. **`## Examples`**: 3–4 concrete input → table/action examples.
@@ -163,8 +168,12 @@ Choose the right trigger type—**never use external `launchd`/`nohup` daemons o
 | Inbound HTTP POST | **`webhook`** | `bobber trigger add hook --type webhook --path deploy --instance my-flow` |
 | Directory/file changes | **`watch`** | `bobber trigger add data --type watch --path ./data --instance my-flow` |
 
+**`README.md` Dependency Sync Rule**:
+- **Populate before smoke test**: Once `scripts/`, `agent-*.md`, `config.example/`, and triggers are wired, fill in `README.md`'s `Prerequisites` table (environment/OS, CLI tools, auth/permissions/API scopes, `$BOBBER_CONFIG_DIR` files, optional related instances) with verify commands and Quick Start commands.
+- **Keep in sync on every evolution**: Whenever you later add/edit `scripts/` or triggers, introduce a new CLI/Skill/MCP/cross-instance `emit` in `agent-*.md`, add `config.example/` files or env vars, or change the ACP runner (`--cmd`), update `README.md` in the same change.
+
 **Pre-flight Smoke Test (Required before reporting "ready")**:
-1. Verify `~/.bobber/.env` has valid `BOBBER_ROUTER_*` and `BOBBER_SUPER_*` models, and verify the configured ACP CLI (`agy acp` / `opencode acp`) has a working default model with quota.
+1. Verify all `README.md` prerequisites (required CLIs installed, auth/permissions active, `$BOBBER_CONFIG_DIR` files populated), confirm `~/.bobber/.env` has valid `BOBBER_ROUTER_*` and `BOBBER_SUPER_*` models, and verify the configured ACP CLI (`agy acp` / `opencode acp`) has a working default model with quota.
 2. Start the instance (`bobber up <name>`) and inspect `bobber log --trigger <name> --instance <name>` for any `stream` triggers to confirm connected/ready status.
 3. Send **one real test event** via `bobber emit "..." --instance <name>`, wait for the run to reach `stop`, and verify both:
    - `bobber sql 'SELECT id, run_id, "from", "to", summary, reason FROM messages ORDER BY id DESC LIMIT 10' --instance <name>`

@@ -1,6 +1,6 @@
 // Instance directories and config. One instance = one blueprint dir + one daemon + one store.
 import { type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -32,6 +32,9 @@ export function paths(name: string) {
     db: join(dir, "bobber.sqlite"),
     files: join(dir, "files"),
     logs: join(dir, "logs"),
+    configDir: join(dir, "config"),
+    stateDir: join(dir, "state"),
+    workspaceDir: join(dir, "workspace"),
     pid: join(dir, "daemon.pid"),
     daemonLog: join(dir, "logs", "daemon.log"),
     agentLog: (agent: string) => join(dir, "logs", `agent-${agent}.log`),
@@ -96,10 +99,17 @@ export function createInstance(
   if (!existsSync(join(blueprintDir, "sop.md"))) throw new Error(`no sop.md in ${blueprintDir}`);
   mkdirSync(p.files, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
+  mkdirSync(p.configDir, { recursive: true });
+  mkdirSync(p.stateDir, { recursive: true });
+  mkdirSync(p.workspaceDir, { recursive: true });
+  const exampleConfigDir = join(blueprintDir, "config.example");
+  if (existsSync(exampleConfigDir)) {
+    cpSync(exampleConfigDir, p.configDir, { recursive: true, force: false, errorOnExist: false });
+  }
   const cfg: InstanceConfig = {
     blueprint: blueprintDir,
     port: opts.port ?? nextPort(),
-    agentDefaults: { cmd: opts.cmd ?? "agy acp", cwd: resolve(opts.cwd ?? blueprintDir) },
+    agentDefaults: { cmd: opts.cmd ?? "agy acp", cwd: resolve(opts.cwd ?? p.workspaceDir) },
     idleRetire: "24h",
   };
   writeConfig(name, cfg);
