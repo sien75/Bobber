@@ -103,6 +103,14 @@ export class Engine {
     }));
   }
 
+  private runHistory(msgs: MessageRow[]): HistoryLine[] {
+    return msgs.map((m) => ({
+      from: m.from,
+      to: m.to,
+      text: (m.content || m.summary || (m.to === "stop" ? "(stop)" : "")).trim() || `(${m.reason})`,
+    }));
+  }
+
   private sopText(): string {
     const p = join(this.blueprintDir(), "sop.md");
     return existsSync(p) ? readFileSync(p, "utf8").trim() : "(sop.md missing)";
@@ -124,14 +132,13 @@ export class Engine {
     // Loop: route → (maybe super) → execute → if dispatched to an agent, wait for its reply and route again.
     let escalations = 0;
     for (let hop = 1; ; hop++) {
-      const msgs = this.recentMessages();
       const sawActiveProfiles = new Set(this.agents.list().map((a) => a.profile));
       let d: Decision;
       let by: "router" | "super" = "router";
       if (hop > MAX_HOPS) {
         d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
       } else {
-        d = await this.callRouter(msgs, hop, runId);
+        d = await this.callRouter(hop, runId);
       }
       if (d.to === "super") {
         escalations++;
@@ -153,7 +160,7 @@ export class Engine {
   }
 
   // ---------- model calls ----------
-  private async callRouter(msgs: MessageRow[], hop: number, runId: number): Promise<Decision> {
+  private async callRouter(hop: number, runId: number): Promise<Decision> {
     const running = this.agents.list();
     const profiles = this.agents.profiles();
     const brief = new Map(profiles.map((p) => [p.name, p.brief]));
@@ -163,8 +170,7 @@ export class Engine {
       profiles,
       hop,
       runId,
-      currentRun: this.history(this.runMessages(runId)),
-      history: this.history(msgs, HISTORY_LIMIT),
+      currentRun: this.runHistory(this.runMessages(runId)),
     });
 
     const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
@@ -226,7 +232,7 @@ export class Engine {
       hop,
       escalation,
       runId,
-      currentRun: this.history(this.runMessages(runId)),
+      currentRun: this.runHistory(this.runMessages(runId)),
       history: this.history(msgs),
       why,
     });

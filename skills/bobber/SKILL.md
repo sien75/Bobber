@@ -1,6 +1,6 @@
 ---
 name: bobber
-description: Use the `bobber` CLI. Two cases. (1) You are running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events if needed. (2) A user wants to design, build, run, or debug a Bobber app blueprint (sop.md, agent-*.md, index.html) and its instances/triggers - guide them through designing the blueprint, roles, frontend, and driving the runtime.
+description: Use the `bobber` CLI. Three cases. (1) Running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events. (2) Operating an existing Bobber instance from an external harness - check status, start/stop/reload, query or update business tables via `sql`, send events via `emit`, edit instance config, or inspect logs. (3) Designing or building a Bobber app blueprint (`sop.md`, `agent-*.md`, `index.html`, scripts).
 ---
 
 # Bobber
@@ -9,7 +9,8 @@ Bobber is an always-on multi-agent **app** runtime. You define an app's static *
 
 Which section to read:
 - **Running inside a Bobber app instance** (your first prompt says you are an agent in a Bobber app, or `BOBBER_AGENT` is set) -> read **As an agent**.
-- **Helping a user design, build, or operate a Bobber app** -> read **As a developer**.
+- **Operating an existing Bobber instance from outside** (querying/updating data, sending events, changing config, debugging, start/stop) -> read **As an operator**.
+- **Helping a user design or build a Bobber app blueprint** -> read **As a developer**.
 
 ### Check-First Rule (Always inspect before acting)
 
@@ -89,9 +90,38 @@ If you need another capability or want to report a blocker, state it clearly in 
 
 ---
 
+## As an operator (external harness managing running instances)
+
+When the user asks you to inspect, operate, or tweak an existing Bobber instance, always follow the **Check-First Rule** above, then map their intent to the right mechanism:
+
+| User intent | Command / action |
+|---|---|
+| Check running instances, start, stop, or reload | `bobber ls --json`, `bobber gateway status --json`, `bobber up \| down \| reload <name>` |
+| Inspect app data, schema, or message traces | `bobber sql "SELECT name, sql FROM sqlite_master WHERE type='table'" --instance <name>` then query custom tables or built-in `messages` / `agents` / `triggers` |
+| Directly insert, update, or delete app state (no LLM turn) | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>` (business tables only; writes broadcast live to the frontend) |
+| Send a task, message, or event for the app's agents to handle | `bobber emit "<text>" --instance <name>` (routes through `router` → agents) |
+| Change instance-specific config or ACP runner | Edit files in `~/.bobber/instances/<name>/config/` (see the blueprint's `README.md` or `config.example/`) or `~/.bobber/instances/<name>/config.json` (run `bobber reload <name>`, plus `bobber agent retire` if `cmd`/`cwd` changed) |
+| Debug failures or manage triggers / agents | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`, `bobber trigger add/rm`, `bobber agent add/retire` |
+
+**Rule of thumb**: use `sql` for direct deterministic reads/writes without waking an agent; use `emit` when the app's agents should reason about or process the input.
+
+---
+
 ## As a developer (guiding a user to build & run a Bobber app)
 
 When a user wants to build an automated app with Bobber, follow this **5-step engineering methodology**—do not skip context discovery or end-to-end verification.
+
+### Blueprint vs. Instance Boundary (How vs. What)
+
+**Blueprint = How (shareable logic); Instance dir (`~/.bobber/instances/<name>/`) = What & Runtime (data, personal config, machine setup).**
+
+- **Blueprint directory (static, shareable)**: only `README.md`, `sop.md`, `agent-*.md`, `index.html`, generic `scripts/`, and sanitized `config.example/` templates.
+- **Instance data directory (`~/.bobber/instances/<name>/`)**: everything tied to a person, specific workload, or local machine:
+  - `config/` (`$BOBBER_CONFIG_DIR`): personal/business config (identity, active requirements, domain dictionary, mute rules) **and local ACP/model configs** (e.g. `opencode.json`, `dsh-patch.yml`, custom ACP wrapper scripts).
+  - `state/` (`$BOBBER_STATE_DIR`): script caches, cursors, and runtime state.
+  - `workspace/`: default agent working directory (`agentDefaults.cwd`) and temporary outputs.
+  - `config.json`, `bobber.sqlite`, `files/`, `logs/`: instance settings and runtime data.
+- **Never** put personal/business data, secrets, runtime caches, or machine-specific ACP/model configs into the blueprint directory.
 
 ### Step 1: Context & Boundary Discovery (Before writing files)
 

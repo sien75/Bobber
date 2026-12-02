@@ -19,23 +19,28 @@ export function startMockLlm() {
 }
 
 function section(input: string, title: string): string {
-  const m = new RegExp(`# ${title}[^\\n]*\\n([\\s\\S]*?)(?:\\n# |$)`).exec(input);
+  const m = new RegExp(`(?:^|\\n)# ${title}[^\\n]*\\n([\\s\\S]*?)(?:\\n# |$)`).exec(input);
   return m ? m[1]!.trim() : "";
 }
 
 function routerDecide(input: string) {
-  const lines = section(input, "Recent messages").split("\n");
-  const last = lines[lines.length - 1] ?? "";
-  const [head, ...rest] = last.split(": ");
-  const text = rest.join(": ");
-  const from = head!.split(" → ")[0]!;
+  const currentRun = section(input, "Current run");
+  const lines = currentRun.split("\n");
+  let lastHop = lines[lines.length - 1] ?? "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^[\w:-]+ → [\w:-]+: /.test(lines[i]!)) {
+      lastHop = lines[i]!;
+      break;
+    }
+  }
+  const from = lastHop.split(" → ")[0]!;
   const running = section(input, "Running agents");
   if (from.startsWith("agent:")) {
     return { to: "stop", reason: "agent done" };
   }
-  if (text.includes("REPLY")) return { to: "stop", reason: "user replied" };
-  if (text.includes("ESCALATE")) return { to: "super", reason: "not sure" };
-  if (text.includes("BADTARGET")) return { to: "ghost", reason: "typo" };
+  if (currentRun.includes("REPLY")) return { to: "stop", reason: "user replied" };
+  if (currentRun.includes("ESCALATE")) return { to: "super", reason: "not sure" };
+  if (currentRun.includes("BADTARGET")) return { to: "ghost", reason: "typo" };
   const target = running.includes("- worker-1 ") ? "worker-1" : "new:worker";
   return { to: target, reason: "worker handles requests" };
 }

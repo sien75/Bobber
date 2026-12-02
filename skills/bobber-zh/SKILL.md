@@ -9,7 +9,8 @@ Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用�
 
 先确认你当前的角色：
 - **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
-- **你在帮用户设计、搭建或操作 Bobber 应用** -> 读 **「作为开发者」**。
+- **你在外部操作/管理已有的 Bobber 实例**（查状态、读写数据、发事件、改配置、查日志、启停）-> 读 **「作为运维/外部操作者」**。
+- **你在帮用户设计或搭建 Bobber 应用蓝图** -> 读 **「作为开发者」**。
 
 ### 先查后用原则（所有外部 Harness 必遵）
 
@@ -89,9 +90,38 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 ---
 
+## 作为运维/外部操作者（外部 Harness 管理运行中的实例）
+
+当用户让你查看、操作或调整一个已有的 Bobber 实例时，先遵守上面的**先查后用原则**，再按意图选择对应方式：
+
+| 用户意图 | 对应命令 / 动作 |
+|---|---|
+| 查看实例、启停或重载 | `bobber ls --json`、`bobber gateway status --json`、`bobber up \| down \| reload <name>` |
+| 查询业务数据、表结构或消息流转 | 先用 `bobber sql "SELECT name, sql FROM sqlite_master WHERE type='table'" --instance <name>` 查表结构，再查业务表或内置 `messages` / `agents` / `triggers` |
+| 直接写入或修改业务数据（不走大模型） | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>`（仅限业务表；写入会自动推送刷新前端） |
+| 派发任务或发送事件让实例里的 agent 处理 | `bobber emit "<text>" --instance <name>`（经 `router` 调度给对应 agent） |
+| 修改实例配置或 ACP 启动命令 | 编辑 `~/.bobber/instances/<name>/config/` 下文件（格式见蓝图 `README.md` 或 `config.example/`）或 `~/.bobber/instances/<name>/config.json`（改 `config.json` 后需 `bobber reload <name>`，若改了 `cmd`/`cwd` 还需 `retire` 旧 agent） |
+| 排查异常或管理触发器 / agent | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`、`bobber trigger add/rm`、`bobber agent add/retire` |
+
+**判断口诀**：不需要大模型推理、只想确定性读写数据时用 `sql`；需要实例里的 agent 理解并处理这件事时用 `emit`。
+
+---
+
 ## 作为开发者（帮用户从零搭建并运行 Bobber 应用）
 
 当用户想用 Bobber 搭建一套常驻自动化应用时，按以下 **5 步工程方法论** 推进——不要跳过上下文访谈，也不要跳过端到端冒烟验证：
+
+### 蓝图与实例数据边界（怎么做 vs 做什么）
+
+**蓝图只管「怎么做（How，可分享逻辑）」，实例数据目录（`~/.bobber/instances/<name>/`）管一切「做什么 + 用什么跑（What & Runtime）」。**
+
+- **蓝图目录（纯静态可分享）**：只放 `README.md`、`sop.md`、`agent-*.md`、`index.html`、通用 `scripts/` 以及脱敏模板 `config.example/`。
+- **实例数据目录（`~/.bobber/instances/<name>/`）**：放全部与人、具体业务、本机环境绑定的内容：
+  - `config/`（`$BOBBER_CONFIG_DIR`）：个人/业务配置（身份、活跃需求、领域词典、屏蔽规则）**以及本机 ACP/模型配置**（如 `opencode.json`、`dsh-patch.yml`、自定义 ACP 启动脚本）。
+  - `state/`（`$BOBBER_STATE_DIR`）：脚本缓存、游标、运行态。
+  - `workspace/`：agent 默认工作目录（`agentDefaults.cwd`）与临时产物。
+  - `config.json`、`bobber.sqlite`、`files/`、`logs/`：实例配置与业务数据。
+- **严禁**把个人/业务数据、密钥、运行态缓存或本机 ACP/模型配置放进蓝图目录。
 
 ### 第一步：上下文与边界访谈（写代码前先对齐）
 

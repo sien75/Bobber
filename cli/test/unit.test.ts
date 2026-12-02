@@ -110,7 +110,7 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
       routerCalls++;
       // Simulate slight async delay so all concurrent cold-start emits decide `new:worker` before any add() runs
       await Bun.sleep(20);
-      const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages)/.exec(input)?.[0] ?? "";
+      const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
       if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
       return JSON.stringify({ to: "new:worker", reason: "cold start" });
     });
@@ -259,7 +259,7 @@ test("engine router uses decisionModel and escalates on low confidence", async (
         throw new Error("openai router should not be called when decisionModel is set");
       },
       async (state): Promise<ChoiceResult> => {
-        const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages)/.exec(state)?.[0] ?? "";
+        const currentRun = /# Current run[\s\S]*/.exec(state)?.[0] ?? "";
         if (currentRun.includes("agent:worker-")) {
           return { choice: "stop", probability: 0.94, confidence: 0.91, probabilities: { stop: 0.94 } };
         }
@@ -355,5 +355,67 @@ test("createInstance creates config/ and state/ and copies config.example", asyn
     if (prev === undefined) delete process.env.BOBBER_HOME;
     else process.env.BOBBER_HOME = prev;
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("router receives only Current run with full untruncated content", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openDb } = await import("../src/db.ts");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const dir = mkdtempSync(join(tmpdir(), "bobber-router-scope-"));
+  try {
+    writeFileSync(join(dir, "sop.md"), "Route events.");
+    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({ blueprint: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+    agents.prompt = async (name: string) => `[summary] ${name} done`;
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
+
+    const routerInputs: string[] = [];
+    const engine = new Engine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
+      routerInputs.push(input);
+      const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      return JSON.stringify({ to: "new:worker", reason: "handle" });
+    });
+
+    const firstId = engine.emit("user:cli", "EARLIER_RUN_SECRET_MARKER");
+    const deadline1 = Date.now() + 5000;
+    while (Date.now() < deadline1) {
+      const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(firstId) as { n: number };
+      if (stops.n === 1) break;
+      await Bun.sleep(20);
+    }
+
+    routerInputs.length = 0;
+    const longMultiLine = "line-1\n" + "x".repeat(260) + "\nTAIL_MARKER_UNTRUNCATED";
+    const secondId = engine.emit("user:cli", longMultiLine);
+    const deadline2 = Date.now() + 5000;
+    while (Date.now() < deadline2) {
+      const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(secondId) as { n: number };
+      if (stops.n === 1) break;
+      await Bun.sleep(20);
+    }
+
+    expect(routerInputs.length).toBe(2);
+    for (const input of routerInputs) {
+      expect(input).not.toContain("# Recent messages");
+      expect(input).not.toContain("EARLIER_RUN_SECRET_MARKER");
+      expect(input).toContain("# Current run");
+      expect(input).toContain("TAIL_MARKER_UNTRUNCATED");
+      expect(input).toContain(longMultiLine);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -7,7 +7,7 @@ export const ROUTER_DECISION_INSTRUCTIONS =
   'pick "super" if unsure or if agent retirement / trigger changes / complex instructions are needed.';
 
 export const ROUTER_SYSTEM = `You are the router (dispatcher), not a worker.
-You only decide the next hop from the SOP (treat it as if/else rules), # Current run, and recent messages.
+You only decide the next hop from the SOP (treat it as if/else rules) and # Current run.
 Pick ONE target:
 - <agent name>: an existing running agent should handle the next step.
 - new:<profile>: create a new agent from a profile for the next step.
@@ -50,16 +50,11 @@ export function routerInput(args: {
   running: { name: string; profile: string; brief: string }[];
   profiles: Profile[];
   hop: number;
-  runId?: number;
-  currentRun?: HistoryLine[];
-  history: HistoryLine[];
+  runId: number;
+  currentRun: HistoryLine[];
 }): string {
   const running = args.running.map((a) => `- ${a.name} (${a.profile}): ${a.brief}`).join("\n") || "(none)";
   const profiles = args.profiles.map((p) => `- ${p.name}: ${p.brief}`).join("\n") || "(none)";
-  const current =
-    args.runId !== undefined
-      ? `\n# Current run (run_id=${args.runId}, hop=${args.hop})\n${formatHistory(args.currentRun ?? [])}\n`
-      : "\n";
   return `# SOP
 ${args.sop}
 
@@ -68,8 +63,9 @@ ${running}
 
 # Profiles
 ${profiles}
-${current}# Recent messages (hop ${args.hop})
-${formatHistory(args.history)}`;
+
+# Current run (run_id=${args.runId}, hop=${args.hop})
+${formatHistory(args.currentRun)}`;
 }
 
 export function superInput(args: {
