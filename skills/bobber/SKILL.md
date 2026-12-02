@@ -129,6 +129,7 @@ Clarify these 4 things with the user before scaffolding:
 1. **Instance & concurrency model**:
    - **Singleton reuse** (e.g., high-frequency IM gateway / classifier / stateful tracker): keep ONE active agent and reuse it so it maintains context and avoids cold-start token/process storms.
    - **Parallel worker pool** (e.g., isolated PR reviews / bug fixes): allow `new:<role>` per task and `retire` when done.
+   - **Execution Group (`group_id`)** (e.g., end-to-end feature delivery across clarification → dev → review → test): run multiple concurrent multi-stage workflows inside one instance while isolating each workflow's agents, triggers, and context by `group_id`.
    - Split separate domains (or a shared `im` triage gateway that forwards via `bobber emit --instance <target>`) into separate instances, since router/super read the most recent 100 messages.
 2. **Channel coverage & metadata completeness**:
    - Verify all input channels are covered (e.g., for IM: **both group chats and direct/private messages**, not just one).
@@ -145,7 +146,7 @@ Clarify these 4 things with the user before scaffolding:
 
 Scaffold the blueprint directory with `bobber init <dir>` (and later create an instance with `bobber create [<name>] --blueprint <dir> [--cmd "<acp-cmd>"] [--cwd <dir>] [--port <n>]`, where `<name>` defaults to the blueprint directory name).
 
-- **Instance `config.json` & `cwd`/`cmd`**: `bobber create` writes instance settings to `~/.bobber/instances/<name>/config.json`, with `agentDefaults.cwd` defaulting to `~/.bobber/instances/<name>/workspace/` so agent/tool files stay isolated from the blueprint directory and `state/`. To change `agentDefaults.cmd`, `agentDefaults.cwd`, `idleRetire`, or `maxSessionTurns` on an existing instance, edit `~/.bobber/instances/<name>/config.json`, run `bobber reload <name>`, and retire existing agents if `cmd`/`cwd` changed so new agents pick up the updated defaults.
+- **Instance `config.json` & `cwd`/`cmd`**: `bobber create` writes instance settings to `~/.bobber/instances/<name>/config.json`, with `agentDefaults.cwd` defaulting to `~/.bobber/instances/<name>/workspace/` so agent/tool files stay isolated from the blueprint directory and `state/`. You can also add per-role overrides via `agentProfiles: { "<profile>": { "cmd": "...", "cwd": "..." } }` (precedence: explicit `--cmd`/`--cwd` > `agentProfiles[profile]` > `agentDefaults`). To change `agentDefaults`, `agentProfiles`, `idleRetire`, or `maxSessionTurns` on an existing instance, edit `~/.bobber/instances/<name>/config.json`, run `bobber reload <name>`, and retire existing agents if `cmd`/`cwd` changed so new agents pick up the updated settings.
 
 ### Step 2: Write `sop.md` as Router `if/else` Rules Only
 
@@ -156,6 +157,7 @@ Write `sop.md` using the 4-part template:
 - **`## Who you are`**: remind Router it is a decision-only dispatcher.
 - **`## What you do`**: explicit `if/else` rules referencing `# Current run`:
   - New inbound (`user:*`, `trigger:*`, `instance:*` → `router`) → reuse existing `<role>-*` (if singleton) or `new:<profile>`.
+  - For **Execution Groups (`group_id`)**: escalate bare new tasks (ungrouped) to `super` so `super` sets `"group": "new:<id>"` and spawns the first role; route follow-ups directly to the matching `[group: ...]` active agent (daemon reverse-inherits `group_id`), escalating to `super` only when ambiguous; on delivery/completion, escalate to `super` with `"retire_group": ["<group_id>"]` to retire the group's agents and triggers.
   - `agent:<role>-* → router` → `stop` immediately (never re-dispatch to "confirm" or "stand by").
   - Unsure / cleanup needed → `super`.
 - **`## Output`** & **`## Examples`**: concrete JSON examples.
@@ -166,7 +168,7 @@ Create one `agent-<role>.md` per role. **Line 1** must be a one-sentence summary
 
 Structure every `agent-<role>.md` into 4 sections:
 1. **`## Who you are`**: role identity, user perspective/alias (`$BOBBER_CONFIG_DIR/me.txt`), and domain dictionary reference (`$BOBBER_CONFIG_DIR/context.md`).
-2. **`## What you do`**: step-by-step instructions, explicit `CREATE TABLE IF NOT EXISTS ...` schema, **read-before-write** rule (`SELECT` active threads/rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary assets, and `bobber emit --instance <target>` if forwarding.
+2. **`## What you do`**: step-by-step instructions, explicit `CREATE TABLE IF NOT EXISTS ...` schema, **read-before-write** rule (`SELECT` active threads/rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary assets, and `bobber emit --instance <target>` if forwarding. For grouped workflows, profiles default to `scope: group` (inheriting `group_id`); add `scope: global` for cross-group shared roles, and read `$BOBBER_GROUP` (or `group_id` in the turn prompt) when linking business rows.
 3. **`## Your output`**: SQL writes + mandatory `[summary] ...` ending line (<= 100 chars).
 4. **`## Examples`**: 3–4 concrete input → table/action examples.
 
@@ -177,14 +179,14 @@ Structure every `agent-<role>.md` into 4 sections:
 Ask what the user wants on the dashboard, then build `index.html` using `window.bobber`:
 - `await bobber.ready` — wait for WebSocket connection
 - `await bobber.sql(sql, params)` — `{rows}` for reads, `{changes, tables}` for writes (built-in tables are read-only)
-- `await bobber.send(text)` — send a `user:fe` event
+- `await bobber.send(text, opts)` — send a `user:fe` event (optional `{ group: "<group_id>" }`)
 - `bobber.on("table", cb)` — fires on actual table writes
 - `bobber.fileUrl(name)` — URL for `bobber file put` files
 
 **Frontend Anti-Pitfalls (Mandatory)**:
 - **Never** run `CREATE TABLE IF NOT EXISTS` or any write SQL inside `render()` or `bobber.on("table", ...)` callbacks—run table initialization once on `bobber.ready` (or let the agent create tables) to avoid WebSocket broadcast loops.
 - **Always debounce** `bobber.on("table", ...)` (e.g. `80ms`).
-- Group `messages` by `run_id` when showing trace pipelines, and strip noisy transport prefixes/raw JSON in the UI display.
+- Group `messages` by `group_id` → `run_id` (or `run_id` when ungrouped) when showing trace pipelines, and strip noisy transport prefixes/raw JSON in the UI display.
 
 ### Step 5: Wire Triggers (`stream` vs `interval`) & Run Pre-Flight Smoke Test
 
@@ -211,12 +213,12 @@ Choose the right trigger type—**never use external `launchd`/`nohup` daemons o
 
 ### Built-in tables (read-only via `sql`)
 
-- **`messages`** (`id, ts, from, to, content, summary, reason, run_id`):
+- **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`):
   - `from`: `trigger:<name>` / `user:fe` / `user:cli` / `instance:<name>` / `agent:<name>` / `router` / `super`
   - `to`: `router` / `super` / `agent:<name>` / `stop`
-  - Every hop in a dispatch shares the inbound message's `run_id`; router/super see `# Current run` plus the most recent 100 messages.
-- **`agents`**: `name, profile, cmd, cwd, status, created_by, created_at, last_active_at`
-- **`triggers`**: `name, type, spec, created_by, enabled, last_fired_at`
+  - Every hop in a dispatch shares the inbound message's `run_id`; `group_id` (optional) groups multiple runs belonging to the same workflow/task (`super` assigns/creates groups, `router` reverse-inherits when routing to a grouped agent, and new agents/triggers inherit it).
+- **`agents`**: `name, profile, cmd, cwd, status, created_by, created_at, last_active_at, group_id` (profiles with `scope: global` stay ungrouped).
+- **`triggers`**: `name, type, spec, created_by, enabled, last_fired_at, group_id` (supports `--group <id>` on `emit`/`agent add`/`trigger add`, and `bobber group retire <id>`).
 
 **Model config** (`~/.bobber/.env` or shell env):
 - `BOBBER_ROUTER_URL`, `BOBBER_ROUTER_KEY`, `BOBBER_ROUTER_MODEL` — supports OpenAI Chat Completions (`openai`, default) or native System-1 decision models (`jev` for TypeSafe/ZenMux `/systemone`, `google` for Google AI Studio `/decisions`, controlled or auto-detected via `BOBBER_ROUTER_PROTOCOL` and optional `BOBBER_ROUTER_MIN_CONFIDENCE`, default `0.5`).

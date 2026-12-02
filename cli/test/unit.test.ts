@@ -493,7 +493,7 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
   const { openDb } = await import("../src/db.ts");
   const { createInstance, paths } = await import("../src/instance.ts");
   const {
-    generateMonitorSequences,
+    buildArchPrompt,
     monitorJsonPath,
     readMonitorReport,
     setMonitorArchImage,
@@ -507,31 +507,44 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
   process.env.BOBBER_HOME = home;
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
+    // 0. Arch prompt uses pure Mermaid (no image generation)
+    const archPrompt = buildArchPrompt("mon-1");
+    expect(archPrompt).toContain("--mermaid");
+    expect(archPrompt).not.toContain("--image");
+
     mkdirSync(bpDir, { recursive: true });
     writeFileSync(join(bpDir, "sop.md"), "Monitor test blueprint.\n");
     createInstance("mon-1", bpDir, { port: 17891 });
 
-    // Seed SQLite messages with two runs
+    // Seed SQLite messages with two grouped runs (req-1, req-2) and one ungrouped run
     const db = openDb(paths("mon-1").db);
     db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ["2026-12-02T10:00:00.000Z", "trigger:hook", "router", "hello", "inbound event", "", 1],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:00.000Z", "trigger:hook", "router", "hello", "inbound event", "", 1, "req-1"],
     );
     db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ["2026-12-02T10:00:01.200Z", "router", "agent:worker-1", "do work", "dispatch worker", "matched", 1],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:01.200Z", "router", "agent:worker-1", "do work", "dispatch worker", "matched", 1, "req-1"],
     );
     db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ["2026-12-02T10:00:02.500Z", "agent:worker-1", "router", "done", "finished work", "", 1],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:02.500Z", "agent:worker-1", "router", "done", "finished work", "", 1, "req-1"],
     );
     db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ["2026-12-02T10:01:00.000Z", "user:cli", "router", "ping", "cli ping", "", 2],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:01:00.000Z", "user:cli", "router", "ping", "cli ping", "", 2, null],
     );
     db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ["2026-12-02T10:01:00.400Z", "router", "stop", "", "", "no-op", 2],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:01:00.400Z", "router", "stop", "", "", "no-op", 2, null],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:02:00.000Z", "user:fe", "router", "req2", "start req2", "", 3, "req-2"],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:02:01.000Z", "router", "stop", "", "", "done", 3, "req-2"],
     );
     db.close();
 
@@ -540,19 +553,10 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
     expect(archMmd.kind).toBe("mermaid");
     if (archMmd.kind === "mermaid") expect(archMmd.mermaid).toBe("flowchart LR\n  A --> B");
 
-    // 2. generateMonitorSequences preserves arch and creates items newest-first
-    const seqs = generateMonitorSequences("mon-1", { limit: 5 });
-    expect(seqs.items.length).toBe(2);
-    expect(seqs.items[0]!.title).toContain("#2");
-    expect(seqs.items[1]!.title).toContain("#1");
-    expect(seqs.items[1]!.mermaid).toContain("sequenceDiagram");
-    expect(seqs.items[1]!.mermaid).toContain("agent:worker-1");
-
     let saved = readMonitorReport("mon-1");
     expect(saved.arch?.kind).toBe("mermaid");
-    expect(saved.sequences?.items.length).toBe(2);
 
-    // 3. setMonitorArchImage preserves sequences
+    // 2. setMonitorArchImage updates arch
     const imgSrc = join(home, "arch-diagram.png");
     const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     writeFileSync(imgSrc, pngBytes);
@@ -562,21 +566,38 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
 
     saved = JSON.parse(readFileSync(monitorJsonPath("mon-1"), "utf8"));
     expect(saved.arch?.kind).toBe("image");
-    expect(saved.sequences?.items.length).toBe(2);
 
-    // 4. Gateway renders report & serves image asset
+    // 4. Gateway renders live monitor & serves /sequences JSON grouped by group_id
     srv = await runGateway({ port: 17510 });
     const base = `http://127.0.0.1:${srv.port}`;
+
+    const liveRes = await fetch(`${base}/monitor/mon-1/sequences`);
+    expect(liveRes.status).toBe(200);
+    const liveData = await liveRes.json() as {
+      groups: { id: string; label: string; isUngrouped: boolean; agents: string[]; messages: any[] }[];
+    };
+    expect(liveData.groups.map((g) => g.id)).toEqual(["req-2", "__ungrouped__", "req-1"]);
+    expect(liveData.groups[1]!.isUngrouped).toBe(true);
+    expect(liveData.groups[2]!.isUngrouped).toBe(false);
+    expect(liveData.groups[2]!.agents).toEqual(["worker-1"]);
+    expect(liveData.groups[2]!.messages.length).toBe(3);
 
     const monRes = await fetch(`${base}/monitor/mon-1`);
     expect(monRes.status).toBe(200);
     const monHtml = await monRes.text();
     expect(monHtml).toContain("实例架构图");
-    expect(monHtml).toContain("运行时序图");
+    expect(monHtml).toContain("运行对话流");
     expect(monHtml).toContain("复制架构图 Prompt");
-    expect(monHtml).toContain("复制时序图 Prompt");
+    expect(monHtml).toContain("id=\"chat-sidebar\"");
+    expect(monHtml).toContain("id=\"chat-feed\"");
+    expect(monHtml).toContain("id=\"ws-status\"");
+    expect(monHtml).toContain("/__bobber/ws");
+    expect(monHtml).toContain("req-1");
+    expect(monHtml).toContain("req-2");
     expect(monHtml).toContain("/monitor/mon-1/asset/monitor-arch.png");
-    expect(monHtml).toContain("#1");
+    const modScript = /<script type="module">([\s\S]*?)<\/script>/.exec(monHtml)?.[1] ?? "";
+    expect(modScript.length).toBeGreaterThan(100);
+    expect(() => new Function(modScript)).not.toThrow();
 
     const assetRes = await fetch(`${base}/monitor/mon-1/asset/monitor-arch.png`);
     expect(assetRes.status).toBe(200);
@@ -589,5 +610,274 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
     if (prev === undefined) delete process.env.BOBBER_HOME;
     else process.env.BOBBER_HOME = prev;
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("execution groups: migration, super group assignment, router reverse-inheritance, isolation, global scope, triggers, and retire_group", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-groups-"));
+  try {
+    // 1. Legacy DB migration adds group_id to agents, messages, triggers
+    const legacyDbPath = join(dir, "legacy.sqlite");
+    const rawDb = new Database(legacyDbPath, { create: true });
+    rawDb.exec(`
+      CREATE TABLE agents (name TEXT PRIMARY KEY, profile TEXT NOT NULL, cmd TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_active_at TEXT NOT NULL);
+      CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, "from" TEXT NOT NULL, "to" TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', run_id INTEGER);
+      CREATE TABLE triggers (name TEXT PRIMARY KEY, type TEXT NOT NULL, spec TEXT NOT NULL, created_by TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_fired_at TEXT);
+    `);
+    rawDb.close();
+    const migratedDb = openDb(legacyDbPath);
+    for (const tbl of ["agents", "messages", "triggers"]) {
+      const cols = migratedDb.query(`PRAGMA table_info(${tbl})`).all() as { name: string }[];
+      expect(cols.some((c) => c.name === "group_id")).toBe(true);
+    }
+    migratedDb.close();
+
+    // 2. Engine group lifecycle
+    writeFileSync(join(dir, "sop.md"), "Route dev tasks by execution group.");
+    writeFileSync(join(dir, "agent-dev.md"), "Developer: implements features.");
+    writeFileSync(join(dir, "agent-triage.md"), "scope: global\nTriage: shared intake agent.");
+
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({ blueprint: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+    agents.prompt = async (name: string, _msg: string) => `[summary] ${name} done`;
+
+    let engine!: InstanceType<typeof Engine>;
+    const triggers = new TriggerRunner(
+      db,
+      () => dir,
+      (tname, text, groupId) => {
+        engine.emit(`trigger:${tname}`, text, { groupId });
+      },
+      () => {},
+    );
+
+    const routerInputs: string[] = [];
+    const superInputs: string[] = [];
+    engine = new Engine(db, agents, triggers, () => dir, () => {}, () => {}, async (role, _sys, input) => {
+      if (role === "router") {
+        routerInputs.push(input);
+        const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
+        if (currentRun.includes("agent:dev-") || currentRun.includes("agent:triage-")) {
+          return JSON.stringify({ to: "stop", reason: "done" });
+        }
+        if (currentRun.includes("new feature A")) return JSON.stringify({ to: "super", reason: "new group" });
+        if (currentRun.includes("new feature B")) return JSON.stringify({ to: "super", reason: "new group" });
+        if (currentRun.includes("triage check")) return JSON.stringify({ to: "new:triage", reason: "global triage" });
+        if (currentRun.includes("follow-up on A")) return JSON.stringify({ to: "dev-1", reason: "route to A's dev" });
+        if (currentRun.includes("ci passed for A")) return JSON.stringify({ to: "dev-1", reason: "ci event" });
+        if (currentRun.includes("close A")) return JSON.stringify({ to: "super", reason: "retire group A" });
+        return JSON.stringify({ to: "stop", reason: "nothing" });
+      }
+      // super
+      superInputs.push(input);
+      const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages|$)/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("new feature A")) {
+        return JSON.stringify({
+          to: "new:dev",
+          group: "new:req-a",
+          message: "start A",
+          reason: "create req-a",
+          trigger_add: [{ name: "ci-a", type: "webhook", spec: { path: "ci-a" } }],
+        });
+      }
+      if (currentRun.includes("new feature B")) {
+        return JSON.stringify({
+          to: "new:dev",
+          group: "new:req-b",
+          message: "start B",
+          reason: "create req-b",
+        });
+      }
+      if (currentRun.includes("close A")) {
+        return JSON.stringify({
+          to: "stop",
+          message: "closed",
+          reason: "done with req-a",
+          retire_group: ["req-a"],
+        });
+      }
+      return JSON.stringify({ to: "stop", message: "", reason: "fallback" });
+    });
+
+    const waitStops = async (expectedCount: number) => {
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE "to" = 'stop'`).get() as { n: number };
+        if (stops.n >= expectedCount) return;
+        await Bun.sleep(15);
+      }
+      throw new Error(`timed out waiting for ${expectedCount} stops`);
+    };
+
+    // Concurrent cold starts in req-a and req-b create separate dev-1 and dev-2
+    const runA = engine.emit("user:cli", "new feature A");
+    const runB = engine.emit("user:cli", "new feature B");
+    await waitStops(2);
+
+    expect(agents.get("dev-1")?.group_id).toBe("req-a");
+    expect(agents.get("dev-2")?.group_id).toBe("req-b");
+    const msgsA = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runA) as { group_id: string | null }[];
+    expect(msgsA.every((m) => m.group_id === "req-a")).toBe(true);
+    const msgsB = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runB) as { group_id: string | null }[];
+    expect(msgsB.every((m) => m.group_id === "req-b")).toBe(true);
+
+    // Trigger added by super inside req-a inherits group_id = "req-a"
+    const trigA = triggers.list().find((t) => t.name === "ci-a");
+    expect(trigA?.group_id).toBe("req-a");
+
+    // Global-scoped agent created inside a grouped run stays group_id = null
+    const runGlobal = engine.emit("user:cli", "triage check", { groupId: "req-a" });
+    await waitStops(3);
+    expect(agents.get("triage-1")?.group_id).toBeNull();
+    const msgsGlobal = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runGlobal) as { group_id: string | null }[];
+    expect(msgsGlobal.every((m) => m.group_id === "req-a")).toBe(true);
+
+    // Bare inbound message routed by router to dev-1 reverse-inherits group_id = "req-a"
+    const runFollowUp = engine.emit("user:cli", "follow-up on A");
+    await waitStops(4);
+    const msgsFollowUp = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runFollowUp) as { group_id: string | null }[];
+    expect(msgsFollowUp.every((m) => m.group_id === "req-a")).toBe(true);
+
+    // Trigger firing propagates group_id = "req-a" and router hides dev-2 (req-b) while keeping triage-1 (global)
+    const beforeTriggerCount = routerInputs.length;
+    triggers.fireNow("ci-a", "ci passed for A");
+    await waitStops(5);
+    const groupedRouterInput = routerInputs[beforeTriggerCount]!;
+    expect(groupedRouterInput).toContain("dev-1 (dev) [group: req-a]");
+    expect(groupedRouterInput).toContain("triage-1 (triage)");
+    expect(groupedRouterInput).not.toContain("dev-2");
+    expect(groupedRouterInput).toContain("# Group context (group_id=req-a)");
+
+    // retire_group retires req-a agents & triggers without touching req-b or global agents
+    engine.emit("user:cli", "close A", { groupId: "req-a" });
+    await waitStops(6);
+    expect(agents.get("dev-1")?.status).toBe("retired");
+    expect(agents.get("dev-2")?.status).toBe("active");
+    expect(agents.get("triage-1")?.status).toBe("active");
+    expect(triggers.list().find((t) => t.name === "ci-a")).toBeUndefined();
+    expect(superInputs.some((s) => s.includes("# Active groups"))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AgentManager.add applies agentProfiles precedence over agentDefaults", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-prof-cfg-"));
+  try {
+    writeFileSync(join(dir, "agent-dev.md"), "Developer.");
+    writeFileSync(join(dir, "agent-pm.md"), "PM.");
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({
+        blueprint: dir,
+        port: 0,
+        agentDefaults: { cmd: "default-acp", cwd: "/default/cwd" },
+        agentProfiles: { dev: { cmd: "agy acp", cwd: "/dev/cwd", model: "gemini-4-hydrogen-medium" } },
+        idleRetire: "24h",
+      }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+
+    const pm = agents.add({ profile: "pm", createdBy: "router" });
+    expect(pm.cmd).toBe("default-acp");
+    expect(pm.cwd).toBe("/default/cwd");
+    expect(pm.model).toBeNull();
+
+    const dev = agents.add({ profile: "dev", createdBy: "router" });
+    expect(dev.cmd).toBe("agy acp");
+    expect(dev.cwd).toBe("/dev/cwd");
+    expect(dev.model).toBe("gemini-4-hydrogen-medium");
+
+    const devCustom = agents.add({ profile: "dev", cmd: "custom-acp", cwd: "/custom/cwd", model: "custom-m", createdBy: "user" });
+    expect(devCustom.cmd).toBe("custom-acp");
+    expect(devCustom.cwd).toBe("/custom/cwd");
+    expect(devCustom.model).toBe("custom-m");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AcpAgent resets prompt timeout on session/update activity and times out on inactivity", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AcpAgent } = await import("../src/acp.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-acp-timeout-"));
+  const mockServer = join(dir, "mock-acp.ts");
+  writeFileSync(
+    mockServer,
+    `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let turn = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } }));
+  } else if (msg.method === "session/prompt") {
+    turn++;
+    if (turn === 1) {
+      let n = 0;
+      const iv = setInterval(() => {
+        n++;
+        console.log(JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "chunk" + n + " " } } },
+        }));
+        if (n >= 5) {
+          clearInterval(iv);
+          console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+        }
+      }, 45);
+    }
+    // turn === 2: intentionally silent to trigger inactivity timeout
+  }
+});
+`,
+  );
+
+  const acp = new AcpAgent({
+    cmd: `bun ${mockServer}`,
+    cwd: dir,
+    env: {},
+    logFile: join(dir, "acp.log"),
+    promptTimeoutMs: 120,
+  });
+  try {
+    await acp.start();
+    // 5 chunks * 45ms = 225ms > 120ms, succeeds because each update resets the timer
+    const reply = await acp.prompt("run active");
+    expect(reply).toContain("chunk5");
+    // silent turn times out after 120ms of inactivity
+    await expect(acp.prompt("go silent")).rejects.toThrow(/timed out after 120ms of inactivity/);
+  } finally {
+    acp.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

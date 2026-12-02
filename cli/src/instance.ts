@@ -8,6 +8,7 @@ export interface InstanceConfig {
   blueprint: string; // absolute path of the blueprint dir
   port: number;
   agentDefaults: { cmd: string; cwd: string };
+  agentProfiles?: Record<string, { cmd?: string; cwd?: string; model?: string; configOptions?: Record<string, string> }>;
   idleRetire: string; // e.g. "24h"; "0" disables
   maxSessionTurns?: number; // 0 or omitted disables automatic session rotation
 }

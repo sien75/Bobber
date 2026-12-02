@@ -49,8 +49,8 @@ export const CLIENT_JS = `(() => {
     ready,
     /** Read/write tables. Built-in tables (agents, messages, triggers) are read-only. */
     sql: (sql, params) => call("sql", { sql, params: params || [] }),
-    /** Send text to the router as a user:fe event. */
-    send: (text) => call("send", { text }),
+    /** Send text to the router as a user:fe event. Optional opts: { group }. */
+    send: (text, opts) => call("send", { text, ...(opts && opts.group ? { group: opts.group } : {}) }),
     /** Events: "table" ({tables: [...]}) when tables are written; "open" / "close" for the connection. */
     on: (type, cb) => { (listeners[type] = listeners[type] || []).push(cb); return () => window.bobber.off(type, cb); },
     off: (type, cb) => { listeners[type] = (listeners[type] || []).filter((f) => f !== cb); },

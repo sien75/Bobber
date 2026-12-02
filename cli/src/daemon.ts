@@ -61,9 +61,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   const triggers = new TriggerRunner(
     db,
     () => cfg.blueprint,
-    (tname, text) => {
-      log(`trigger ${tname} fired`);
-      engine.emit(`trigger:${tname}`, text);
+    (tname, text, groupId) => {
+      log(`trigger ${tname} fired${groupId ? ` (group=${groupId})` : ""}`);
+      engine.emit(`trigger:${tname}`, text, { groupId });
     },
     log,
     { instance: name, triggerLog: (t) => p.triggerLog(t) },
@@ -101,21 +101,32 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         const text = String(body.text ?? "").trim();
         if (!text) throw new Error("empty text");
         const from = /^(user|instance|agent):[\w-]+$/.test(body.from ?? "") ? body.from : "user:cli";
-        return json({ id: engine.emit(from, text) });
+        return json({ id: engine.emit(from, text, { groupId: body.group }) });
       }
       case "agent/add":
-        return json(agents.add({ profile: body.profile, name: body.name, cmd: body.cmd, cwd: body.cwd, createdBy: body.createdBy || "user" }));
+        return json(agents.add({ profile: body.profile, name: body.name, cmd: body.cmd, cwd: body.cwd, createdBy: body.createdBy || "user", groupId: body.group }));
       case "agent/retire":
         agents.retire(String(body.name));
         return json({ ok: true });
-      case "trigger/add":
-        triggers.add(String(body.name), String(body.type), body.spec, body.createdBy || "user");
+      case "trigger/add": {
+        const createdBy = String(body.createdBy || "user");
+        const groupId = body.group ?? (createdBy.startsWith("agent:") ? agents.get(createdBy.slice(6))?.group_id ?? null : null);
+        triggers.add(String(body.name), String(body.type), body.spec, createdBy, groupId);
         broadcast(["triggers"]);
         return json({ ok: true });
+      }
       case "trigger/rm":
         triggers.remove(String(body.name));
         broadcast(["triggers"]);
         return json({ ok: true });
+      case "group/retire": {
+        const gid = String(body.group ?? "").trim();
+        if (!gid) throw new Error("missing group");
+        const retiredAgents = agents.retireGroup(gid);
+        const removedTriggers = triggers.removeGroup(gid);
+        if (removedTriggers.length) broadcast(["triggers"]);
+        return json({ retiredAgents, removedTriggers });
+      }
       case "reload":
         cfg = readConfig(name);
         triggers.reload();
@@ -221,7 +232,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
               else if (msg.op === "send") {
                 const text = String(msg.text ?? "").trim();
                 if (!text) throw new Error("empty text");
-                reply({ id: engine.emit("user:fe", text) });
+                reply({ id: engine.emit("user:fe", text, { groupId: msg.group }) });
               } else reply(null, `unknown op: ${msg.op}`);
             } catch (e) {
               reply(null, (e as Error).message);

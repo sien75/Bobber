@@ -12,6 +12,8 @@ export interface AgentRow {
   created_by: string;
   created_at: string;
   last_active_at: string;
+  group_id: string | null;
+  model: string | null;
 }
 
 export interface MessageRow {
@@ -24,6 +26,7 @@ export interface MessageRow {
   reason: string;
   /** Inbound emit id; all hops in that dispatch share it. */
   run_id: number | null;
+  group_id: string | null;
 }
 
 export interface TriggerRow {
@@ -33,6 +36,21 @@ export interface TriggerRow {
   created_by: string;
   enabled: number;
   last_fired_at: string | null;
+  group_id: string | null;
+}
+
+export function normalizeGroupId(raw?: string | null, opts: { stripNewPrefix?: boolean } = {}): string | null {
+  if (raw === undefined || raw === null) return null;
+  let s = String(raw).trim();
+  if (!s) return null;
+  if (opts.stripNewPrefix && s.startsWith("new:")) {
+    s = s.slice(4).trim();
+    if (!s) return null;
+  }
+  if (!/^[a-zA-Z0-9][\w.-]{0,63}$/.test(s)) {
+    throw new Error(`invalid group_id: "${s}"`);
+  }
+  return s;
 }
 
 export function now(): string {
@@ -52,7 +70,9 @@ export function openDb(path: string): Database {
       status TEXT NOT NULL DEFAULT 'active',
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      last_active_at TEXT NOT NULL
+      last_active_at TEXT NOT NULL,
+      group_id TEXT,
+      model TEXT
     );
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,7 +82,8 @@ export function openDb(path: string): Database {
       content TEXT NOT NULL DEFAULT '',
       summary TEXT NOT NULL DEFAULT '',
       reason TEXT NOT NULL DEFAULT '',
-      run_id INTEGER
+      run_id INTEGER,
+      group_id TEXT
     );
     CREATE TABLE IF NOT EXISTS triggers (
       name TEXT PRIMARY KEY,
@@ -70,12 +91,24 @@ export function openDb(path: string): Database {
       spec TEXT NOT NULL,
       created_by TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
-      last_fired_at TEXT
+      last_fired_at TEXT,
+      group_id TEXT
     );
   `);
-  const cols = db.query(`PRAGMA table_info(messages)`).all() as { name: string }[];
-  if (!cols.some((c) => c.name === "run_id")) {
+  const ensureGroupId = (table: string) => {
+    const cols = db.query(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === "group_id")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN group_id TEXT`);
+    }
+  };
+  const msgCols = db.query(`PRAGMA table_info(messages)`).all() as { name: string }[];
+  if (!msgCols.some((c) => c.name === "run_id")) {
     db.exec(`ALTER TABLE messages ADD COLUMN run_id INTEGER`);
+  }
+  for (const t of ["agents", "messages", "triggers"]) ensureGroupId(t);
+  const agentCols = db.query(`PRAGMA table_info(agents)`).all() as { name: string }[];
+  if (!agentCols.some((c) => c.name === "model")) {
+    db.exec(`ALTER TABLE agents ADD COLUMN model TEXT`);
   }
   return db;
 }

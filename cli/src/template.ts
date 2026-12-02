@@ -104,9 +104,9 @@ async function render() {
     document.getElementById("results").innerHTML = "<tr><td><i>no results table yet</i></td></tr>";
   }
 
-  const msgs = await bobber.sql('SELECT id, run_id, ts, "from", "to", summary, content, reason FROM messages ORDER BY id DESC LIMIT 100');
-  document.getElementById("messages").innerHTML = "<tr><th style='width:60px'>run</th><th style='width:180px'>from → to</th><th>text</th><th style='width:220px'>reason</th></tr>" +
-    msgs.rows.map((m) => \`<tr><td class="mono">#\${esc(m.run_id ?? m.id)}</td><td class="mono">\${esc(m.from)} → \${esc(m.to)}</td>
+  const msgs = await bobber.sql('SELECT id, run_id, group_id, ts, "from", "to", summary, content, reason FROM messages ORDER BY id DESC LIMIT 100');
+  document.getElementById("messages").innerHTML = "<tr><th style='width:120px'>run</th><th style='width:180px'>from → to</th><th>text</th><th style='width:220px'>reason</th></tr>" +
+    msgs.rows.map((m) => \`<tr><td class="mono">#\${esc(m.run_id ?? m.id)}\${m.group_id ? " [" + esc(m.group_id) + "]" : ""}</td><td class="mono">\${esc(m.from)} → \${esc(m.to)}</td>
       <td>\${esc(m.summary || m.content)}</td><td class="mono">\${esc(m.reason)}</td></tr>\`).join("");
 }
 

@@ -36,21 +36,21 @@ Instances
   bobber rm <name>
   bobber up <name> | down <name> | reload <name>
   bobber gateway [up|down|status] [--port <n>]
-  bobber monitor gen <name> [--limit <n>]
   bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
-  bobber emit "<text>"                      send an event to the router (supports cross-instance --instance)
+  bobber emit "<text>" [--group <id>]       send an event to the router (supports cross-instance --instance)
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
-  bobber trigger add <name> --type interval --every 5m --command "<cmd>"
-  bobber trigger add <name> --type stream --command "<cmd>"
-  bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"]
-  bobber trigger add <name> --type webhook --path <path>      (POST http://127.0.0.1:<port>/hooks/<path>)
-  bobber trigger add <name> --type watch --path <file-or-dir>
+  bobber trigger add <name> --type interval --every 5m --command "<cmd>" [--group <id>]
+  bobber trigger add <name> --type stream --command "<cmd>" [--group <id>]
+  bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"] [--group <id>]
+  bobber trigger add <name> --type webhook --path <path> [--group <id>]
+  bobber trigger add <name> --type watch --path <file-or-dir> [--group <id>]
   bobber trigger rm <name>
-  bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>]
+  bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>] [--group <id>]
   bobber agent retire <name>
+  bobber group retire <group_id>            retire all active agents and triggers in a group
   bobber log [--agent <name> | --trigger <name>] [-f]
   bobber --version
 `;
@@ -310,13 +310,7 @@ async function main(argv: string[]) {
     }
     case "monitor": {
       const sub = rest[0];
-      const { generateMonitorSequences, setMonitorArchImage, setMonitorArchMermaid } = await import("./monitor.ts");
-      if (sub === "gen") {
-        const name = need(rest[1], "<name>");
-        const limit = str(a, "limit") ? Number(str(a, "limit")) : undefined;
-        const res = generateMonitorSequences(name, { limit });
-        return console.log(`monitor: generated ${res.items.length} sequence(s) for ${name}`);
-      }
+      const { setMonitorArchImage, setMonitorArchMermaid } = await import("./monitor.ts");
       if (sub === "set-arch") {
         const name = need(rest[1], "<name>");
         const img = str(a, "image");
@@ -332,7 +326,7 @@ async function main(argv: string[]) {
         }
         throw new Error("usage: bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)");
       }
-      throw new Error("usage: bobber monitor [gen|set-arch] <name>");
+      throw new Error("usage: bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)");
     }
     case "init":
       return init(need(rest[0], "<dir>"));
@@ -396,7 +390,7 @@ async function main(argv: string[]) {
       const from = inAgent()
         ? (process.env.BOBBER_INSTANCE ? `instance:${process.env.BOBBER_INSTANCE}` : `agent:${process.env.BOBBER_AGENT}`)
         : "user:cli";
-      const r = await call(inst, "emit", { text, from });
+      const r = await call(inst, "emit", { text, from, ...(str(a, "group") ? { group: str(a, "group") } : {}) });
       console.log(r.id);
       return;
     }
@@ -432,7 +426,13 @@ async function main(argv: string[]) {
         else if (type === "webhook" || type === "watch") spec = { path: need(str(a, "path"), "--path") };
         else throw new Error(`invalid --type: ${type}`);
         if (type === "watch") spec.path = resolve(spec.path);
-        await call(inst, "trigger/add", { name, type, spec, createdBy: createdBy() });
+        await call(inst, "trigger/add", {
+          name,
+          type,
+          spec,
+          createdBy: createdBy(),
+          ...(str(a, "group") ? { group: str(a, "group") } : {}),
+        });
         return console.log(`added trigger: ${name}`);
       }
       throw new Error("usage: bobber trigger add|rm");
@@ -454,10 +454,21 @@ async function main(argv: string[]) {
           cmd: str(a, "cmd"),
           cwd: str(a, "cwd") ? resolve(str(a, "cwd")!) : undefined,
           createdBy: createdBy(),
+          ...(str(a, "group") ? { group: str(a, "group") } : {}),
         });
         return console.log(r.name);
       }
       throw new Error("usage: bobber agent add|retire");
+    }
+    case "group": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sub = rest[0];
+      if (sub === "retire") {
+        if (inAgent()) throw new Error(`"group retire" is not available inside an agent`);
+        const r = await call(inst, "group/retire", { group: need(rest[1], "<group_id>") });
+        return print(r);
+      }
+      throw new Error("usage: bobber group retire <group_id>");
     }
     case "log": {
       const inst = resolveInstance(str(a, "instance"));

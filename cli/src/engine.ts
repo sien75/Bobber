@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentManager } from "./agents.ts";
-import { now, type MessageRow } from "./db.ts";
+import { normalizeGroupId, now, type MessageRow } from "./db.ts";
 import { chat, decideChoice, modelConfig, parseJsonObject, type ChoiceResult } from "./llm.ts";
 import {
   extractSummary,
@@ -31,8 +31,10 @@ export interface Decision {
   to: string;
   message: string;
   reason: string;
+  group?: string;
   retire?: string[];
-  trigger_add?: { name: string; type: string; spec: any }[];
+  retire_group?: string[];
+  trigger_add?: { name: string; type: string; spec: any; group?: string }[];
   trigger_rm?: string[];
 }
 
@@ -72,13 +74,52 @@ export class Engine {
     summary?: string;
     reason?: string;
     run_id?: number | null;
+    group_id?: string | null;
   }): number {
     const r = this.db.run(
-      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [now(), m.from, m.to, m.content ?? "", m.summary ?? "", m.reason ?? "", m.run_id ?? null],
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [now(), m.from, m.to, m.content ?? "", m.summary ?? "", m.reason ?? "", m.run_id ?? null, m.group_id ?? null],
     );
     this.onChange("messages");
     return Number(r.lastInsertRowid);
+  }
+
+  private bindRunGroup(runId: number, groupId: string) {
+    this.db.run(`UPDATE messages SET group_id = ? WHERE run_id = ? AND group_id IS NULL`, [groupId, runId]);
+    this.onChange("messages");
+  }
+
+  private groupSummary(groupId: string): string {
+    const row = this.db
+      .query(
+        `SELECT summary, content FROM messages
+         WHERE group_id = ? AND "to" != 'stop' AND (summary != '' OR content != '')
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(groupId) as { summary: string; content: string } | null;
+    if (!row) return "";
+    return truncate(row.summary || row.content, 100);
+  }
+
+  private groupContext(groupId: string, excludeRunId: number, limit = 10): HistoryLine[] {
+    const rows = this.db
+      .query(`SELECT * FROM messages WHERE group_id = ? AND run_id != ? ORDER BY id DESC LIMIT ?`)
+      .all(groupId, excludeRunId, limit) as MessageRow[];
+    return this.history(rows.reverse());
+  }
+
+  private activeGroups(): { id: string; agents: string[]; summary: string }[] {
+    const byGroup = new Map<string, string[]>();
+    for (const a of this.agents.list()) {
+      if (!a.group_id) continue;
+      const list = byGroup.get(a.group_id) ?? [];
+      list.push(a.name);
+      byGroup.set(a.group_id, list);
+    }
+    for (const t of this.triggers.list()) {
+      if (t.enabled && t.group_id && !byGroup.has(t.group_id)) byGroup.set(t.group_id, []);
+    }
+    return [...byGroup.entries()].map(([id, agents]) => ({ id, agents, summary: this.groupSummary(id) }));
   }
 
   private recentMessages(limit = HISTORY_LIMIT): MessageRow[] {
@@ -120,56 +161,76 @@ export class Engine {
   /**
    * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
    */
-  emit(from: string, content: string): number {
-    const id = this.record({ from, to: "router", content, summary: truncate(content, LINE_LIMIT) });
+  emit(from: string, content: string, opts: { groupId?: string | null } = {}): number {
+    const groupId = normalizeGroupId(opts.groupId);
+    const id = this.record({ from, to: "router", content, summary: truncate(content, LINE_LIMIT), group_id: groupId });
     // run_id equals the inbound message id; every hop in this dispatch shares it.
     this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
-    this.run(id).catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
+    this.run(id, groupId).catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
     return id;
   }
 
-  private async run(runId: number): Promise<void> {
+  private async run(runId: number, initialGroupId: string | null): Promise<void> {
     // Loop: route → (maybe super) → execute → if dispatched to an agent, wait for its reply and route again.
     let escalations = 0;
+    let groupId = initialGroupId;
     for (let hop = 1; ; hop++) {
-      const sawActiveProfiles = new Set(this.agents.list().map((a) => a.profile));
+      const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
       let d: Decision;
       let by: "router" | "super" = "router";
       if (hop > MAX_HOPS) {
         d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
       } else {
-        d = await this.callRouter(hop, runId);
+        d = await this.callRouter(hop, runId, groupId);
       }
       if (d.to === "super") {
         escalations++;
-        this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId });
+        this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId, group_id: groupId });
         if (escalations > MAX_ESCALATIONS) {
           d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
         } else {
-          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations, runId);
+          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations, runId, groupId);
         }
         by = "super";
       }
-      const res = await this.execute(by, d, hop, escalations, runId, sawActiveProfiles);
+      const res = await this.execute(by, d, hop, escalations, runId, sawActiveKeys, groupId);
       escalations = res.escalations;
+      groupId = res.groupId;
       if (!res.agent) return; // stop
       const promptText =
-        res.by === "super" && res.message ? res.message : routerDispatchPrompt(runId, this.inboundMessage(runId));
-      await this.dispatch(res.agent, promptText, runId);
+        res.by === "super" && res.message ? res.message : routerDispatchPrompt(runId, this.inboundMessage(runId), groupId);
+      await this.dispatch(res.agent, promptText, runId, groupId);
     }
   }
 
   // ---------- model calls ----------
-  private async callRouter(hop: number, runId: number): Promise<Decision> {
-    const running = this.agents.list();
+  private async callRouter(hop: number, runId: number, groupId: string | null): Promise<Decision> {
+    const allRunning = this.agents.list();
+    const visible = groupId
+      ? allRunning.filter((a) => a.group_id === groupId || a.group_id === null)
+      : allRunning;
     const profiles = this.agents.profiles();
     const brief = new Map(profiles.map((p) => [p.name, p.brief]));
+    const summaryByGroup = new Map<string, string>();
+    const getGroupSummary = (gid: string) => {
+      if (!summaryByGroup.has(gid)) summaryByGroup.set(gid, this.groupSummary(gid));
+      return summaryByGroup.get(gid)!;
+    };
+
     const input = routerInput({
       sop: this.sopText(),
-      running: running.map((a) => ({ name: a.name, profile: a.profile, brief: brief.get(a.profile) ?? "" })),
+      running: visible.map((a) => ({
+        name: a.name,
+        profile: a.profile,
+        brief: brief.get(a.profile) ?? "",
+        groupId: a.group_id,
+        groupSummary: a.group_id ? getGroupSummary(a.group_id) : undefined,
+      })),
       profiles,
       hop,
       runId,
+      groupId,
+      groupContext: groupId ? this.groupContext(groupId, runId) : undefined,
       currentRun: this.runHistory(this.runMessages(runId)),
     });
 
@@ -177,14 +238,15 @@ export class Engine {
     const useDecision = !!this.decisionModel || (routerCfg?.protocol && routerCfg.protocol !== "openai");
     if (useDecision) {
       const criteria: Record<string, string> = {};
-      for (const a of running) {
-        criteria[a.name] = `Dispatch next step to running ${a.profile} agent "${a.name}": ${brief.get(a.profile) ?? ""}`;
+      for (const a of visible) {
+        const gLabel = a.group_id ? ` [group: ${a.group_id}${getGroupSummary(a.group_id) ? ` | last: ${getGroupSummary(a.group_id)}` : ""}]` : "";
+        criteria[a.name] = `Dispatch next step to running ${a.profile} agent "${a.name}"${gLabel}: ${brief.get(a.profile) ?? ""}`;
       }
       for (const p of profiles) {
         criteria[`new:${p.name}`] = `Create a new agent from profile "${p.name}" and dispatch to it: ${p.brief}`;
       }
       criteria.stop = "This round is done (agent already replied in # Current run and SOP requires no further step), or nothing to do.";
-      criteria.super = "Unsure, ambiguous, or agent retirement / trigger changes / complex custom instructions are needed.";
+      criteria.super = "Unsure, ambiguous, or new group / agent retirement / trigger changes / complex custom instructions are needed.";
       try {
         const r = this.decisionModel
           ? await this.decisionModel(input, ROUTER_DECISION_INSTRUCTIONS, criteria)
@@ -223,15 +285,18 @@ export class Engine {
     why: string,
     escalation: number,
     runId: number,
+    groupId: string | null,
   ): Promise<Decision> {
     const input = superInput({
       sop: this.sopText(),
       profiles: this.agents.profiles(),
       agents: this.agents.list(true),
       triggers: this.triggers.list(),
+      activeGroups: this.activeGroups(),
       hop,
       escalation,
       runId,
+      groupId,
       currentRun: this.runHistory(this.runMessages(runId)),
       history: this.history(msgs),
       why,
@@ -247,23 +312,45 @@ export class Engine {
   }
 
   // ---------- execute a decision ----------
-  /** Returns the agent name to dispatch to (or null when stopped) and updated escalation count. */
+  /** Returns the agent name to dispatch to (or null when stopped), updated escalation count, and resolved group_id. */
   private async execute(
     by: "router" | "super",
     d: Decision,
     hop: number,
     escalations: number,
     runId: number,
-    sawActiveProfiles: Set<string>,
-  ): Promise<{ agent: string | null; by: "router" | "super"; message: string; escalations: number }> {
+    sawActiveKeys: Set<string>,
+    groupId: string | null,
+  ): Promise<{ agent: string | null; by: "router" | "super"; message: string; escalations: number; groupId: string | null }> {
     const notes: string[] = [];
     if (by === "super") {
+      if (d.group) {
+        try {
+          const g = normalizeGroupId(d.group, { stripNewPrefix: true });
+          if (g) {
+            this.bindRunGroup(runId, g);
+            groupId = g;
+            notes.push(`group=${g}`);
+          }
+        } catch (e) {
+          notes.push(`group "${d.group}" failed: ${(e as Error).message}`);
+        }
+      }
       for (const name of d.retire ?? []) {
         try {
           this.agents.retire(name);
           notes.push(`retired ${name}`);
         } catch (e) {
           notes.push(`retire ${name} failed: ${(e as Error).message}`);
+        }
+      }
+      for (const gid of d.retire_group ?? []) {
+        try {
+          const retired = this.agents.retireGroup(gid);
+          const removed = this.triggers.removeGroup(gid);
+          notes.push(`retired group ${gid} (agents: ${retired.length}, triggers: ${removed.length})`);
+        } catch (e) {
+          notes.push(`retire group ${gid} failed: ${(e as Error).message}`);
         }
       }
       for (const name of d.trigger_rm ?? []) {
@@ -276,7 +363,8 @@ export class Engine {
       }
       for (const t of d.trigger_add ?? []) {
         try {
-          this.triggers.add(t.name, t.type, t.spec, "super");
+          const tGroup = t.group ? normalizeGroupId(t.group, { stripNewPrefix: true }) : groupId;
+          this.triggers.add(t.name, t.type, t.spec, "super", tGroup);
           notes.push(`added trigger ${t.name}`);
         } catch (e) {
           notes.push(`add trigger ${t?.name} failed: ${(e as Error).message}`);
@@ -286,32 +374,42 @@ export class Engine {
     const reason = [d.reason, ...notes].filter(Boolean).join("; ");
 
     if (d.to === "stop") {
-      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason, run_id: runId });
-      return { agent: null, by, message: "", escalations };
+      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason, run_id: runId, group_id: groupId });
+      return { agent: null, by, message: "", escalations, groupId };
     }
 
     let agentName: string | null = null;
     let problem = "";
     if (d.to.startsWith("new:")) {
       const profileName = d.to.slice(4);
-      // Coalesce concurrent cold-start `new:<profile>` decisions when no active agent existed at decision time.
-      const coalesced = !sawActiveProfiles.has(profileName)
-        ? this.agents.list().find((a) => a.profile === profileName)
+      const profile = this.agents.profiles().find((p) => p.name === profileName);
+      const agentGroup = profile?.scope === "global" ? null : groupId;
+      const key = `${profileName}::${agentGroup ?? ""}`;
+      // Coalesce concurrent cold-start `new:<profile>` decisions within the same (profile, group_id).
+      const coalesced = !sawActiveKeys.has(key)
+        ? this.agents.list().find((a) => a.profile === profileName && (a.group_id ?? null) === (agentGroup ?? null))
         : undefined;
       if (coalesced) {
         agentName = coalesced.name;
         notes.push(`reused ${agentName}`);
       } else {
         try {
-          agentName = this.agents.add({ profile: profileName, createdBy: by }).name;
+          agentName = this.agents.add({ profile: profileName, createdBy: by, groupId: agentGroup }).name;
         } catch (e) {
           problem = (e as Error).message;
         }
       }
     } else {
       const row = this.agents.get(d.to);
-      if (row?.status === "active") agentName = row.name;
-      else problem = row ? `agent ${d.to} is retired` : `unknown target "${d.to}"`;
+      if (row?.status === "active") {
+        agentName = row.name;
+        // Reverse-inherit group_id when a bare inbound run is routed to an already-grouped agent.
+        if (!groupId && row.group_id) {
+          this.bindRunGroup(runId, row.group_id);
+          groupId = row.group_id;
+          notes.push(`inherited group=${row.group_id}`);
+        }
+      } else problem = row ? `agent ${d.to} is retired` : `unknown target "${d.to}"`;
     }
 
     if (!agentName) {
@@ -324,24 +422,26 @@ export class Engine {
           content: d.message,
           reason: `${reason}; ${problem}`,
           run_id: runId,
+          group_id: groupId,
         });
-        const superSawProfiles = new Set(this.agents.list().map((a) => a.profile));
+        const superSawKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
         const sd =
           escalations > MAX_ESCALATIONS
             ? { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` }
-            : await this.callSuper(this.recentMessages(), hop, problem, escalations, runId);
-        return this.execute("super", sd, hop, escalations, runId, superSawProfiles);
+            : await this.callSuper(this.recentMessages(), hop, problem, escalations, runId, groupId);
+        return this.execute("super", sd, hop, escalations, runId, superSawKeys, groupId);
       }
-      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}`, run_id: runId });
-      return { agent: null, by: "super", message: "", escalations };
+      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}`, run_id: runId, group_id: groupId });
+      return { agent: null, by: "super", message: "", escalations, groupId };
     }
 
     const msg = by === "super" ? d.message : "";
-    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason, run_id: runId });
-    return { agent: agentName, by, message: msg, escalations };
+    const finalReason = [d.reason, ...notes].filter(Boolean).join("; ");
+    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason: finalReason, run_id: runId, group_id: groupId });
+    return { agent: agentName, by, message: msg, escalations, groupId };
   }
 
-  private async dispatch(agent: string, message: string, runId: number) {
+  private async dispatch(agent: string, message: string, runId: number, groupId: string | null) {
     let reply: string;
     try {
       reply = await this.agents.prompt(agent, message);
@@ -355,6 +455,7 @@ export class Engine {
       content: reply,
       summary: extractSummary(reply),
       run_id: runId,
+      group_id: groupId,
     });
   }
 }
@@ -368,7 +469,9 @@ function normalize(o: any): Decision {
     to,
     message: typeof o.message === "string" ? o.message : "",
     reason: typeof o.reason === "string" ? o.reason : "",
+    group: typeof o.group === "string" && o.group.trim() ? o.group.trim() : undefined,
     retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,
+    retire_group: Array.isArray(o.retire_group) ? o.retire_group.map(String) : undefined,
     trigger_add: Array.isArray(o.trigger_add) ? o.trigger_add : undefined,
     trigger_rm: Array.isArray(o.trigger_rm) ? o.trigger_rm.map(String) : undefined,
   };

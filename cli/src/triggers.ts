@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdirSync, watch, type FSWatcher } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { now, type TriggerRow } from "./db.ts";
+import { normalizeGroupId, now, type TriggerRow } from "./db.ts";
 import { killProcessGroup, parseDuration, paths } from "./instance.ts";
 
 export type TriggerType = TriggerRow["type"];
@@ -118,7 +118,7 @@ export class TriggerRunner {
   constructor(
     private db: Database,
     private cwd: () => string,
-    private fire: (name: string, text: string) => void,
+    private fire: (name: string, text: string, groupId: string | null) => void,
     private log: (s: string) => void,
     private opts: { instance?: string; triggerLog?: (name: string) => string } = {},
   ) {}
@@ -140,14 +140,15 @@ export class TriggerRunner {
     return this.db.query(`SELECT * FROM triggers ORDER BY name`).all() as TriggerRow[];
   }
 
-  add(name: string, type: string, spec: any, createdBy: string) {
+  add(name: string, type: string, spec: any, createdBy: string, groupId?: string | null) {
     if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid trigger name: ${name}`);
     validateSpec(type, spec);
+    const gid = normalizeGroupId(groupId);
     this.db.run(
-      `INSERT INTO triggers (name, type, spec, created_by, enabled) VALUES (?, ?, ?, ?, 1)
+      `INSERT INTO triggers (name, type, spec, created_by, enabled, group_id) VALUES (?, ?, ?, ?, 1, ?)
        ON CONFLICT(name) DO UPDATE SET type = excluded.type, spec = excluded.spec,
-         created_by = excluded.created_by, enabled = 1`,
-      [name, type, JSON.stringify(spec), createdBy],
+         created_by = excluded.created_by, enabled = 1, group_id = excluded.group_id`,
+      [name, type, JSON.stringify(spec), createdBy, gid],
     );
     this.reload();
   }
@@ -156,6 +157,16 @@ export class TriggerRunner {
     const r = this.db.run(`DELETE FROM triggers WHERE name = ?`, [name]);
     if (!r.changes) throw new Error(`unknown trigger: ${name}`);
     this.reload();
+  }
+
+  removeGroup(groupId: string): string[] {
+    const g = normalizeGroupId(groupId);
+    if (!g) return [];
+    const rows = this.db.query(`SELECT name FROM triggers WHERE group_id = ?`).all(g) as { name: string }[];
+    if (!rows.length) return [];
+    this.db.run(`DELETE FROM triggers WHERE group_id = ?`, [g]);
+    this.reload();
+    return rows.map((r) => r.name);
   }
 
   /** Webhook lookup: returns trigger name for a path, if any. */
@@ -170,7 +181,8 @@ export class TriggerRunner {
 
   fireNow(name: string, text: string) {
     this.db.run(`UPDATE triggers SET last_fired_at = ? WHERE name = ?`, [now(), name]);
-    this.fire(name, text);
+    const row = this.db.query(`SELECT group_id FROM triggers WHERE name = ?`).get(name) as { group_id: string | null } | null;
+    this.fire(name, text, row?.group_id ?? null);
   }
 
   reload() {

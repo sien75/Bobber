@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
-import { now, type AgentRow } from "./db.ts";
+import { normalizeGroupId, now, type AgentRow } from "./db.ts";
 import { paths, type InstanceConfig } from "./instance.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
@@ -15,7 +15,8 @@ export function loadProfiles(blueprintDir: string): Profile[] {
     .map((f) => {
       const text = readFileSync(join(blueprintDir, f), "utf8").trim();
       const first = text.split("\n").find((l) => l.trim()) ?? "";
-      return { name: f.slice(6, -3), text, brief: first.replace(/^#+\s*/, "").trim() };
+      const scope = /^\s*(?:<!--\s*)?scope\s*:\s*global(?:\s*-->)?\s*$/im.test(text) ? "global" : "group";
+      return { name: f.slice(6, -3), text, brief: first.replace(/^#+\s*/, "").trim(), scope };
     });
 }
 
@@ -47,7 +48,7 @@ export class AgentManager {
       .all() as AgentRow[];
   }
 
-  add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; createdBy: string }): AgentRow {
+  add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; model?: string | null; createdBy: string; groupId?: string | null }): AgentRow {
     const profile = this.profiles().find((p) => p.name === opts.profile);
     if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agent-${opts.profile}.md in blueprint dir)`);
     let name = opts.name;
@@ -59,12 +60,18 @@ export class AgentManager {
       while (this.get(`${opts.profile}-${n}`)) n++;
       name = `${opts.profile}-${n}`;
     }
-    const d = this.cfg().agentDefaults;
+    const groupId = normalizeGroupId(opts.groupId);
+    const cfg = this.cfg();
+    const d = cfg.agentDefaults;
+    const profOverride = cfg.agentProfiles?.[opts.profile];
+    const cmd = opts.cmd || profOverride?.cmd || d.cmd;
+    const cwd = opts.cwd || profOverride?.cwd || d.cwd;
+    const model = opts.model || profOverride?.model || null;
     const ts = now();
     this.db.run(
-      `INSERT INTO agents (name, profile, cmd, cwd, status, created_by, created_at, last_active_at)
-       VALUES (?, ?, ?, ?, 'active', ?, ?, ?)`,
-      [name, opts.profile, opts.cmd || d.cmd, opts.cwd || d.cwd, opts.createdBy, ts, ts],
+      `INSERT INTO agents (name, profile, cmd, cwd, status, created_by, created_at, last_active_at, group_id, model)
+       VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
+      [name, opts.profile, cmd, cwd, opts.createdBy, ts, ts, groupId, model],
     );
     this.onChange("agents");
     return this.get(name)!;
@@ -78,6 +85,16 @@ export class AgentManager {
       this.db.run(`UPDATE agents SET status = 'retired' WHERE name = ?`, [name]);
       this.onChange("agents");
     }
+  }
+
+  retireGroup(groupId: string): string[] {
+    const g = normalizeGroupId(groupId);
+    if (!g) return [];
+    const rows = this.db
+      .query(`SELECT name FROM agents WHERE group_id = ? AND status = 'active'`)
+      .all(g) as { name: string }[];
+    for (const r of rows) this.retire(r.name);
+    return rows.map((r) => r.name);
   }
 
   /** Queue a prompt for an agent; agents handle one prompt at a time. */
@@ -113,12 +130,16 @@ export class AgentManager {
       const instPaths = paths(this.instance);
       mkdirSync(instPaths.configDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
+      const profOverride = this.cfg().agentProfiles?.[row.profile];
       proc = new AcpAgent({
         cmd: row.cmd,
         cwd: row.cwd,
+        model: row.model || profOverride?.model || undefined,
+        configOptions: profOverride?.configOptions,
         env: {
           BOBBER_INSTANCE: this.instance,
           BOBBER_AGENT: name,
+          BOBBER_GROUP: row.group_id ?? "",
           BOBBER_INSTANCE_DIR: instPaths.dir,
           BOBBER_CONFIG_DIR: instPaths.configDir,
           BOBBER_STATE_DIR: instPaths.stateDir,

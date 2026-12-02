@@ -128,7 +128,8 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 在用 `bobber init <dir>` 初始化蓝图目录之前（后续通过 `bobber create [<name>] --blueprint <dir>` 创建实例，省略 `<name>` 默认取蓝图目录名），先和用户对齐这 4 件事：
 1. **实例边界与并发模式**：
    - **单实例复用（Singleton）**：高频事件流（如 IM 网关、分类器、状态追踪），固定复用 1 个 active agent 排队处理，保留上下文且避免冷启动风暴。
-   - **并行工人池（Worker Pool）**：重任务（如修 Bug、审 PR），按任务 `new:<role>` 并在完成后 `retire`。
+   - **并行工人池（Worker Pool）**：独立重任务（如修 Bug、审 PR），按任务 `new:<role>` 并在完成后 `retire`。
+   - **执行组（Execution Group / `group_id`）**：跨多阶段、多角色、需多轮交互/异步回调串联的端到端任务（如需求澄清 → 开发 → Review → 测试 → 交付），在同实例内并发跑多个组，按 `group_id` 隔离各组 agent 与上下文。
    - 独立业务或前置 `im` 分流网关拆成多个实例（因为 router/super 统一读取该实例最近 100 条消息）。
 2. **数据源全覆盖与元数据补全**：
    - 确认所有入口通道都已覆盖（例如钉钉 IM 必须同时覆盖 **群聊 + 单聊**，不能只听群聊）。
@@ -142,7 +143,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
    - 明确什么时候 `stop`，以及人工需要关注的结果落到哪张业务表或外部通知。
 5. **实例 `config.json` 与 `cwd`/`cmd` 配置**：
    - `bobber create [<name>] --blueprint <dir> [--cmd "<acp-cmd>"] [--cwd <dir>] [--port <n>]` 会生成 `~/.bobber/instances/<name>/config.json`，其中 `agentDefaults.cwd` 默认指向 `~/.bobber/instances/<name>/workspace/`，避免 agent 或工具运行产物污染蓝图目录和 `state/`。
-   - 如需修改已有实例的 `agentDefaults.cmd`、`agentDefaults.cwd`、`idleRetire` 或 `maxSessionTurns`，直接编辑 `~/.bobber/instances/<name>/config.json`，执行 `bobber reload <name>`，并在更改了 `cmd`/`cwd` 时 `retire` 旧 agent，以便新拉起的 agent 生效。
+   - 如需修改已有实例的 `agentDefaults`（`cmd`/`cwd`）、按角色单独覆盖的 `agentProfiles`（`{ "<profile>": { "cmd": "...", "cwd": "..." } }`，优先级：`--cmd`/`--cwd` > `agentProfiles[profile]` > `agentDefaults`）、`idleRetire` 或 `maxSessionTurns`，直接编辑 `~/.bobber/instances/<name>/config.json`，执行 `bobber reload <name>`，并在更改了 `cmd`/`cwd` 时 `retire` 旧 agent，以便新拉起的 agent 生效。
 6. **前置依赖清单（`README.md`）**：
    - `bobber init <dir>` 会生成一个 `README.md` 占位模板；依赖项统一记录在 `README.md`（不要写进 `sop.md`，避免干扰 Router），待脚本和角色写完后按实际依赖填全。
 
@@ -155,6 +156,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - **`## 你是谁`**：明确 Router 只做调度、不做业务、不写库。
 - **`## 你要做什么`**：结合 `# Current run` 写清晰的 `if/else` 规则：
   - 新入站事件（`user:*` / `trigger:*` / `instance:*` → `router`）→ 复用唯一 active agent（Singleton）或 `new:<profile>`。
+  - 若使用**执行组（`group_id`）**：未归组的新任务升 `super`，由 `super` 输出 `"group": "new:<短名>"` 建组并派首个角色；已有任务的后续消息直接派给对应 `[group: ...]` 的活跃 agent（daemon 自动反向继承 `group_id`），有歧义再升 `super`；交付收尾时升 `super` 输出 `"retire_group": ["<group_id>"]` 一键退役整组 agent 与 trigger。
   - `agent:<role>-* → router` → 立即 `stop`（严禁派 agent「待命」或「确认」）。
   - 拿不准或需清理多余 agent/trigger → `super`。
 - **`## 你的输出`** & **`## 例子`**：给出具体的 JSON 输出示例。
@@ -165,7 +167,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 统一采用四段式结构：
 1. **`## 你是谁`**：角色定位、老板视角/花名（如 `$BOBBER_CONFIG_DIR/me.txt`）与领域词典位置（如 `$BOBBER_CONFIG_DIR/context.md`）。
-2. **`## 你要做什么`**：具体操作步骤、`CREATE TABLE IF NOT EXISTS ...` 表结构、**先查后写**规则（写入前先 `SELECT` 已有活跃话题/记录）、大文件用 `bobber file put`、跨实例用 `bobber emit --instance <目标>`。
+2. **`## 你要做什么`**：具体操作步骤、`CREATE TABLE IF NOT EXISTS ...` 表结构、**先查后写**规则（写入前先 `SELECT` 已有活跃话题/记录）、大文件用 `bobber file put`、跨实例用 `bobber emit --instance <目标>`。若使用执行组，角色默认 `scope: group`（自动继承当前 `group_id`），跨组共享角色在文件中加一行 `scope: global`；写业务表关联时可读取环境变量 `$BOBBER_GROUP` 或派活首行的 `group_id`。
 3. **`## 你的输出`**：写库动作 + 末尾必须附 `[summary] ...`（<= 100 字）。
 4. **`## 例子`**：3–4 个典型输入 → 分类/写库动作示例。
 
@@ -176,14 +178,14 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 问清用户想在页面看什么，使用自动注入的 `window.bobber` 开发前端：
 - `await bobber.ready` — 等待 WebSocket 连接就绪
 - `await bobber.sql(sql, params)` — 读返回 `{rows}`，写返回 `{changes, tables}`（内置表只读）
-- `await bobber.send(text)` — 发送 `user:fe` 事件
+- `await bobber.send(text, opts)` — 发送 `user:fe` 事件（可选 `{ group: "<group_id>" }` 指定执行组）
 - `bobber.on("table", cb)` — 表实际发生变更时触发
 - `bobber.fileUrl(name)` — 获取 `bobber file put` 文件 URL
 
 **前端防坑规范（必守）**：
 - **严禁**在 `render()` 或 `bobber.on("table", ...)` 回调里执行 `CREATE TABLE IF NOT EXISTS` 或任何写操作——建表只在 `bobber.ready` 时跑一次（或交给 agent 建表），防止 WebSocket 广播死循环。
 - **必须**对 `bobber.on("table", ...)` 做防抖（如 `80ms`）。
-- 展示内部 `messages` 链路时按 `run_id` 聚合，并在前端展示时剥离传输头和原始 JSON，只展示可读正文。
+- 展示内部 `messages` 链路时按 `group_id` → `run_id`（无执行组时直接按 `run_id`）聚合，并在前端展示时剥离传输头和原始 JSON，只展示可读正文。
 
 ### 第五步：挂载触发器（`stream` vs `interval`）与上线前冒烟验证
 
@@ -208,12 +210,12 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 ### 内置表结构（`sql` 中只读）
 
-- **`messages`**（`id, ts, from, to, content, summary, reason, run_id`）：
+- **`messages`**（`id, ts, from, to, content, summary, reason, run_id, group_id`）：
   - `from`：`trigger:<name>` / `user:fe` / `user:cli` / `instance:<name>` / `agent:<name>` / `router` / `super`
   - `to`：`router` / `super` / `agent:<name>` / `stop`
-  - 每轮调度的所有跳转共享入站消息的 `run_id`；router 和 super 会看到 `# Current run` 以及最近 100 条消息。
-- **`agents`**：`name, profile, cmd, cwd, status, created_by, created_at, last_active_at`
-- **`triggers`**：`name, type, spec, created_by, enabled, last_fired_at`
+  - 每轮调度的所有跳转共享入站消息的 `run_id`；`group_id`（可选）用于把同一需求/任务下的多轮 `run_id` 归并到同一执行组（由 `super` 定组、或 `router` 派给已归组 agent 时反向继承，新建 agent 和 trigger 会自动继承）。
+- **`agents`**：`name, profile, cmd, cwd, status, created_by, created_at, last_active_at, group_id`（角色文件中声明 `scope: global` 的共享 agent 保持不绑组）。
+- **`triggers`**：`name, type, spec, created_by, enabled, last_fired_at, group_id`（`emit`/`agent add`/`trigger add` 支持 `--group <id>`，并可用 `bobber group retire <id>` 按组退役）。
 
 **模型配置**（`~/.bobber/.env` 或环境变量）：
 - `BOBBER_ROUTER_URL`、`BOBBER_ROUTER_KEY`、`BOBBER_ROUTER_MODEL` — 支持 OpenAI Chat Completions（`openai`，默认）以及原生 System-1 决策模型（`jev` 对应 TypeSafe/ZenMux `/systemone`，`google` 对应 Google AI Studio `/decisions`，可通过 `BOBBER_ROUTER_PROTOCOL` 显式指定或自动识别，另有置信度升级阈值 `BOBBER_ROUTER_MIN_CONFIDENCE`，默认 `0.5`）。

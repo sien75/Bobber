@@ -23,6 +23,34 @@ export interface MonitorReport {
   };
 }
 
+export interface MonitorChatMessage {
+  id: number;
+  runId: number | null;
+  ts: string;
+  from: string;
+  to: string;
+  summary: string;
+  reason: string;
+  content: string;
+}
+
+export interface MonitorGroupSequence {
+  id: string;
+  label: string;
+  isUngrouped: boolean;
+  runCount: number;
+  hopCount: number;
+  lastTs: string;
+  duration: string;
+  agents: string[];
+  messages: MonitorChatMessage[];
+}
+
+export interface MonitorLiveSequences {
+  updatedAt: string;
+  groups: MonitorGroupSequence[];
+}
+
 const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"]);
 
 export function monitorJsonPath(name: string): string {
@@ -89,16 +117,6 @@ export function setMonitorArchMermaid(name: string, rawMermaid: string): Monitor
   return arch;
 }
 
-function sanitizeLabel(s: string): string {
-  return s.replace(/[\r\n]+/g, " ").replace(/;/g, " ").trim();
-}
-
-function sanitizeEdgeText(s: string, maxLen = 44): string {
-  const flat = s.replace(/[\r\n]+/g, " ").replace(/[:;]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!flat) return "event";
-  return flat.length > maxLen ? flat.slice(0, maxLen - 1) + "…" : flat;
-}
-
 function formatDuration(startTs: string, endTs: string): string {
   const ms = Math.max(0, new Date(endTs).getTime() - new Date(startTs).getTime());
   if (!Number.isFinite(ms)) return "0ms";
@@ -114,109 +132,100 @@ interface MsgRow {
   summary: string;
   reason: string;
   content: string;
+  run_id?: number | null;
+  group_id?: string | null;
 }
 
-function buildSequenceMermaid(rows: MsgRow[]): string {
-  const aliasMap = new Map<string, string>();
-  const lines: string[] = ["sequenceDiagram"];
-
-  const ensureAlias = (actor: string): string => {
-    const existing = aliasMap.get(actor);
-    if (existing) return existing;
-    const alias = `p${aliasMap.size}`;
-    aliasMap.set(actor, alias);
-    lines.push(`  participant ${alias} as ${sanitizeLabel(actor)}`);
-    return alias;
-  };
-
-  for (const r of rows) {
-    ensureAlias(r.from);
-    ensureAlias(r.to);
-  }
-
-  for (const r of rows) {
-    const fromAlias = aliasMap.get(r.from)!;
-    const toAlias = aliasMap.get(r.to)!;
-    const arrow = r.to === "router" || r.to === "stop" ? "-->>" : "->>";
-    const firstContentLine = r.content.split(/\r?\n/).find((l) => l.trim()) ?? "";
-    const text = sanitizeEdgeText(r.summary.trim() || r.reason.trim() || firstContentLine);
-    lines.push(`  ${fromAlias}${arrow}${toAlias}: ${text}`);
-  }
-
-  return lines.join("\n");
-}
-
-export function generateMonitorSequences(
+export function buildLiveSequences(
   name: string,
-  opts: { limit?: number } = {},
-): NonNullable<MonitorReport["sequences"]> {
+  opts: { limitRuns?: number; maxMessages?: number } = {},
+): MonitorLiveSequences {
   readConfig(name);
-  const rawLimit = opts.limit ?? 10;
-  const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10));
+  const rawLimit = opts.limitRuns ?? 60;
+  const limitRuns = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 60));
+  const rawMaxMsgs = opts.maxMessages ?? 200;
+  const maxMessages = Math.max(20, Math.min(500, Number.isFinite(rawMaxMsgs) ? Math.floor(rawMaxMsgs) : 200));
 
   const dbPath = paths(name).db;
-  const items: MonitorSequenceItem[] = [];
+  const groups: MonitorGroupSequence[] = [];
 
   if (existsSync(dbPath)) {
     const db = new Database(dbPath, { readonly: true });
     try {
+      const msgCols = db.query(`PRAGMA table_info(messages)`).all() as { name: string }[];
+      const hasGroupId = msgCols.some((c) => c.name === "group_id");
       const runs = db
         .query(`SELECT run_id FROM messages WHERE run_id IS NOT NULL GROUP BY run_id ORDER BY run_id DESC LIMIT ?`)
-        .all(limit) as { run_id: number }[];
+        .all(limitRuns) as { run_id: number }[];
 
       const stmt = db.query(
-        `SELECT id, ts, "from", "to", summary, reason, content FROM messages WHERE run_id = ? ORDER BY id ASC`,
+        hasGroupId
+          ? `SELECT id, ts, "from", "to", summary, reason, content, run_id, group_id FROM messages WHERE run_id = ? ORDER BY id ASC`
+          : `SELECT id, ts, "from", "to", summary, reason, content, run_id, NULL AS group_id FROM messages WHERE run_id = ? ORDER BY id ASC`,
       );
 
+      const byGroup = new Map<string, { runId: number; rows: MsgRow[] }[]>();
       for (const { run_id: runId } of runs) {
         const rows = stmt.all(runId) as MsgRow[];
         if (!rows.length) continue;
+        const gid = rows.find((r) => r.group_id)?.group_id?.trim() || "__ungrouped__";
+        const arr = byGroup.get(gid) ?? [];
+        arr.push({ runId, rows });
+        byGroup.set(gid, arr);
+      }
 
-        const firstFrom = rows[0]!.from;
-        const firstNonRouterTo =
-          rows.find((r) => r.to !== "router" && r.to !== "stop")?.to ??
-          rows[rows.length - 1]!.to;
-        const duration = formatDuration(rows[0]!.ts, rows[rows.length - 1]!.ts);
-        const title = `#${runId} · ${firstFrom} → ${firstNonRouterTo} (${duration}, ${rows.length} 跳)`;
+      for (const [gid, groupRuns] of byGroup.entries()) {
+        const chronoRuns = [...groupRuns].reverse();
+        const allRows = chronoRuns.flatMap((r) => r.rows);
+        const sliced = allRows.length > maxMessages ? allRows.slice(-maxMessages) : allRows;
+        const firstTs = allRows[0]!.ts;
+        const lastTs = allRows[allRows.length - 1]!.ts;
 
-        items.push({
-          title,
-          kind: "mermaid",
-          mermaid: buildSequenceMermaid(rows),
+        const agentSet = new Set<string>();
+        for (const r of allRows) {
+          if (r.from.startsWith("agent:")) agentSet.add(r.from.slice(6));
+          if (r.to.startsWith("agent:")) agentSet.add(r.to.slice(6));
+        }
+
+        groups.push({
+          id: gid,
+          label: gid === "__ungrouped__" ? "未分组" : gid,
+          isUngrouped: gid === "__ungrouped__",
+          runCount: groupRuns.length,
+          hopCount: allRows.length,
+          lastTs,
+          duration: formatDuration(firstTs, lastTs),
+          agents: [...agentSet],
+          messages: sliced.map((r) => ({
+            id: r.id,
+            runId: r.run_id ?? null,
+            ts: r.ts,
+            from: r.from,
+            to: r.to,
+            summary: r.summary,
+            reason: r.reason,
+            content: r.content.length > 8000 ? r.content.slice(0, 8000) + "\n…(truncated)" : r.content,
+          })),
         });
       }
+
+      groups.sort((a, b) => b.lastTs.localeCompare(a.lastTs));
     } finally {
       db.close();
     }
   }
 
-  const sequences = { updatedAt: new Date().toISOString(), items };
-  const report = readMonitorReport(name);
-  report.sequences = sequences;
-  writeMonitorReport(name, report);
-  return sequences;
+  return { updatedAt: new Date().toISOString(), groups };
 }
 
 export function buildArchPrompt(name: string): string {
-  return `请为 Bobber 实例 "${name}" 生成一张简洁的实例架构图（用于只读监控展示，白底风格）：
+  return `请为 Bobber 实例 "${name}" 生成一张简洁的 Mermaid 实例架构图（用于只读监控展示）：
 
 1. 运行 \`bobber ls --json\` 找到实例 "${name}" 的 blueprint 目录，读取其中的 \`sop.md\` 和所有 \`agent-*.md\`，理解各角色职责和路由规则。
 2. 查询实例数据库了解真实拓扑与调用关系（如将带编号的实例 \`foo-1\`、\`foo-2\` 合并为 \`foo\` 节点）：
-   - \`bobber sql 'SELECT profile, status, COUNT(*) AS cnt FROM agents GROUP BY profile, status' --instance ${name}\`
-   - \`bobber sql 'SELECT name, type, enabled FROM triggers' --instance ${name}\`
+   - \`bobber sql 'SELECT profile, status, group_id, COUNT(*) AS cnt FROM agents GROUP BY profile, status, group_id' --instance ${name}\`
+   - \`bobber sql 'SELECT name, type, enabled, group_id FROM triggers' --instance ${name}\`
    - \`bobber sql 'SELECT "from", "to", COUNT(*) AS cnt FROM messages GROUP BY "from", "to" ORDER BY cnt DESC LIMIT 30' --instance ${name}\`
-3. 整理一张简洁明了的白底架构图，清晰展示：触发源（triggers）、\`router\`、\`super\` 与各 agent 角色的关系（例如 \`router\` 向哪个 agent 派发什么任务、agent 负责做什么、结果回到哪）。
-4. 写入监控报告：
-   - **优先使用生图能力**：如果你具备生图能力，请生成一张干净的白底架构图（PNG/SVG 等），然后执行：
-     \`bobber monitor set-arch ${name} --image <图片路径>\`
-   - **无生图能力时降级为 Mermaid**：输出一段简洁的 Mermaid \`flowchart LR\`，然后通过标准输入执行：
-     \`bobber monitor set-arch ${name} --mermaid -\`（或先保存为 \`.mmd\` 文件再传 \`--mermaid <文件路径>\`）`;
-}
-
-export function buildSequencePrompt(name: string): string {
-  return `请为 Bobber 实例 "${name}" 生成/刷新运行时序图：
-
-1. 直接执行以下命令从实例数据库提取最近运行的时序图并写入监控报告：
-   \`bobber monitor gen ${name}\`
-2. 执行完成后，告知我共生成了多少条时序图。`;
+3. 输出一段简洁明了的 Mermaid \`flowchart LR\`（清晰展示触发源 triggers、\`router\`、\`super\` 与各 agent 角色的关系，以及 \`group_id\` 分组与回归路径），并通过标准输入写入监控报告：
+   \`bobber monitor set-arch ${name} --mermaid -\`（或先保存为 \`.mmd\` 文件再执行 \`bobber monitor set-arch ${name} --mermaid <文件路径>\`）`;
 }

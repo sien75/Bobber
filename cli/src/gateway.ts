@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bobberHome, listInstances, paths, readConfig, readPid } from "./instance.ts";
-import { buildArchPrompt, buildSequencePrompt, readMonitorReport, type MonitorSequenceItem } from "./monitor.ts";
+import { buildArchPrompt, buildLiveSequences, readMonitorReport } from "./monitor.ts";
 
 export interface GatewayInfo {
   pid: number;
@@ -193,6 +193,203 @@ const LIGHT_THEME_CSS = `
   }
   .run-tab:hover { border-color: #cbd5e1; }
   .run-tab.active { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+  .seq-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  body.monitor-page { height: 100vh; overflow: hidden; }
+  .monitor-split { display: grid; grid-template-columns: minmax(360px, 44%) 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; width: 100vw; }
+  .monitor-left { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--bg); }
+  .monitor-info { padding: 14px 18px; border-bottom: 1px solid var(--line); background: var(--surface); flex-shrink: 0; }
+  .monitor-info-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .monitor-info-brief { color: var(--muted); font-size: 12.5px; margin-top: 8px; line-height: 1.45; }
+  .monitor-info-path { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-top: 4px; word-break: break-all; }
+  .monitor-arch { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 14px 18px; overflow: hidden; }
+  .monitor-arch .section-head { margin-bottom: 10px; flex-shrink: 0; }
+  .monitor-arch .stage { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: center; justify-content: center; }
+  .monitor-arch .stage .mermaid-svg { width: 100%; }
+  .monitor-arch .placeholder { flex: 1; }
+  .monitor-right { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+  .monitor-right-head { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; flex-wrap: wrap; }
+  .monitor-right .chat-layout {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    border: none;
+    border-radius: 0;
+    grid-template-columns: 210px 1fr;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .monitor-right .chat-sidebar { height: 100%; min-height: 0; max-height: none; overflow-y: auto; }
+  .monitor-right .chat-main { height: 100%; min-height: 0; overflow: hidden; }
+  .monitor-right .chat-feed { flex: 1; min-height: 0; max-height: none; overflow-y: auto; }
+  @media (max-width: 960px) {
+    body.monitor-page { height: auto; overflow: auto; }
+    .monitor-split { grid-template-columns: 1fr; height: auto; width: 100%; }
+    .monitor-left { border-right: none; border-bottom: 1px solid var(--line); }
+    .monitor-arch .stage { min-height: 360px; }
+    .monitor-right { height: 75vh; }
+  }
+  .chat-layout {
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--bg);
+    min-height: 420px;
+  }
+  @media (max-width: 720px) {
+    .chat-layout { grid-template-columns: 1fr; }
+    .chat-sidebar { border-right: none !important; border-bottom: 1px solid var(--line); max-height: 220px; }
+  }
+  .chat-sidebar {
+    border-right: 1px solid var(--line);
+    background: var(--surface);
+    padding: 12px 10px;
+    overflow-y: auto;
+    max-height: 680px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .sidebar-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0 8px 6px;
+  }
+  .sidebar-list { display: flex; flex-direction: column; gap: 4px; }
+  .sidebar-divider { border-top: 1px solid var(--line); padding-top: 12px; }
+  .group-item {
+    appearance: none;
+    width: 100%;
+    text-align: left;
+    border: 1px solid transparent;
+    background: transparent;
+    border-radius: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text);
+    transition: background .12s, border-color .12s;
+  }
+  .group-item:hover { background: #eef2f7; }
+  .group-item.active { background: #ffffff; border-color: var(--line); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05); }
+  .group-item-name { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .group-item-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .chat-main { display: flex; flex-direction: column; min-width: 0; background: #ffffff; }
+  .chat-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: var(--bg);
+  }
+  .chat-head-title { font-size: 14px; font-weight: 600; }
+  .chat-head-agents { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chat-feed {
+    padding: 16px;
+    overflow-y: auto;
+    max-height: 620px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    background: #fafbfd;
+  }
+  .run-divider {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0 2px;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .run-divider::before, .run-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .sys-line {
+    text-align: center;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 2px 10px;
+    line-height: 1.45;
+  }
+  .sys-line .sys-note {
+    display: block;
+    margin-top: 2px;
+    color: #475569;
+    font-size: 12px;
+  }
+  .msg-row { display: flex; flex-direction: column; max-width: 88%; }
+  .msg-row.inbound { align-self: flex-end; align-items: flex-end; }
+  .msg-row.agent { align-self: flex-start; align-items: flex-start; }
+  .msg-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .role-pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+  }
+  .msg-bubble {
+    border-radius: 10px;
+    padding: 10px 13px;
+    font-size: 13px;
+    line-height: 1.55;
+    word-break: break-word;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+  .msg-row.inbound .msg-bubble { background: #eff6ff; border-color: #bfdbfe; }
+  .msg-summary { font-weight: 600; color: var(--text); margin-bottom: 6px; }
+  .msg-body { color: #334155; }
+  .md-body p { margin: 0 0 6px; }
+  .md-body p:last-child { margin-bottom: 0; }
+  .md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 8px 0 4px; font-weight: 600; color: var(--text); line-height: 1.35; }
+  .md-body h1 { font-size: 15px; }
+  .md-body h2 { font-size: 14px; }
+  .md-body h3, .md-body h4 { font-size: 13.5px; }
+  .md-body ul, .md-body ol { margin: 4px 0 6px; padding-left: 20px; }
+  .md-body li { margin: 2px 0; }
+  .md-body blockquote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid #cbd5e1; color: var(--muted); }
+  .md-body hr { border: none; border-top: 1px solid var(--line); margin: 8px 0; }
+  .md-body code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .md-body pre {
+    margin: 6px 0;
+    padding: 8px 10px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+  .md-body pre code { border: none; background: transparent; padding: 0; font-size: 12px; line-height: 1.45; }
+  .md-body a { color: var(--accent); text-decoration: underline; }
+  .msg-toggle {
+    appearance: none;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font-size: 12px;
+    padding: 4px 0 0;
+    cursor: pointer;
+    font-family: inherit;
+  }
 `;
 
 export function renderIndex(gwPort: number): string {
@@ -272,36 +469,124 @@ function renderArchBody(encodedName: string, report: ReturnType<typeof readMonit
   return `<div class="stage"><pre class="mmd-src" data-mermaid>${escHtml(arch.mermaid)}</pre></div>`;
 }
 
+const MONITOR_MD_JS = String.raw`
+    function escHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function renderInlineMd(s) {
+      const codes = [];
+      let out = s.replace(/\x60([^\x60\n]+)\x60/g, (_, c) => {
+        const idx = codes.push("<code>" + c + "</code>") - 1;
+        return "\x00C" + idx + "\x00";
+      });
+      out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+        return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
+      });
+      out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+      return out.replace(/\x00C(\d+)\x00/g, (_, i) => codes[Number(i)] || "");
+    }
+
+    function renderMarkdown(src) {
+      const blocks = [];
+      let text = escHtml(String(src ?? "").replace(/\r\n/g, "\n"));
+      text = text.replace(/\x60\x60\x60[^\n]*\n([\s\S]*?)\x60\x60\x60/g, (_, code) => {
+        const idx = blocks.push("<pre><code>" + code.replace(/\n$/, "") + "</code></pre>") - 1;
+        return "\n\x00B" + idx + "\x00\n";
+      });
+      const lines = text.split("\n");
+      const html = [];
+      let listType = null;
+      let para = [];
+      const flushPara = () => {
+        if (para.length) {
+          html.push("<p>" + para.map(renderInlineMd).join("<br>") + "</p>");
+          para = [];
+        }
+      };
+      const closeList = () => {
+        if (listType) { html.push("</" + listType + ">"); listType = null; }
+      };
+      for (const line of lines) {
+        const bm = /^\x00B(\d+)\x00$/.exec(line.trim());
+        if (bm) {
+          flushPara(); closeList();
+          html.push(blocks[Number(bm[1])] || "");
+          continue;
+        }
+        if (!line.trim()) {
+          flushPara(); closeList();
+          continue;
+        }
+        if (/^(?:---|\*\*\*|___)$/.test(line.trim())) {
+          flushPara(); closeList();
+          html.push("<hr>");
+          continue;
+        }
+        const hm = /^(#{1,4})\s+(.+)$/.exec(line);
+        if (hm) {
+          flushPara(); closeList();
+          const lvl = hm[1].length;
+          html.push("<h" + lvl + ">" + renderInlineMd(hm[2]) + "</h" + lvl + ">");
+          continue;
+        }
+        const qm = /^&gt;\s?(.*)$/.exec(line);
+        if (qm) {
+          flushPara(); closeList();
+          html.push("<blockquote>" + renderInlineMd(qm[1]) + "</blockquote>");
+          continue;
+        }
+        const ulm = /^[-*]\s+(.+)$/.exec(line);
+        if (ulm) {
+          flushPara();
+          if (listType !== "ul") { closeList(); html.push("<ul>"); listType = "ul"; }
+          html.push("<li>" + renderInlineMd(ulm[1]) + "</li>");
+          continue;
+        }
+        const olm = /^\d+\.\s+(.+)$/.exec(line);
+        if (olm) {
+          flushPara();
+          if (listType !== "ol") { closeList(); html.push("<ol>"); listType = "ol"; }
+          html.push("<li>" + renderInlineMd(olm[1]) + "</li>");
+          continue;
+        }
+        closeList();
+        para.push(line);
+      }
+      flushPara(); closeList();
+      return html.join("");
+    }
+`;
+
 export function renderMonitor(name: string, gwPort: number): string {
   const pid = readPid(name);
   let port = 0;
+  let blueprint = "";
+  let brief = "";
   try {
-    port = readConfig(name).port ?? 0;
+    const cfg = readConfig(name);
+    port = cfg.port ?? 0;
+    blueprint = cfg.blueprint ?? "";
+    if (blueprint) {
+      const sopFile = join(blueprint, "sop.md");
+      if (existsSync(sopFile)) {
+        brief = readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      }
+    }
   } catch {}
   const encoded = encodeURIComponent(name);
   const report = readMonitorReport(name);
-  const seqItems: MonitorSequenceItem[] = report.sequences?.items ?? [];
+  const live = buildLiveSequences(name);
 
   const archUpdated = report.arch?.updatedAt ? `更新于 ${escHtml(report.arch.updatedAt)}` : "";
-  const seqUpdated = report.sequences?.updatedAt ? `更新于 ${escHtml(report.sequences.updatedAt)}` : "";
-
-  const seqTabs = seqItems
-    .map(
-      (it, idx) =>
-        `<button type="button" class="run-tab${idx === 0 ? " active" : ""}" data-seq-idx="${idx}">${escHtml(it.title)}</button>`,
-    )
-    .join("");
-
-  const seqBody = seqItems.length
-    ? `<div class="run-tabs" id="seq-tabs">${seqTabs}</div>
-       <div class="stage" id="seq-stage"></div>`
-    : `<div class="placeholder">暂无运行时序图 · 可运行 <code>bobber monitor gen ${escHtml(name)}</code> 或点击右上角「复制时序图 Prompt」</div>`;
+  const seqUpdated = live.updatedAt ? `更新于 ${escHtml(live.updatedAt)}` : "";
 
   const payload = {
     encodedName: encoded,
+    isUp: !!pid,
     archPrompt: buildArchPrompt(name),
-    seqPrompt: buildSequencePrompt(name),
-    sequences: seqItems,
+    live,
   };
 
   return `<!doctype html>
@@ -312,39 +597,54 @@ export function renderMonitor(name: string, gwPort: number): string {
   <title>运行时监控 · ${escHtml(name)} · :${gwPort}</title>
   <style>${LIGHT_THEME_CSS}</style>
 </head>
-<body>
-  <main>
-    <div class="topbar">
-      <div class="topbar-left">
-        <a class="back" href="/">← 返回首页</a>
-        <span class="name">${escHtml(name)}</span>
-        <span class="badge ${pid ? "up" : "down"}">${pid ? `up · :${port}` : `down · :${port}`}</span>
+<body class="monitor-page">
+  <div class="monitor-split">
+    <div class="monitor-left">
+      <div class="monitor-info">
+        <div class="monitor-info-top">
+          <div class="topbar-left">
+            <a class="back" href="/">← 返回首页</a>
+            <span class="name">${escHtml(name)}</span>
+            <span class="badge ${pid ? "up" : "down"}">${pid ? `up · :${port}` : `down · :${port}`}</span>
+          </div>
+          <a class="btn primary btn-sm" href="/instance/${encoded}/" target="_blank" rel="noopener noreferrer">进入实例</a>
+        </div>
+        ${brief ? `<div class="monitor-info-brief">${escHtml(brief)}</div>` : ""}
+        ${blueprint ? `<div class="monitor-info-path">${escHtml(blueprint)}</div>` : ""}
       </div>
-      <a class="btn primary" href="/instance/${encoded}/" target="_blank" rel="noopener noreferrer">进入实例</a>
+
+      <section class="monitor-arch">
+        <div class="section-head">
+          <div class="section-title">
+            <h2>实例架构图</h2>
+            ${archUpdated ? `<span class="meta">${archUpdated}</span>` : ""}
+          </div>
+          <button type="button" class="btn btn-sm" data-copy="archPrompt">复制架构图 Prompt</button>
+        </div>
+        ${renderArchBody(encoded, report)}
+      </section>
     </div>
 
-    <section class="section">
-      <div class="section-head">
+    <div class="monitor-right">
+      <div class="monitor-right-head">
         <div class="section-title">
-          <h2>实例架构图</h2>
-          ${archUpdated ? `<span class="meta">${archUpdated}</span>` : ""}
+          <h2>运行对话流</h2>
+          <span class="meta" id="seq-updated">${seqUpdated}</span>
         </div>
-        <button type="button" class="btn btn-sm" data-copy="archPrompt">复制架构图 Prompt</button>
-      </div>
-      ${renderArchBody(encoded, report)}
-    </section>
-
-    <section class="section">
-      <div class="section-head">
-        <div class="section-title">
-          <h2>运行时序图</h2>
-          ${seqUpdated ? `<span class="meta">${seqUpdated}</span>` : ""}
+        <div class="seq-controls">
+          <span class="badge ${pid ? "" : "down"}" id="ws-status">${pid ? "实时连接中…" : "○ 实例未运行"}</span>
+          <button type="button" class="btn btn-sm" id="seq-refresh">刷新</button>
         </div>
-        <button type="button" class="btn btn-sm" data-copy="seqPrompt">复制时序图 Prompt</button>
       </div>
-      ${seqBody}
-    </section>
-  </main>
+      <div class="chat-layout" id="chat-layout">
+        <aside class="chat-sidebar" id="chat-sidebar"></aside>
+        <div class="chat-main">
+          <div class="chat-head" id="chat-head"></div>
+          <div class="chat-feed" id="chat-feed"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script id="monitor-data" type="application/json">${safeJsonScript(payload)}</script>
   <script type="module">
@@ -414,32 +714,331 @@ export function renderMonitor(name: string, gwPort: number): string {
       renderMermaidEl(el, el.textContent || "");
     });
 
-    const seqStage = document.getElementById("seq-stage");
-    const seqTabs = document.querySelectorAll("[data-seq-idx]");
-    async function showSequence(idx) {
-      if (!seqStage || !data.sequences || !data.sequences[idx]) return;
-      const item = data.sequences[idx];
-      seqTabs.forEach((b) => b.classList.toggle("active", Number(b.getAttribute("data-seq-idx")) === idx));
-      if (item.kind === "image" && item.asset) {
-        const img = document.createElement("img");
-        img.src = "/monitor/" + data.encodedName + "/asset/" + encodeURIComponent(item.asset);
-        img.alt = item.title || "运行时序图";
-        seqStage.replaceChildren(img);
-        return;
-      }
-      const pre = document.createElement("pre");
-      pre.className = "mmd-src";
-      pre.textContent = item.mermaid || "";
-      seqStage.replaceChildren(pre);
-      await renderMermaidEl(pre, item.mermaid || "");
+    const sidebarEl = document.getElementById("chat-sidebar");
+    const headEl = document.getElementById("chat-head");
+    const feedEl = document.getElementById("chat-feed");
+    const seqUpdatedEl = document.getElementById("seq-updated");
+    const wsStatusEl = document.getElementById("ws-status");
+    const refreshBtn = document.getElementById("seq-refresh");
+
+    let liveState = data.live || { groups: [] };
+    let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
+    const expandedMsgs = new Set();
+
+    const ROLE_COLORS = {
+      pm: ["#eff6ff", "#1d4ed8", "#bfdbfe"],
+      dev: ["#f0fdf4", "#15803d", "#bbf7d0"],
+      review: ["#fefce8", "#a16207", "#fde68a"],
+      test: ["#f5f3ff", "#6d28d9", "#ddd6fe"],
+      deliver: ["#ecfeff", "#0e7490", "#a5f3fc"],
+      classifier: ["#f8fafc", "#475569", "#cbd5e1"],
+    };
+
+    function roleStyle(actor) {
+      const name = actor.startsWith("agent:") ? actor.slice(6) : actor;
+      const prefix = name.split("-")[0];
+      return ROLE_COLORS[prefix] || ["#f1f5f9", "#334155", "#cbd5e1"];
     }
 
-    seqTabs.forEach((btn) => {
-      btn.addEventListener("click", () => showSequence(Number(btn.getAttribute("data-seq-idx"))));
-    });
-    if (data.sequences && data.sequences.length > 0) {
-      showSequence(0);
+    function fmtTime(ts) {
+      if (!ts) return "";
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return ts;
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
+
+    function setGroupUrl(gid) {
+      try {
+        const u = new URL(location.href);
+        if (gid) u.searchParams.set("group", gid);
+        else u.searchParams.delete("group");
+        history.replaceState(null, "", u);
+      } catch {}
+    }
+
+    function renderSystemLine(m) {
+      const div = document.createElement("div");
+      div.className = "sys-line";
+      let actionText = "";
+      if (m.to === "stop") {
+        actionText = m.from + " 结束本轮";
+      } else if (m.to === "super") {
+        actionText = m.from + " 升级给 super";
+      } else if (m.to.startsWith("agent:")) {
+        actionText = m.from + " 交付给 " + m.to.slice(6);
+      } else {
+        actionText = m.from + " → " + m.to;
+      }
+      const reasonPart = m.reason ? " · " + m.reason : "";
+      div.textContent = actionText + reasonPart + " (" + fmtTime(m.ts) + ")";
+      if (m.from === "super" && m.content) {
+        const note = document.createElement("span");
+        note.className = "sys-note";
+        note.textContent = "指令: " + m.content;
+        div.appendChild(note);
+      }
+      return div;
+    }
+
+${MONITOR_MD_JS}
+
+    function renderBubble(m, isInbound) {
+      const row = document.createElement("div");
+      row.className = "msg-row " + (isInbound ? "inbound" : "agent");
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      const pill = document.createElement("span");
+      pill.className = "role-pill";
+      if (isInbound) {
+        pill.style.background = "#dbeafe";
+        pill.style.color = "#1e40af";
+        pill.textContent = m.from;
+      } else {
+        const [bg, fg, bd] = roleStyle(m.from);
+        pill.style.background = bg;
+        pill.style.color = fg;
+        pill.style.borderColor = bd;
+        pill.textContent = m.from.startsWith("agent:") ? m.from.slice(6) : m.from;
+      }
+      const timeSpan = document.createElement("span");
+      timeSpan.textContent = fmtTime(m.ts);
+      meta.append(pill, timeSpan);
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+
+      const rawContent = (m.content || "").trim();
+      const summary = (m.summary || "").trim();
+      if (!isInbound && summary && summary !== rawContent) {
+        const sumEl = document.createElement("div");
+        sumEl.className = "msg-summary";
+        sumEl.textContent = summary;
+        bubble.appendChild(sumEl);
+      }
+
+      const bodyText = rawContent || summary || "(empty)";
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "msg-body md-body";
+      const isLong = bodyText.length > 800;
+      const expanded = expandedMsgs.has(m.id);
+      const visibleText = isLong && !expanded ? bodyText.slice(0, 800) + "…" : bodyText;
+      bodyEl.innerHTML = renderMarkdown(visibleText);
+      bubble.appendChild(bodyEl);
+
+      if (isLong) {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "msg-toggle";
+        toggle.textContent = expanded ? "收起" : "展开全部 (" + bodyText.length + " 字)";
+        toggle.addEventListener("click", () => {
+          if (expandedMsgs.has(m.id)) expandedMsgs.delete(m.id);
+          else expandedMsgs.add(m.id);
+          renderSelectedGroup();
+        });
+        bubble.appendChild(toggle);
+      }
+
+      row.append(meta, bubble);
+      return row;
+    }
+
+    function renderSelectedGroup() {
+      const groups = liveState.groups || [];
+      const g = groups.find((x) => x.id === selectedGroupId) || groups[0];
+      if (!headEl || !feedEl) return;
+
+      if (!g) {
+        headEl.replaceChildren();
+        const empty = document.createElement("div");
+        empty.className = "placeholder";
+        empty.textContent = "暂无运行消息记录 · 发送请求或触发事件后将实时展示";
+        feedEl.replaceChildren(empty);
+        return;
+      }
+
+      const titleWrap = document.createElement("div");
+      const title = document.createElement("span");
+      title.className = "chat-head-title";
+      title.textContent = g.isUngrouped ? "其他 · 未分组消息" : "执行组 · " + g.label;
+      const meta = document.createElement("span");
+      meta.className = "meta";
+      meta.style.marginLeft = "10px";
+      meta.textContent = g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration;
+      titleWrap.append(title, meta);
+
+      const agentsWrap = document.createElement("div");
+      agentsWrap.className = "chat-head-agents";
+      (g.agents || []).forEach((a) => {
+        const [bg, fg, bd] = roleStyle(a);
+        const badge = document.createElement("span");
+        badge.className = "role-pill";
+        badge.style.background = bg;
+        badge.style.color = fg;
+        badge.style.borderColor = bd;
+        badge.textContent = a;
+        agentsWrap.appendChild(badge);
+      });
+      headEl.replaceChildren(titleWrap, agentsWrap);
+
+      const wasNearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
+      const nodes = [];
+      let lastRunId = null;
+      for (const m of g.messages || []) {
+        if (m.runId !== null && m.runId !== lastRunId) {
+          lastRunId = m.runId;
+          const div = document.createElement("div");
+          div.className = "run-divider";
+          div.textContent = "Run #" + m.runId + " · " + fmtTime(m.ts);
+          nodes.push(div);
+        }
+        if (m.from === "router" || m.from === "super") {
+          nodes.push(renderSystemLine(m));
+        } else if (m.from.startsWith("agent:")) {
+          nodes.push(renderBubble(m, false));
+        } else {
+          nodes.push(renderBubble(m, true));
+        }
+      }
+      feedEl.replaceChildren(...nodes);
+      if (wasNearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+    }
+
+    function renderSidebar() {
+      const groups = liveState.groups || [];
+      if (seqUpdatedEl && liveState.updatedAt) {
+        seqUpdatedEl.textContent = "更新于 " + liveState.updatedAt;
+      }
+      if (!groups.length) {
+        if (sidebarEl) {
+          const empty = document.createElement("div");
+          empty.className = "meta";
+          empty.style.padding = "8px";
+          empty.textContent = "暂无分组";
+          sidebarEl.replaceChildren(empty);
+        }
+        renderSelectedGroup();
+        return;
+      }
+
+      const named = groups.filter((g) => !g.isUngrouped);
+      const ungrouped = groups.filter((g) => g.isUngrouped);
+      if (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) {
+        selectedGroupId = (named[0] || groups[0]).id;
+      }
+
+      const makeGroupBtn = (g) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "group-item" + (g.id === selectedGroupId ? " active" : "");
+        const nameRow = document.createElement("div");
+        nameRow.className = "group-item-name";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = g.label;
+        const cntSpan = document.createElement("span");
+        cntSpan.className = "badge";
+        cntSpan.textContent = String(g.runCount);
+        nameRow.append(nameSpan, cntSpan);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "group-item-meta";
+        metaRow.textContent = (g.agents && g.agents.length ? g.agents.join(", ") : "无 agent") + " · " + fmtTime(g.lastTs);
+
+        btn.append(nameRow, metaRow);
+        btn.addEventListener("click", () => {
+          selectedGroupId = g.id;
+          setGroupUrl(g.id);
+          renderSidebar();
+          if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+        });
+        return btn;
+      };
+
+      const sections = [];
+      if (named.length) {
+        const sec = document.createElement("div");
+        const lbl = document.createElement("div");
+        lbl.className = "sidebar-label";
+        lbl.textContent = "执行组 (" + named.length + ")";
+        const list = document.createElement("div");
+        list.className = "sidebar-list";
+        named.forEach((g) => list.appendChild(makeGroupBtn(g)));
+        sec.append(lbl, list);
+        sections.push(sec);
+      }
+      if (ungrouped.length) {
+        const sec = document.createElement("div");
+        if (named.length) sec.className = "sidebar-divider";
+        const lbl = document.createElement("div");
+        lbl.className = "sidebar-label";
+        lbl.textContent = "其他";
+        const list = document.createElement("div");
+        list.className = "sidebar-list";
+        ungrouped.forEach((g) => list.appendChild(makeGroupBtn(g)));
+        sec.append(lbl, list);
+        sections.push(sec);
+      }
+
+      if (sidebarEl) sidebarEl.replaceChildren(...sections);
+      renderSelectedGroup();
+    }
+
+    async function fetchSequences() {
+      try {
+        const res = await fetch("/monitor/" + data.encodedName + "/sequences", { cache: "no-store" });
+        if (!res.ok) return;
+        liveState = await res.json();
+        renderSidebar();
+      } catch {}
+    }
+
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", fetchSequences);
+    }
+
+    let refreshTimer = null;
+    function scheduleRefresh() {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        fetchSequences();
+      }, 150);
+    }
+
+    let wsBackoff = 2000;
+    function connectWs() {
+      if (!data.isUp) return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(proto + "//" + location.host + "/instance/" + data.encodedName + "/__bobber/ws");
+      ws.onopen = () => {
+        wsBackoff = 2000;
+        if (wsStatusEl) {
+          wsStatusEl.textContent = "● 实时已连接";
+          wsStatusEl.className = "badge up";
+        }
+      };
+      ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "table" && msg.data && Array.isArray(msg.data.tables)) {
+          if (msg.data.tables.includes("messages") || msg.data.tables.includes("agents")) {
+            scheduleRefresh();
+          }
+        }
+      };
+      ws.onclose = () => {
+        if (wsStatusEl) {
+          wsStatusEl.textContent = "○ 未连接（重连中）";
+          wsStatusEl.className = "badge down";
+        }
+        setTimeout(connectWs, wsBackoff);
+        wsBackoff = Math.min(wsBackoff * 2, 10000);
+      };
+    }
+
+    renderSidebar();
+    if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+    connectWs();
   </script>
 </body>
 </html>`;
@@ -491,6 +1090,19 @@ export async function runGateway(opts: { port?: number } = {}) {
           if (pathname === "/" || pathname === "") {
             return new Response(renderIndex(server.port ?? port), {
               headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+            });
+          }
+
+          const seqMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/sequences$/.exec(pathname);
+          if (seqMatch) {
+            const name = seqMatch[1]!;
+            try {
+              readConfig(name);
+            } catch {
+              return new Response(`instance not found: ${name}`, { status: 404 });
+            }
+            return new Response(JSON.stringify(buildLiveSequences(name)), {
+              headers: { "content-type": "application/json", "cache-control": "no-store" },
             });
           }
 

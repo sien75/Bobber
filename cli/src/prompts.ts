@@ -23,16 +23,17 @@ Based on the full state below, decide:
 - <agent name>: hand the task to an existing agent.
 - new:<profile>: create a new agent from a profile and hand the task to it.
 - stop: nothing more to do, or cannot proceed further.
-You may also retire agents and add or remove triggers.
+You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>"), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
 Do not do the work yourself. Output JSON only:
-{"to": "...", "message": "...", "reason": "...", "retire": ["<agent name>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
-retire, trigger_add and trigger_rm are optional.
+{"to": "...", "message": "...", "reason": "...", "group": "<group_id | new:<group_id>>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
+group, retire, retire_group, trigger_add and trigger_rm are optional.
 Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; stream {"command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
 
 export interface Profile {
   name: string;
   text: string;
   brief: string; // first non-empty line
+  scope?: "group" | "global";
 }
 
 export interface HistoryLine {
@@ -47,14 +48,32 @@ export function formatHistory(lines: HistoryLine[]): string {
 
 export function routerInput(args: {
   sop: string;
-  running: { name: string; profile: string; brief: string }[];
+  running: { name: string; profile: string; brief: string; groupId?: string | null; groupSummary?: string }[];
   profiles: Profile[];
   hop: number;
   runId: number;
+  groupId?: string | null;
+  groupContext?: HistoryLine[];
   currentRun: HistoryLine[];
 }): string {
-  const running = args.running.map((a) => `- ${a.name} (${a.profile}): ${a.brief}`).join("\n") || "(none)";
+  const running =
+    args.running
+      .map((a) => {
+        if (a.groupId) {
+          const tail = a.groupSummary ? ` | last: ${a.groupSummary}` : "";
+          return `- ${a.name} (${a.profile}) [group: ${a.groupId}]: ${a.brief}${tail}`;
+        }
+        return `- ${a.name} (${a.profile}): ${a.brief}`;
+      })
+      .join("\n") || "(none)";
   const profiles = args.profiles.map((p) => `- ${p.name}: ${p.brief}`).join("\n") || "(none)";
+  const groupSection =
+    args.groupId && args.groupContext?.length
+      ? `\n# Group context (group_id=${args.groupId})\n${formatHistory(args.groupContext)}\n`
+      : "";
+  const runHeader = args.groupId
+    ? `# Current run (run_id=${args.runId}, group_id=${args.groupId}, hop=${args.hop})`
+    : `# Current run (run_id=${args.runId}, hop=${args.hop})`;
   return `# SOP
 ${args.sop}
 
@@ -63,34 +82,51 @@ ${running}
 
 # Profiles
 ${profiles}
-
-# Current run (run_id=${args.runId}, hop=${args.hop})
+${groupSection}
+${runHeader}
 ${formatHistory(args.currentRun)}`;
 }
 
 export function superInput(args: {
   sop: string;
   profiles: Profile[];
-  agents: { name: string; profile: string; status: string; last_active_at: string }[];
-  triggers: { name: string; type: string; spec: string; enabled: number }[];
+  agents: { name: string; profile: string; status: string; last_active_at: string; group_id?: string | null }[];
+  triggers: { name: string; type: string; spec: string; enabled: number; group_id?: string | null }[];
+  activeGroups?: { id: string; agents: string[]; summary: string }[];
   hop: number;
   escalation: number;
   runId?: number;
+  groupId?: string | null;
   currentRun?: HistoryLine[];
   history: HistoryLine[];
   why: string;
 }): string {
   const profiles = args.profiles.map((p) => `## ${p.name}\n${p.text}`).join("\n\n") || "(none)";
   const agents =
-    args.agents.map((a) => `- ${a.name} (${a.profile}): ${a.status}, last active ${a.last_active_at}`).join("\n") ||
-    "(none)";
+    args.agents
+      .map((a) => {
+        const g = a.group_id ? ` [group: ${a.group_id}]` : "";
+        return `- ${a.name} (${a.profile})${g}: ${a.status}, last active ${a.last_active_at}`;
+      })
+      .join("\n") || "(none)";
   const triggers =
-    args.triggers.map((t) => `- ${t.name}: ${t.type} ${t.spec}${t.enabled ? "" : " (disabled)"}`).join("\n") ||
-    "(none)";
+    args.triggers
+      .map((t) => {
+        const g = t.group_id ? ` [group: ${t.group_id}]` : "";
+        return `- ${t.name}${g}: ${t.type} ${t.spec}${t.enabled ? "" : " (disabled)"}`;
+      })
+      .join("\n") || "(none)";
+  const groupsSection =
+    args.activeGroups && args.activeGroups.length
+      ? `\n# Active groups\n${args.activeGroups
+          .map((g) => `- ${g.id} (agents: ${g.agents.join(", ") || "none"})${g.summary ? `: ${g.summary}` : ""}`)
+          .join("\n")}\n`
+      : "";
+  const runHeader = args.groupId
+    ? `# Current run (run_id=${args.runId}, group_id=${args.groupId}, hop=${args.hop})`
+    : `# Current run (run_id=${args.runId}, hop=${args.hop})`;
   const current =
-    args.runId !== undefined
-      ? `\n# Current run (run_id=${args.runId}, hop=${args.hop})\n${formatHistory(args.currentRun ?? [])}\n`
-      : "\n";
+    args.runId !== undefined ? `\n${runHeader}\n${formatHistory(args.currentRun ?? [])}\n` : "\n";
   return `# SOP
 ${args.sop}
 
@@ -102,7 +138,7 @@ ${agents}
 
 # Triggers
 ${triggers}
-${current}# Recent messages (hop ${args.hop}, escalation ${args.escalation})
+${groupsSection}${current}# Recent messages (hop ${args.hop}, escalation ${args.escalation})
 ${formatHistory(args.history)}
 
 # Why escalated
@@ -112,12 +148,14 @@ ${args.why || "(no reason given)"}`;
 export function routerDispatchPrompt(
   runId: number,
   inbound?: { id: number; from: string; content: string } | null,
+  groupId?: string | null,
 ): string {
   if (!inbound) {
     return 'It is your turn. Check recent messages via `bobber sql \'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10\'` and handle what your role is responsible for.';
   }
+  const groupPart = groupId ? `, group_id=${groupId}` : "";
   return (
-    `It is your turn. (run_id=${runId}, inbound message id=${inbound.id}, from=${inbound.from})\n` +
+    `It is your turn. (run_id=${runId}${groupPart}, inbound message id=${inbound.id}, from=${inbound.from})\n` +
     `Handle what your role is responsible for on this inbound event (query \`messages\` via \`bobber sql\` if you need surrounding history):\n\n` +
     inbound.content
   );

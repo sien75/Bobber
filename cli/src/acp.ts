@@ -8,13 +8,15 @@ import { killProcessGroup } from "./instance.ts";
 
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
-type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
+type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; touch?: () => void };
 
 export interface AcpOptions {
   cmd: string; // shell command, e.g. "agy acp"
   cwd: string;
   env: Record<string, string>;
   logFile: string;
+  model?: string;
+  configOptions?: Record<string, string>;
   requestTimeoutMs?: number;
   promptTimeoutMs?: number;
 }
@@ -38,7 +40,9 @@ export class AcpAgent {
   }
 
   private logLine(s: string) {
-    this.log.write(`[${new Date().toISOString()}] ${s}\n`);
+    if (!this.log.writableEnded && !this.log.destroyed) {
+      this.log.write(`[${new Date().toISOString()}] ${s}\n`);
+    }
   }
 
   async start(): Promise<void> {
@@ -77,6 +81,33 @@ export class AcpAgent {
     this.sessionId = res?.sessionId;
     if (!this.sessionId) throw new Error("session/new returned no sessionId");
     this.logLine(`session: ${this.sessionId}`);
+    if (this.opts.model) {
+      try {
+        await this.request("session/set_model", { sessionId: this.sessionId, modelId: this.opts.model });
+        this.logLine(`model set via session/set_model: ${this.opts.model}`);
+      } catch (e1) {
+        try {
+          await this.request("session/set_config_option", {
+            sessionId: this.sessionId,
+            configId: "model",
+            value: this.opts.model,
+          });
+          this.logLine(`model set via session/set_config_option: ${this.opts.model}`);
+        } catch (e2) {
+          this.logLine(`warning: failed to set model "${this.opts.model}": ${(e2 as Error).message || (e1 as Error).message}`);
+        }
+      }
+    }
+    if (this.opts.configOptions) {
+      for (const [configId, value] of Object.entries(this.opts.configOptions)) {
+        try {
+          await this.request("session/set_config_option", { sessionId: this.sessionId, configId, value });
+          this.logLine(`configOption set: ${configId}=${value}`);
+        } catch (e) {
+          this.logLine(`warning: failed to set configOption ${configId}=${value}: ${(e as Error).message}`);
+        }
+      }
+    }
   }
 
   /** Send one prompt turn; resolves with the agent's full text reply. */
@@ -94,6 +125,7 @@ export class AcpAgent {
           prompt: [{ type: "text", text }],
         },
         timeoutMs,
+        { resetOnActivity: true },
       );
     } catch (e) {
       this.logLine(`prompt error: ${(e as Error).message}`);
@@ -117,24 +149,39 @@ export class AcpAgent {
     this.proc.stdin!.write(JSON.stringify(obj) + "\n");
   }
 
-  private request(method: string, params: unknown, timeoutMs?: number): Promise<any> {
+  private touchPending() {
+    for (const p of this.pending.values()) p.touch?.();
+  }
+
+  private request(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    opts?: { resetOnActivity?: boolean },
+  ): Promise<any> {
     const id = this.nextId++;
     const t = timeoutMs ?? this.opts.requestTimeoutMs ?? 120_000;
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
-      if (t > 0) {
-        timer = setTimeout(() => {
-          this.pending.delete(id);
-          reject(new Error(`ACP ${method} timed out after ${t}ms`));
-        }, t);
-      }
+      const arm = () => {
+        if (timer) clearTimeout(timer);
+        if (t > 0) {
+          timer = setTimeout(() => {
+            this.pending.delete(id);
+            reject(new Error(`ACP ${method} timed out after ${t}ms${opts?.resetOnActivity ? " of inactivity" : ""}`));
+          }, t);
+        }
+      };
+      arm();
       this.pending.set(id, {
         resolve: (v) => (timer && clearTimeout(timer), resolve(v)),
         reject: (e) => (timer && clearTimeout(timer), reject(e)),
+        touch: opts?.resetOnActivity ? arm : undefined,
       });
       try {
         this.send({ jsonrpc: "2.0", id, method, params });
       } catch (e) {
+        if (timer) clearTimeout(timer);
         this.pending.delete(id);
         reject(e as Error);
       }
@@ -161,6 +208,7 @@ export class AcpAgent {
     }
     // Notification
     if (msg.method === "session/update") {
+      this.touchPending();
       const u = msg.params?.update;
       if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
         this.buffer += u.content.text;
@@ -168,7 +216,10 @@ export class AcpAgent {
       return;
     }
     // Request from agent
-    if (msg.id !== undefined && msg.method) this.onAgentRequest(msg.id, msg.method, msg.params);
+    if (msg.id !== undefined && msg.method) {
+      this.touchPending();
+      this.onAgentRequest(msg.id, msg.method, msg.params);
+    }
   }
 
   private onAgentRequest(id: number | string, method: string, params: any) {
