@@ -20,12 +20,12 @@ Before querying, emitting, creating, or starting any Bobber instance:
    bobber ls --json
    bobber gateway status --json
    ```
-2. **Reuse if running**: If a matching instance has `"status": "up"`, use it directly via `bobber sql ... --instance <name>` or `bobber emit ... --instance <name>`, and prefer its `gatewayUrl` (`http://127.0.0.1:<gwPort>/<name>/`). Do not blindly restart or create duplicates.
+2. **Reuse if running**: If a matching instance has `"status": "up"`, use it directly via `bobber sql ... --instance <name>` or `bobber emit ... --instance <name>`, and prefer its `gatewayUrl` (`http://127.0.0.1:<gwPort>/instance/<name>/`). Do not blindly restart or create duplicates.
 3. **Start only if down/missing**:
    - If the instance exists with `"status": "down"`, run `bobber up <name>` (which also auto-starts the unified gateway).
    - If only the gateway is down, run `bobber gateway up` (`bobber gateway [up|down|status] [--port <n>]`).
    - Only `bobber create` if no existing instance fits.
-4. **Port convention**: The unified gateway starts at `7500` (auto-incrementing `7500 -> 7501 -> ...` if occupied) and routes all instances by `/<instance>/`; internal instance daemons start at `7501` (auto-incrementing if occupied).
+4. **Port convention**: The unified gateway starts at `7500` (auto-incrementing `7500 -> 7501 -> ...` if occupied) and routes all instances by `/instance/<name>/`; internal instance daemons start at `7501` (auto-incrementing if occupied).
 
 ---
 

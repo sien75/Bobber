@@ -1,8 +1,10 @@
 # Bobber
 
-An always-on multi-agent app runtime for coding agents.
+中文版：[README-zh.md](README-zh.md)
 
-Coding agents (`agy`, `opencode`, etc.) normally wait for one prompt at a time. Bobber lets you define an **app** with a **blueprint** (`sop.md` + `agent-*.md` + `index.html`), then runs a lightweight **daemon** instance that listens for events, routes tasks between agents, and stores everything in SQLite.
+An always-on multi-agent app runtime for coding agents—combining **autonomous background execution** with **custom live UI display**.
+
+Coding agents (`agy`, `opencode`, etc.) normally wait for one prompt at a time. Bobber lets you define an **app** with a **blueprint** (`sop.md` + `agent-*.md` + `index.html`), then runs a lightweight **daemon** instance that listens for events, routes tasks between agents, stores everything in SQLite, and serves a read-only custom `index.html` dashboard (plus a unified gateway and runtime monitor) backed by live data.
 
 ---
 
@@ -52,9 +54,7 @@ Send a test request to my-app, check the status, and show me the frontend URL.
 
 ![Bobber Architecture](plans/architecture-en.jpg)
 
-1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (UI) in plain natural language.
-2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`), frontend WebSocket messages, or cross-instance `bobber emit`.
+1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
+2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `config.example/`), while per-instance `config/`, `state/`, `files/`, SQLite, and logs live in `~/.bobber/instances/<name>/` and are read live by your blueprint's `index.html` frontend via `window.bobber`.
-
-中文版：[README-zh.md](README-zh.md)

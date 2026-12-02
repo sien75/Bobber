@@ -20,12 +20,12 @@ Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用�
    bobber ls --json
    bobber gateway status --json
    ```
-2. **已运行直接复用**：若目标实例已是 `"status": "up"`，直接通过 `bobber sql ... --instance <name>` 或 `bobber emit ... --instance <name>` 交互，优先使用 `gatewayUrl`（`http://127.0.0.1:<gwPort>/<name>/`），不要盲目重启或重复新建实例。
+2. **已运行直接复用**：若目标实例已是 `"status": "up"`，直接通过 `bobber sql ... --instance <name>` 或 `bobber emit ... --instance <name>` 交互，优先使用 `gatewayUrl`（`http://127.0.0.1:<gwPort>/instance/<name>/`），不要盲目重启或重复新建实例。
 3. **未运行再启动**：
    - 若实例存在但为 `"status": "down"`，执行 `bobber up <name>`（会自动拉起统一网关）。
    - 若仅网关未启动，执行 `bobber gateway up`（支持 `bobber gateway [up|down|status] [--port <n>]`）。
    - 只有确认没有匹配的现有实例时，才执行 `bobber create`。
-4. **端口约定**：统一网关默认从 `7500` 起监听（被占自动 `+1` 顺延），按 `/<instance>/` 路径转发所有实例；实例内部 daemon 默认从 `7501` 起分配（被占自动顺延）。
+4. **端口约定**：统一网关默认从 `7500` 起监听（被占自动 `+1` 顺延），按 `/instance/<name>/` 路径转发所有实例；实例内部 daemon 默认从 `7501` 起分配（被占自动顺延）。
 
 ---
 

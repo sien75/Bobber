@@ -36,6 +36,8 @@ Instances
   bobber rm <name>
   bobber up <name> | down <name> | reload <name>
   bobber gateway [up|down|status] [--port <n>]
+  bobber monitor gen <name> [--limit <n>]
+  bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber emit "<text>"                      send an event to the router (supports cross-instance --instance)
@@ -212,7 +214,7 @@ async function up(name: string, foreground: boolean) {
       let gwSuffix = "";
       try {
         const gw = await ensureGateway();
-        gwSuffix = `  gateway=http://127.0.0.1:${gw.port}/${name}/`;
+        gwSuffix = `  gateway=http://127.0.0.1:${gw.port}/instance/${name}/`;
       } catch (e) {
         console.warn(`warning: gateway did not start: ${(e as Error).message}`);
       }
@@ -275,7 +277,7 @@ async function main(argv: string[]) {
   if (a.flags.version || a.flags.v) return print(VERSION);
   if (!cmd || cmd === "help" || a.flags.help || a.flags.h) return print(HELP);
 
-  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway"]);
+  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway", "monitor"]);
   if (inAgent() && instanceCmds.has(cmd)) throw new Error(`"${cmd}" is not available inside an agent`);
 
   switch (cmd) {
@@ -306,6 +308,32 @@ async function main(argv: string[]) {
       }
       throw new Error("usage: bobber gateway [up|down|status] [--port <n>] [--foreground]");
     }
+    case "monitor": {
+      const sub = rest[0];
+      const { generateMonitorSequences, setMonitorArchImage, setMonitorArchMermaid } = await import("./monitor.ts");
+      if (sub === "gen") {
+        const name = need(rest[1], "<name>");
+        const limit = str(a, "limit") ? Number(str(a, "limit")) : undefined;
+        const res = generateMonitorSequences(name, { limit });
+        return console.log(`monitor: generated ${res.items.length} sequence(s) for ${name}`);
+      }
+      if (sub === "set-arch") {
+        const name = need(rest[1], "<name>");
+        const img = str(a, "image");
+        const mmd = str(a, "mermaid");
+        if (img) {
+          setMonitorArchImage(name, img);
+          return console.log(`monitor: saved arch image for ${name}`);
+        }
+        if (mmd) {
+          const src = mmd === "-" ? await Bun.stdin.text() : readFileSync(resolve(mmd), "utf8");
+          setMonitorArchMermaid(name, src);
+          return console.log(`monitor: saved arch mermaid for ${name}`);
+        }
+        throw new Error("usage: bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)");
+      }
+      throw new Error("usage: bobber monitor [gen|set-arch] <name>");
+    }
     case "init":
       return init(need(rest[0], "<dir>"));
     case "create": {
@@ -333,7 +361,7 @@ async function main(argv: string[]) {
           status: pid ? "up" : "down",
           pid,
           url: `http://127.0.0.1:${c.port}`,
-          ...(gw ? { gatewayUrl: `http://127.0.0.1:${gw.port}/${n}/` } : {}),
+          ...(gw ? { gatewayUrl: `http://127.0.0.1:${gw.port}/instance/${n}/` } : {}),
           blueprint: c.blueprint,
           brief,
         };

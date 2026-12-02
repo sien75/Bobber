@@ -1,8 +1,10 @@
 # Bobber
 
-让现有的 coding agent（`agy`、`opencode` 等）变成能持续协作的常驻应用。
+English version: [README.md](README.md)
 
-平时用 coding agent 只能你问一句它答一句。Bobber 的做法是：你用自然语言写一份**应用蓝图（Blueprint：`sop.md` + `agent-*.md` + `index.html`）**，再拉起一个轻量 **daemon 实例（Instance）**常驻运行——有事件进来就自动流转、派给现成 agent 干活，所有状态都落进 SQLite。
+让现有的 coding agent（`agy`、`opencode` 等）变成能持续协作的常驻应用——兼具**后台自动运行**与**自定义 UI 实时展示**两大核心能力。
+
+平时用 coding agent 只能你问一句它答一句。Bobber 的做法是：你用自然语言写一份**应用蓝图（Blueprint：`sop.md` + `agent-*.md` + `index.html`）**，再拉起一个轻量 **daemon 实例（Instance）**常驻运行——有事件进来就自动流转、派给现成 agent 干活，所有状态落进 SQLite，并通过 `index.html`（以及统一网关与运行时监控）实时只读展示业务数据。
 
 ---
 
@@ -52,9 +54,7 @@
 
 ![Bobber 架构图](plans/architecture.jpg)
 
-1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `sop.md`（路由规则）、`agent-<角色>.md`（角色职责）和 `index.html`（前端界面）。
-2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）、前端 WebSocket 消息，以及跨实例 `bobber emit`。
+1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `sop.md`（路由规则）、`agent-<角色>.md`（角色职责）和 `index.html`（纯展示前端界面）。
+2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
 4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `config.example/`），每个实例自己的 `config/`、`state/`、`files/`、SQLite 与日志都存放在 `~/.bobber/instances/<name>/`，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。
-
-English version: [README.md](README.md)

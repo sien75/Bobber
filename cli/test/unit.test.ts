@@ -419,3 +419,175 @@ test("router receives only Current run with full untruncated content", async () 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("gateway renders light index with /instance/<name>/ and /monitor/<name> routes", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { runGateway } = await import("../src/gateway.ts");
+  const home = mkdtempSync(join(tmpdir(), "bobber-gw-test-"));
+  const bpDir = join(home, "bp-demo");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Demo blueprint brief\n");
+
+    const demoDir = join(home, "instances", "demo");
+    mkdirSync(demoDir, { recursive: true });
+    writeFileSync(
+      join(demoDir, "config.json"),
+      JSON.stringify({ blueprint: bpDir, port: 7891, agentDefaults: { cmd: "agy acp", cwd: bpDir }, idleRetire: "24h" }),
+    );
+
+    const brokenDir = join(home, "instances", "broken");
+    mkdirSync(brokenDir, { recursive: true });
+    writeFileSync(join(brokenDir, "config.json"), JSON.stringify({ port: 7892 }));
+
+    srv = await runGateway({ port: 17500 });
+    const base = `http://127.0.0.1:${srv.port}`;
+
+    const indexRes = await fetch(`${base}/`);
+    expect(indexRes.status).toBe(200);
+    const indexHtml = await indexRes.text();
+    expect(indexHtml).toContain("--bg: #ffffff");
+    expect(indexHtml).toContain('href="/instance/demo/" target="_blank" rel="noopener noreferrer"');
+    expect(indexHtml).toContain('<a class="btn" href="/monitor/demo">运行时监控</a>');
+    expect(indexHtml).toContain("broken");
+
+    const redirRes = await fetch(`${base}/instance/demo`, { redirect: "manual" });
+    expect(redirRes.status).toBe(302);
+    expect(redirRes.headers.get("location")).toBe("/instance/demo/");
+
+    const downRes = await fetch(`${base}/instance/demo/`);
+    expect(downRes.status).toBe(503);
+
+    const missingInstRes = await fetch(`${base}/instance/nope/`);
+    expect(missingInstRes.status).toBe(404);
+
+    const monRes = await fetch(`${base}/monitor/demo`);
+    expect(monRes.status).toBe(200);
+    const monHtml = await monRes.text();
+    expect(monHtml).toContain("--bg: #ffffff");
+    expect(monHtml).toContain("demo");
+    expect(monHtml).toContain('href="/instance/demo/"');
+
+    const missingMonRes = await fetch(`${base}/monitor/nope`);
+    expect(missingMonRes.status).toBe(404);
+
+    const legacyRes = await fetch(`${base}/demo/`);
+    expect(legacyRes.status).toBe(404);
+  } finally {
+    srv?.stop(true);
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("monitor report: set-arch (mermaid & image), gen sequences, and gateway routes", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openDb } = await import("../src/db.ts");
+  const { createInstance, paths } = await import("../src/instance.ts");
+  const {
+    generateMonitorSequences,
+    monitorJsonPath,
+    readMonitorReport,
+    setMonitorArchImage,
+    setMonitorArchMermaid,
+  } = await import("../src/monitor.ts");
+  const { runGateway } = await import("../src/gateway.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-mon-test-"));
+  const bpDir = join(home, "bp-mon");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Monitor test blueprint.\n");
+    createInstance("mon-1", bpDir, { port: 17891 });
+
+    // Seed SQLite messages with two runs
+    const db = openDb(paths("mon-1").db);
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:00.000Z", "trigger:hook", "router", "hello", "inbound event", "", 1],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:01.200Z", "router", "agent:worker-1", "do work", "dispatch worker", "matched", 1],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:00:02.500Z", "agent:worker-1", "router", "done", "finished work", "", 1],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:01:00.000Z", "user:cli", "router", "ping", "cli ping", "", 2],
+    );
+    db.run(
+      `INSERT INTO messages (ts, "from", "to", content, summary, reason, run_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-02T10:01:00.400Z", "router", "stop", "", "", "no-op", 2],
+    );
+    db.close();
+
+    // 1. setMonitorArchMermaid strips fences
+    const archMmd = setMonitorArchMermaid("mon-1", "```mermaid\nflowchart LR\n  A --> B\n```");
+    expect(archMmd.kind).toBe("mermaid");
+    if (archMmd.kind === "mermaid") expect(archMmd.mermaid).toBe("flowchart LR\n  A --> B");
+
+    // 2. generateMonitorSequences preserves arch and creates items newest-first
+    const seqs = generateMonitorSequences("mon-1", { limit: 5 });
+    expect(seqs.items.length).toBe(2);
+    expect(seqs.items[0]!.title).toContain("#2");
+    expect(seqs.items[1]!.title).toContain("#1");
+    expect(seqs.items[1]!.mermaid).toContain("sequenceDiagram");
+    expect(seqs.items[1]!.mermaid).toContain("agent:worker-1");
+
+    let saved = readMonitorReport("mon-1");
+    expect(saved.arch?.kind).toBe("mermaid");
+    expect(saved.sequences?.items.length).toBe(2);
+
+    // 3. setMonitorArchImage preserves sequences
+    const imgSrc = join(home, "arch-diagram.png");
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    writeFileSync(imgSrc, pngBytes);
+    const archImg = setMonitorArchImage("mon-1", imgSrc);
+    expect(archImg.kind).toBe("image");
+    if (archImg.kind === "image") expect(archImg.asset).toBe("monitor-arch.png");
+
+    saved = JSON.parse(readFileSync(monitorJsonPath("mon-1"), "utf8"));
+    expect(saved.arch?.kind).toBe("image");
+    expect(saved.sequences?.items.length).toBe(2);
+
+    // 4. Gateway renders report & serves image asset
+    srv = await runGateway({ port: 17510 });
+    const base = `http://127.0.0.1:${srv.port}`;
+
+    const monRes = await fetch(`${base}/monitor/mon-1`);
+    expect(monRes.status).toBe(200);
+    const monHtml = await monRes.text();
+    expect(monHtml).toContain("实例架构图");
+    expect(monHtml).toContain("运行时序图");
+    expect(monHtml).toContain("复制架构图 Prompt");
+    expect(monHtml).toContain("复制时序图 Prompt");
+    expect(monHtml).toContain("/monitor/mon-1/asset/monitor-arch.png");
+    expect(monHtml).toContain("#1");
+
+    const assetRes = await fetch(`${base}/monitor/mon-1/asset/monitor-arch.png`);
+    expect(assetRes.status).toBe(200);
+    expect(new Uint8Array(await assetRes.arrayBuffer())).toEqual(pngBytes);
+
+    const missingAssetRes = await fetch(`${base}/monitor/mon-1/asset/nope.png`);
+    expect(missingAssetRes.status).toBe(404);
+  } finally {
+    srv?.stop(true);
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
