@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite";
 import { execExternalSql, isRead, openDb, writtenTables } from "../src/db.ts";
 import { parseDuration } from "../src/instance.ts";
 import { decideChoice, parseJsonObject, resolveRouterProtocol, type ChoiceResult } from "../src/llm.ts";
-import { extractSummary } from "../src/prompts.ts";
-import { cronMatches, parseCron, parseStreamLine, validateSpec } from "../src/triggers.ts";
+import { extractSummary, splitSummaryAndContent } from "../src/prompts.ts";
+import { cronMatches, parseCron, parseStreamEvent, parseStreamLine, validateSpec } from "../src/triggers.ts";
 
 test("cron", () => {
   const f = parseCron("*/15 9-17 * * 1-5");
@@ -72,9 +72,18 @@ test("stream line parsing and spec validation", () => {
   expect(parseStreamLine("hello world")).toBe("hello world");
   expect(parseStreamLine('"line1\\nline2"')).toBe("line1\nline2");
   expect(parseStreamLine('{"event":"line1\\nline2"}')).toBe("line1\nline2");
+  expect(parseStreamEvent('{"event":"full body","summary":"short sum"}')).toEqual({
+    content: "full body",
+    summary: "short sum",
+  });
+  expect(parseStreamEvent('{"content":"full body 2","summary":"short sum 2"}')).toEqual({
+    content: "full body 2",
+    summary: "short sum 2",
+  });
   // Arbitrary NDJSON objects (such as dws event -f ndjson) must pass through intact
   const ndjson = '{"type":"user_im_message_receive_group_all","content":"hi"}';
   expect(parseStreamLine(ndjson)).toBe(ndjson);
+  expect(parseStreamEvent(ndjson)).toEqual({ content: ndjson });
 
   expect(() => validateSpec("stream", { command: "echo hi" })).not.toThrow();
   expect(() => validateSpec("stream", { command: "   " })).toThrow();
@@ -486,19 +495,12 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
   }
 });
 
-test("monitor report: set-arch (mermaid & image), gen sequences, and gateway routes", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } = await import("node:fs");
+test("monitor: live sequences and gateway routes", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { openDb } = await import("../src/db.ts");
   const { createInstance, paths } = await import("../src/instance.ts");
-  const {
-    buildArchPrompt,
-    monitorJsonPath,
-    readMonitorReport,
-    setMonitorArchImage,
-    setMonitorArchMermaid,
-  } = await import("../src/monitor.ts");
   const { runGateway } = await import("../src/gateway.ts");
 
   const home = mkdtempSync(join(tmpdir(), "bobber-mon-test-"));
@@ -507,11 +509,6 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
   process.env.BOBBER_HOME = home;
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
-    // 0. Arch prompt uses pure Mermaid (no image generation)
-    const archPrompt = buildArchPrompt("mon-1");
-    expect(archPrompt).toContain("--mermaid");
-    expect(archPrompt).not.toContain("--image");
-
     mkdirSync(bpDir, { recursive: true });
     writeFileSync(join(bpDir, "sop.md"), "Monitor test blueprint.\n");
     createInstance("mon-1", bpDir, { port: 17891 });
@@ -548,26 +545,7 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
     );
     db.close();
 
-    // 1. setMonitorArchMermaid strips fences
-    const archMmd = setMonitorArchMermaid("mon-1", "```mermaid\nflowchart LR\n  A --> B\n```");
-    expect(archMmd.kind).toBe("mermaid");
-    if (archMmd.kind === "mermaid") expect(archMmd.mermaid).toBe("flowchart LR\n  A --> B");
-
-    let saved = readMonitorReport("mon-1");
-    expect(saved.arch?.kind).toBe("mermaid");
-
-    // 2. setMonitorArchImage updates arch
-    const imgSrc = join(home, "arch-diagram.png");
-    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-    writeFileSync(imgSrc, pngBytes);
-    const archImg = setMonitorArchImage("mon-1", imgSrc);
-    expect(archImg.kind).toBe("image");
-    if (archImg.kind === "image") expect(archImg.asset).toBe("monitor-arch.png");
-
-    saved = JSON.parse(readFileSync(monitorJsonPath("mon-1"), "utf8"));
-    expect(saved.arch?.kind).toBe("image");
-
-    // 4. Gateway renders live monitor & serves /sequences JSON grouped by group_id
+    // Gateway renders live monitor & serves /sequences JSON grouped by group_id
     srv = await runGateway({ port: 17510 });
     const base = `http://127.0.0.1:${srv.port}`;
 
@@ -585,26 +563,31 @@ test("monitor report: set-arch (mermaid & image), gen sequences, and gateway rou
     const monRes = await fetch(`${base}/monitor/mon-1`);
     expect(monRes.status).toBe(200);
     const monHtml = await monRes.text();
-    expect(monHtml).toContain("实例架构图");
-    expect(monHtml).toContain("运行对话流");
-    expect(monHtml).toContain("复制架构图 Prompt");
+    expect(monHtml).toContain("← 返回首页");
+    expect(monHtml).toContain("执行进展");
+    expect(monHtml).toContain("id=\"flow-pane\"");
     expect(monHtml).toContain("id=\"chat-sidebar\"");
     expect(monHtml).toContain("id=\"chat-feed\"");
     expect(monHtml).toContain("id=\"ws-status\"");
     expect(monHtml).toContain("/__bobber/ws");
     expect(monHtml).toContain("req-1");
     expect(monHtml).toContain("req-2");
-    expect(monHtml).toContain("/monitor/mon-1/asset/monitor-arch.png");
+    expect(monHtml).not.toContain("架构图");
+    expect(monHtml).not.toContain("set-arch");
+    expect(monHtml).toContain("const FLOW_PAGE_SIZE = 10;");
+    expect(monHtml).toContain("flow-pagination");
+    expect(monHtml).toContain("buildFlowStepsEl(lane)");
+    expect(monHtml).not.toContain("renderFlowDetail");
+    expect(monHtml).not.toContain("flowFilter");
+    expect(monHtml).toContain(".flow-status.running { background: #dcfce7; color: #15803d; }");
+    expect(monHtml).toContain(".flow-status.done { background: #f1f5f9; color: #64748b; }");
+    expect(monHtml).toContain("if (running > 0)");
     const modScript = /<script type="module">([\s\S]*?)<\/script>/.exec(monHtml)?.[1] ?? "";
     expect(modScript.length).toBeGreaterThan(100);
     expect(() => new Function(modScript)).not.toThrow();
 
-    const assetRes = await fetch(`${base}/monitor/mon-1/asset/monitor-arch.png`);
-    expect(assetRes.status).toBe(200);
-    expect(new Uint8Array(await assetRes.arrayBuffer())).toEqual(pngBytes);
-
-    const missingAssetRes = await fetch(`${base}/monitor/mon-1/asset/nope.png`);
-    expect(missingAssetRes.status).toBe(404);
+    const assetRes = await fetch(`${base}/monitor/mon-1/asset/x.png`);
+    expect(assetRes.status).toBe(404);
   } finally {
     srv?.stop(true);
     if (prev === undefined) delete process.env.BOBBER_HOME;
@@ -879,5 +862,335 @@ rl.on("line", (line) => {
   } finally {
     acp.stop();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildLiveSequences orders interleaved runs chronologically by message id and MAX(id)", async () => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openDb } = await import("../src/db.ts");
+  const { paths } = await import("../src/instance.ts");
+  const { buildLiveSequences } = await import("../src/monitor.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-monitor-order-"));
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    const p = paths("demo");
+    mkdirSync(p.dir, { recursive: true });
+    writeFileSync(p.config, JSON.stringify({ name: "demo", blueprint: home, port: 7899 }));
+    const db = openDb(p.db);
+    try {
+      const ins = db.query(
+        `INSERT INTO messages (id, run_id, group_id, ts, "from", "to", summary, reason, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      ins.run(1, 10, "grp-a", "2026-12-03T03:26:00.000Z", "trigger:test", "router", "start 10", "", "start 10");
+      ins.run(2, 20, "grp-a", "2026-12-03T03:29:00.000Z", "trigger:test", "router", "start 20", "", "start 20");
+      ins.run(3, 20, "grp-a", "2026-12-03T03:29:10.000Z", "agent:pm-1", "router", "stop 20", "", "next=stop");
+      ins.run(4, 10, "grp-a", "2026-12-03T03:37:00.000Z", "agent:review-1", "router", "review 10", "", "next=dev");
+    } finally {
+      db.close();
+    }
+
+    const seq = buildLiveSequences("demo");
+    expect(seq.groups).toHaveLength(1);
+    const grp = seq.groups[0]!;
+    expect(grp.messages.map((m) => m.id)).toEqual([1, 2, 3, 4]);
+    expect(grp.lastTs).toBe("2026-12-03T03:37:00.000Z");
+
+    const latestOnly = buildLiveSequences("demo", { limitRuns: 1 });
+    expect(latestOnly.groups[0]!.messages.map((m) => m.runId)).toEqual([10, 10]);
+
+    // Per-group limit & retired detection
+    const db2 = openDb(p.db);
+    try {
+      const ins = db2.query(
+        `INSERT INTO messages (id, run_id, group_id, ts, "from", "to", summary, reason, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      ins.run(5, 30, null, "2026-12-03T04:00:00.000Z", "trigger:test", "router", "u1", "", "u1");
+      ins.run(6, 31, null, "2026-12-03T04:01:00.000Z", "trigger:test", "router", "u2", "", "u2");
+      ins.run(7, 40, "grp-retired", "2026-12-03T03:00:00.000Z", "trigger:test", "router", "r1", "", "r1");
+
+      const insAgent = db2.query(
+        `INSERT INTO agents (name, profile, cmd, cwd, status, created_by, created_at, last_active_at, group_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      insAgent.run("pm-1", "pm", "agy", home, "active", "super", "2026-12-03T03:00:00.000Z", "2026-12-03T03:00:00.000Z", "grp-a");
+      insAgent.run("pm-2", "pm", "agy", home, "retired", "super", "2026-12-03T03:00:00.000Z", "2026-12-03T03:00:00.000Z", "grp-retired");
+    } finally {
+      db2.close();
+    }
+    const perGroup = buildLiveSequences("demo", { limitRuns: 1 });
+    expect(perGroup.groups.map((g) => g.id)).toEqual(["__ungrouped__", "grp-a", "grp-retired"]);
+    expect(perGroup.groups.find((g) => g.id === "grp-a")?.retired).toBe(false);
+    expect(perGroup.groups.find((g) => g.id === "grp-retired")?.retired).toBe(true);
+    expect(perGroup.groups.find((g) => g.id === "__ungrouped__")?.retired).toBe(false);
+
+    // Group titles: setGroupTitle + fallback to id + read-only guard for external SQL
+    const { setGroupTitle, execExternalSql } = await import("../src/db.ts");
+    const db3 = openDb(p.db);
+    try {
+      setGroupTitle(db3, "grp-a", "测试中文标题");
+      expect(() => execExternalSql(db3, "INSERT INTO groups (id, title, updated_at) VALUES ('x', 'y', 'z')")).toThrow();
+    } finally {
+      db3.close();
+    }
+    const withTitle = buildLiveSequences("demo");
+    expect(withTitle.groups.find((g) => g.id === "grp-a")?.label).toBe("测试中文标题");
+    expect(withTitle.groups.find((g) => g.id === "grp-retired")?.label).toBe("grp-retired");
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("splitSummaryAndContent separates summary and content", () => {
+  expect(splitSummaryAndContent("Detailed body\nline 2\n[summary] short summary\n")).toEqual({
+    summary: "short summary",
+    content: "Detailed body\nline 2",
+  });
+  expect(splitSummaryAndContent("[summary] only summary")).toEqual({
+    summary: "only summary",
+    content: "",
+  });
+  expect(splitSummaryAndContent("plain reply without marker")).toEqual({
+    summary: "plain reply without marker",
+    content: "plain reply without marker",
+  });
+});
+
+test("engine stores separate summary and content for inbound emit and agent reply while router sees both", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-summary-engine-"));
+  try {
+    writeFileSync(join(dir, "sop.md"), "1. Inbound -> worker\n2. Worker done -> stop");
+    writeFileSync(join(dir, "agent-worker.md"), "Worker profile");
+    const db = openDb(":memory:");
+    const agents = new AgentManager(
+      db,
+      "test",
+      () => ({ blueprint: dir, port: 0, agentDefaults: { cmd: "echo", cwd: dir }, idleRetire: "24h" }),
+      () => join(dir, "agent.log"),
+      () => {},
+    );
+    agents.prompt = async () => "Detailed analysis line 1\nDetailed analysis line 2\n[summary] analyzed PR #42";
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
+
+    const routerInputs: string[] = [];
+    const engine = new Engine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
+      routerInputs.push(input);
+      const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      return JSON.stringify({ to: "new:worker", reason: "handle" });
+    });
+
+    const runId = engine.emit("trigger:chat", "conversation_id=cid123 msg_id=m1\nPlease review PR #42", {
+      summary: "群消息 · 追音：请看下 PR #42",
+    });
+
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(runId) as { n: number };
+      if (stops.n === 1) break;
+      await Bun.sleep(20);
+    }
+
+    const inboundRow = db.query(`SELECT summary, content FROM messages WHERE id = ?`).get(runId) as {
+      summary: string;
+      content: string;
+    };
+    expect(inboundRow.summary).toBe("群消息 · 追音：请看下 PR #42");
+    expect(inboundRow.content).toBe("conversation_id=cid123 msg_id=m1\nPlease review PR #42");
+
+    const agentRow = db
+      .query(`SELECT summary, content FROM messages WHERE run_id = ? AND "from" LIKE 'agent:%'`)
+      .get(runId) as { summary: string; content: string };
+    expect(agentRow.summary).toBe("analyzed PR #42");
+    expect(agentRow.content).toBe("Detailed analysis line 1\nDetailed analysis line 2");
+
+    // Router receives both summary and full content
+    expect(routerInputs.length).toBe(2);
+    expect(routerInputs[0]).toContain("[summary] 群消息 · 追音：请看下 PR #42");
+    expect(routerInputs[0]).toContain("conversation_id=cid123 msg_id=m1");
+    expect(routerInputs[1]).toContain("[summary] analyzed PR #42");
+    expect(routerInputs[1]).toContain("Detailed analysis line 1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("monitor HTML prioritizes summary, dims secondary content, and wraps overflow", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { createInstance, paths } = await import("../src/instance.ts");
+  const { renderMonitor } = await import("../src/gateway.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-mon-html-"));
+  const bpDir = join(home, "bp");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Route events.");
+    createInstance("demo", bpDir);
+    openDb(paths("demo").db).close();
+
+    const html = renderMonitor("demo", 17599);
+    expect(html).toContain(".msg-body.is-secondary");
+    expect(html).toContain("overflow-wrap: anywhere;");
+    expect(html).toContain("white-space: pre-wrap;");
+    // Both inbound and agent messages should render summary when present (no !isInbound gate)
+    expect(html).not.toContain("if (!isInbound && summary");
+    // System routing line should not append detailed reason/group info inline
+    expect(html).not.toContain("reasonPart");
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, and monitor aggregation", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { createInstance, paths } = await import("../src/instance.ts");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { normalizeUsage } = await import("../src/llm.ts");
+  const { buildLiveSequences, readInstanceTokenBrief } = await import("../src/monitor.ts");
+  const { renderIndex, renderMonitor } = await import("../src/gateway.ts");
+
+  // 1. normalizeUsage handles OpenAI, Anthropic, and ACP formats
+  const oa = normalizeUsage({ prompt_tokens: 100, completion_tokens: 25, total_tokens: 125, prompt_tokens_details: { cached_tokens: 40 } }, "gpt-4o", "llm");
+  expect(oa).toEqual({ inputTokens: 100, outputTokens: 25, cacheReadTokens: 40, cacheWriteTokens: 0, totalTokens: 125, model: "gpt-4o", source: "llm" });
+  const acp = normalizeUsage({ inputTokens: 200, outputTokens: 50, cachedReadTokens: 80 }, "claude-sonnet", "acp");
+  expect(acp).toEqual({ inputTokens: 200, outputTokens: 50, cacheReadTokens: 80, cacheWriteTokens: 0, totalTokens: 250, model: "claude-sonnet", source: "acp" });
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-tok-"));
+  const bpDir = join(home, "bp");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Route tasks.");
+    writeFileSync(join(bpDir, "agent-worker.md"), "# Worker\nDo work.");
+    createInstance("tok-demo", bpDir);
+
+    const db = openDb(paths("tok-demo").db);
+    // 2. token_usage is protected by execExternalSql
+    expect(() => execExternalSql(db, "INSERT INTO token_usage (ts, actor, source) VALUES ('2026-01-01', 'x', 'llm')")).toThrow(/read-only/);
+
+    // 3. Engine records router -> super -> agent -> router token usage and backfills group_id
+    const cfg = { port: 17600, blueprint: bpDir, agentDefaults: { cmd: "echo", cwd: home }, idleRetire: "24h" };
+    const agents = new AgentManager(db, "tok-demo", () => cfg, (a) => paths("tok-demo").agentLog(a), () => {});
+    (agents as any).promptWithMeta = async () => ({
+      reply: "done work\n[summary] work finished",
+      usage: { inputTokens: 500, outputTokens: 120, cacheReadTokens: 100, cacheWriteTokens: 0, totalTokens: 620, model: "claude-sonnet", source: "acp" },
+      model: "claude-sonnet",
+      profile: "worker",
+      latencyMs: 320,
+      promptText: "do work",
+    });
+    const triggers = new TriggerRunner(db, () => bpDir, () => {}, () => {});
+    let step = 0;
+    const engine = new Engine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (role) => {
+      step++;
+      if (role === "router" && step === 1) return JSON.stringify({ to: "super", message: "", reason: "new task" });
+      if (role === "super") return JSON.stringify({ to: "new:worker", group: "new:g1", group_title: "Task 1", message: "run task", reason: "spawn" });
+      return JSON.stringify({ to: "stop", message: "", reason: "all done" });
+    });
+
+    const runId = engine.emit("user:cli", "please do work");
+    await new Promise((r) => setTimeout(r, 80));
+
+    const rows = db.query(`SELECT actor, hop, group_id, input_tokens, output_tokens, total_tokens, source FROM token_usage WHERE run_id = ? ORDER BY id`).all(runId) as any[];
+    expect(rows.length).toBe(4); // router(hop1) -> super(hop1) -> agent:worker-1(hop1) -> router(hop2)
+    expect(rows.map((r) => r.actor)).toEqual(["router", "super", "agent:worker-1", "router"]);
+    expect(rows.every((r) => r.group_id === "g1")).toBe(true);
+    expect(rows[2].total_tokens).toBe(620);
+    expect(rows[2].source).toBe("acp");
+    expect(rows[0].source).toBe("estimated");
+    db.close();
+
+    // 4. Monitor & Gateway aggregation
+    const live = buildLiveSequences("tok-demo");
+    expect(live.usageSummary.calls).toBe(4);
+    expect(live.usageSummary.totalTokens).toBeGreaterThan(620);
+    expect(live.usageSummary.byActor.some((a) => a.actor === "agent:worker-1" && a.totalTokens === 620)).toBe(true);
+    expect(live.usageSummary.byGroup.length).toBe(1);
+    expect(live.usageSummary.byGroup[0]!.groupId).toBe("g1");
+    expect(live.usageSummary.byGroup[0]!.totalTokens).toBe(620);
+    expect(live.usageSummary.byGroup[0]!.items).toEqual([
+      { actor: "worker", profile: "worker", harness: "echo", model: "claude-sonnet", calls: 1, inputTokens: 500, outputTokens: 120, cacheReadTokens: 100, totalTokens: 620, estimated: false },
+    ]);
+    expect(live.groups[0]!.tokenTotal).toBe(live.usageSummary.totalTokens);
+    expect(live.groups[0]!.runTokens[String(runId)]!.hops.length).toBe(4);
+
+    const brief = readInstanceTokenBrief("tok-demo");
+    expect(brief).not.toBeNull();
+    expect(brief!.totalTokens).toBe(live.usageSummary.totalTokens);
+
+    const monHtml = renderMonitor("tok-demo", 17600);
+    expect(monHtml).toContain("Token 消耗");
+    expect(monHtml).toContain("renderUsagePane");
+    const gwHtml = renderIndex(17600);
+    expect(gwHtml).toContain("tok");
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("monitor folders: create, rename, reorder, move group, and delete", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { createInstance, paths } = await import("../src/instance.ts");
+  const { createFolder, deleteFolder, listFolders, moveGroupToFolder, renameFolder, reorderFolders } = await import("../src/db.ts");
+  const { buildLiveSequences } = await import("../src/monitor.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-folders-"));
+  const bpDir = join(home, "bp");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Route tasks.");
+    createInstance("fold-demo", bpDir);
+    const db = openDb(paths("fold-demo").db);
+    db.run(`INSERT INTO messages (ts, "from", "to", content, run_id, group_id) VALUES (?, 'user:cli', 'router', 'hi', 1, 'g-a')`, ["2026-12-03T10:00:00Z"]);
+    const f1 = createFolder(db, "P0 重点");
+    const f2 = createFolder(db, "日常");
+    renameFolder(db, f2.id, "日常跟进");
+    reorderFolders(db, [f2.id, f1.id]);
+    expect(listFolders(db).map((f) => f.name)).toEqual(["日常跟进", "P0 重点"]);
+    moveGroupToFolder(db, "g-a", f1.id);
+    db.close();
+
+    let live = buildLiveSequences("fold-demo");
+    expect(live.folders.map((f) => f.name)).toEqual(["日常跟进", "P0 重点"]);
+    expect(live.groups[0]!.folderId).toBe(f1.id);
+
+    const db2 = openDb(paths("fold-demo").db);
+    deleteFolder(db2, f1.id);
+    db2.close();
+    live = buildLiveSequences("fold-demo");
+    expect(live.folders.map((f) => f.name)).toEqual(["日常跟进"]);
+    expect(live.groups[0]!.folderId).toBeNull();
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
   }
 });

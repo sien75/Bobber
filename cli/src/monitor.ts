@@ -1,27 +1,7 @@
-// Runtime monitor report store & generators for Bobber instances (state/monitor.json).
+// Runtime monitor live sequence builder for Bobber instances.
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { paths, readConfig } from "./instance.ts";
-
-export type MonitorDiagram =
-  | { kind: "image"; asset: string; updatedAt: string }
-  | { kind: "mermaid"; mermaid: string; updatedAt: string };
-
-export interface MonitorSequenceItem {
-  title: string;
-  kind: "image" | "mermaid";
-  asset?: string;
-  mermaid?: string;
-}
-
-export interface MonitorReport {
-  arch?: MonitorDiagram;
-  sequences?: {
-    updatedAt: string;
-    items: MonitorSequenceItem[];
-  };
-}
 
 export interface MonitorChatMessage {
   id: number;
@@ -32,89 +12,157 @@ export interface MonitorChatMessage {
   summary: string;
   reason: string;
   content: string;
+  tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  tokenSource?: string;
+  model?: string | null;
+  latencyMs?: number | null;
+}
+
+export interface RunHopTokenStat {
+  hop: number | null;
+  actor: string;
+  model: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  latencyMs: number | null;
+  source: string;
+}
+
+export interface RunTokenStat {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  estimated: boolean;
+  hops: RunHopTokenStat[];
+}
+
+export interface MonitorFolder {
+  id: string;
+  name: string;
+  sortOrder: number;
 }
 
 export interface MonitorGroupSequence {
   id: string;
   label: string;
+  folderId: string | null;
   isUngrouped: boolean;
+  retired: boolean;
   runCount: number;
   hopCount: number;
   lastTs: string;
   duration: string;
   agents: string[];
+  tokenTotal: number;
+  tokenEstimated: boolean;
+  runTokens: Record<string, RunTokenStat>;
   messages: MonitorChatMessage[];
+}
+
+export interface ActorTokenStat {
+  actor: string;
+  profile: string | null;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+}
+
+export interface ModelTokenStat {
+  model: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface DailyTokenStat {
+  day: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface GroupAgentModelStat {
+  actor: string;
+  profile: string | null;
+  harness: string;
+  model: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+}
+
+export interface GroupTokenStat {
+  groupId: string;
+  label: string;
+  isUngrouped: boolean;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  estimated: boolean;
+  items: GroupAgentModelStat[];
+}
+
+export interface UsageSummary {
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  todayTokens: number;
+  calls: number;
+  estimatedCalls: number;
+  byActor: ActorTokenStat[];
+  byModel: ModelTokenStat[];
+  byDay: DailyTokenStat[];
+  byGroup: GroupTokenStat[];
 }
 
 export interface MonitorLiveSequences {
   updatedAt: string;
+  folders: MonitorFolder[];
   groups: MonitorGroupSequence[];
+  usageSummary: UsageSummary;
 }
 
-const ALLOWED_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"]);
-
-export function monitorJsonPath(name: string): string {
-  return join(paths(name).stateDir, "monitor.json");
-}
-
-export function readMonitorReport(name: string): MonitorReport {
-  const p = monitorJsonPath(name);
-  if (!existsSync(p)) return {};
+export function readInstanceTokenBrief(name: string): { todayTokens: number; totalTokens: number } | null {
+  const dbPath = paths(name).db;
+  if (!existsSync(dbPath)) return null;
+  const db = new Database(dbPath, { readonly: true });
   try {
-    const parsed = JSON.parse(readFileSync(p, "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as MonitorReport) : {};
+    const hasTable = db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'token_usage'`).get();
+    if (!hasTable) return null;
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const row = db
+      .query(
+        `SELECT
+          COALESCE(SUM(total_tokens), 0) AS total_tokens,
+          COALESCE(SUM(CASE WHEN substr(ts, 1, 10) = ? THEN total_tokens ELSE 0 END), 0) AS today_tokens
+        FROM token_usage`,
+      )
+      .get(todayPrefix) as { total_tokens: number; today_tokens: number } | null;
+    if (!row) return null;
+    return { todayTokens: Number(row.today_tokens || 0), totalTokens: Number(row.total_tokens || 0) };
   } catch {
-    return {};
+    return null;
+  } finally {
+    db.close();
   }
-}
-
-export function writeMonitorReport(name: string, report: MonitorReport): void {
-  const dir = paths(name).stateDir;
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(monitorJsonPath(name), JSON.stringify(report, null, 2) + "\n");
-}
-
-export function setMonitorArchImage(name: string, srcPath: string): MonitorDiagram {
-  readConfig(name);
-  const abs = resolve(srcPath);
-  if (!existsSync(abs)) throw new Error(`image file not found: ${srcPath}`);
-  const ext = extname(abs).toLowerCase();
-  if (!ALLOWED_IMAGE_EXTS.has(ext)) {
-    throw new Error(`unsupported image extension "${ext || "(none)"}"; allowed: ${[...ALLOWED_IMAGE_EXTS].join(", ")}`);
-  }
-
-  const stateDir = paths(name).stateDir;
-  mkdirSync(stateDir, { recursive: true });
-  for (const f of readdirSync(stateDir)) {
-    if (f.startsWith("monitor-arch.")) {
-      rmSync(join(stateDir, f), { force: true });
-    }
-  }
-
-  const asset = `monitor-arch${ext}`;
-  copyFileSync(abs, join(stateDir, asset));
-
-  const report = readMonitorReport(name);
-  const arch: MonitorDiagram = { kind: "image", asset, updatedAt: new Date().toISOString() };
-  report.arch = arch;
-  writeMonitorReport(name, report);
-  return arch;
-}
-
-export function setMonitorArchMermaid(name: string, rawMermaid: string): MonitorDiagram {
-  readConfig(name);
-  const cleaned = rawMermaid
-    .trim()
-    .replace(/^```(?:mermaid|mmd)?\s*\r?\n?/i, "")
-    .replace(/\r?\n?```\s*$/i, "")
-    .trim();
-  if (!cleaned) throw new Error("mermaid content is empty");
-
-  const report = readMonitorReport(name);
-  const arch: MonitorDiagram = { kind: "mermaid", mermaid: cleaned, updatedAt: new Date().toISOString() };
-  report.arch = arch;
-  writeMonitorReport(name, report);
-  return arch;
 }
 
 function formatDuration(startTs: string, endTs: string): string {
@@ -141,22 +189,321 @@ export function buildLiveSequences(
   opts: { limitRuns?: number; maxMessages?: number } = {},
 ): MonitorLiveSequences {
   readConfig(name);
-  const rawLimit = opts.limitRuns ?? 60;
-  const limitRuns = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 60));
+  const rawLimit = opts.limitRuns ?? 50;
+  const limitRuns = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
   const rawMaxMsgs = opts.maxMessages ?? 200;
   const maxMessages = Math.max(20, Math.min(500, Number.isFinite(rawMaxMsgs) ? Math.floor(rawMaxMsgs) : 200));
 
   const dbPath = paths(name).db;
   const groups: MonitorGroupSequence[] = [];
+  const folders: MonitorFolder[] = [];
+  const emptyUsageSummary = (): UsageSummary => ({
+    totalTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    todayTokens: 0,
+    calls: 0,
+    estimatedCalls: 0,
+    byActor: [],
+    byModel: [],
+    byDay: [],
+    byGroup: [],
+  });
+  let usageSummary = emptyUsageSummary();
 
   if (existsSync(dbPath)) {
     const db = new Database(dbPath, { readonly: true });
     try {
+      const hasUsageTable = !!db
+        .query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'token_usage'`)
+        .get();
+      const usageByMsgId = new Map<number, { tokens: number; inputTokens: number; outputTokens: number; source: string; model: string | null; latencyMs: number | null }>();
+      const usageByRunId = new Map<number, RunTokenStat>();
+
+      if (hasUsageTable) {
+        const todayPrefix = new Date().toISOString().slice(0, 10);
+        const tot = db
+          .query(
+            `SELECT
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+              COALESCE(SUM(CASE WHEN substr(ts, 1, 10) = ? THEN total_tokens ELSE 0 END), 0) AS today_tokens,
+              COUNT(*) AS calls,
+              COALESCE(SUM(CASE WHEN source = 'estimated' THEN 1 ELSE 0 END), 0) AS estimated_calls
+            FROM token_usage`,
+          )
+          .get(todayPrefix) as any;
+
+        const byActorRows = db
+          .query(
+            `SELECT
+              actor,
+              MAX(profile) AS profile,
+              COUNT(*) AS calls,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              MAX(CASE WHEN source = 'estimated' THEN 1 ELSE 0 END) AS has_estimated
+            FROM token_usage
+            GROUP BY actor
+            ORDER BY total_tokens DESC`,
+          )
+          .all() as any[];
+
+        const byModelRows = db
+          .query(
+            `SELECT
+              COALESCE(NULLIF(TRIM(model), ''), '(default)') AS model,
+              COUNT(*) AS calls,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens
+            FROM token_usage
+            GROUP BY COALESCE(NULLIF(TRIM(model), ''), '(default)')
+            ORDER BY total_tokens DESC`,
+          )
+          .all() as any[];
+
+        const byDayRows = db
+          .query(
+            `SELECT
+              substr(ts, 1, 10) AS day,
+              COUNT(*) AS calls,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens
+            FROM token_usage
+            GROUP BY substr(ts, 1, 10)
+            ORDER BY day DESC
+            LIMIT 14`,
+          )
+          .all() as any[];
+
+        const titleMapForUsage = new Map<string, string>();
+        if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups'`).get()) {
+          for (const t of db.query(`SELECT id, title FROM groups`).all() as { id: string; title: string }[]) {
+            if (t.id && t.title) titleMapForUsage.set(t.id, t.title);
+          }
+        }
+
+        const agentCmdMap = new Map<string, string>();
+        for (const a of db.query(`SELECT name, cmd FROM agents`).all() as { name: string; cmd: string }[]) {
+          agentCmdMap.set(`agent:${a.name}`, a.cmd);
+        }
+        const usageCols = db.query(`PRAGMA table_info(token_usage)`).all() as { name: string }[];
+        const hasHarnessCol = usageCols.some((c) => c.name === "harness");
+        const shortHarness = (cmd?: string | null) => {
+          const s = String(cmd ?? "").trim();
+          if (!s) return "-";
+          if (/aiwork/i.test(s)) return "aiwork";
+          if (/opencode/i.test(s)) return "opencode";
+          if (/cursor/i.test(s)) return "cursor";
+          if (/\bagy\b/i.test(s)) return "agy";
+          if (/dsh-acp/i.test(s)) return "dsh";
+          return (s.split(/\s+/)[0] ?? "").split("/").pop()?.replace(/\.sh$/i, "") || "-";
+        };
+
+        const byGroupRows = db
+          .query(
+            `SELECT
+              COALESCE(NULLIF(TRIM(group_id), ''), '__ungrouped__') AS gid,
+              actor,
+              COALESCE(NULLIF(TRIM(profile), ''), REPLACE(actor, 'agent:', '')) AS role_name,
+              ${hasHarnessCol ? "COALESCE(NULLIF(TRIM(harness), ''), '')" : "''"} AS harness,
+              COALESCE(NULLIF(TRIM(model), ''), '(default)') AS model,
+              COUNT(*) AS calls,
+              COALESCE(SUM(input_tokens), 0) AS input_tokens,
+              COALESCE(SUM(output_tokens), 0) AS output_tokens,
+              COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+              COALESCE(SUM(total_tokens), 0) AS total_tokens,
+              MAX(CASE WHEN source = 'estimated' THEN 1 ELSE 0 END) AS has_estimated
+            FROM token_usage
+            WHERE actor NOT IN ('router', 'super')
+            GROUP BY gid, actor, role_name, harness, COALESCE(NULLIF(TRIM(model), ''), '(default)')
+            ORDER BY total_tokens DESC`,
+          )
+          .all() as any[];
+
+        const groupMap = new Map<string, GroupTokenStat>();
+        for (const r of byGroupRows) {
+          const gid = String(r.gid);
+          let g = groupMap.get(gid);
+          if (!g) {
+            const isUngrouped = gid === "__ungrouped__";
+            g = {
+              groupId: gid,
+              label: isUngrouped ? "未分组" : (titleMapForUsage.get(gid) || gid),
+              isUngrouped,
+              calls: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              totalTokens: 0,
+              estimated: false,
+              items: [],
+            };
+            groupMap.set(gid, g);
+          }
+          const roleName = String(r.role_name || "").replace(/-\d+$/, "");
+          const harness = r.harness ? String(r.harness) : shortHarness(agentCmdMap.get(String(r.actor)));
+          const existing = g.items.find((x) => x.actor === roleName && x.harness === harness && x.model === r.model);
+          const calls = Number(r.calls || 0);
+          const inputTokens = Number(r.input_tokens || 0);
+          const outputTokens = Number(r.output_tokens || 0);
+          const cacheReadTokens = Number(r.cache_read_tokens || 0);
+          const totalTokens = Number(r.total_tokens || 0);
+          const estimated = !!r.has_estimated;
+          if (existing) {
+            existing.calls += calls;
+            existing.inputTokens += inputTokens;
+            existing.outputTokens += outputTokens;
+            existing.cacheReadTokens += cacheReadTokens;
+            existing.totalTokens += totalTokens;
+            if (estimated) existing.estimated = true;
+          } else {
+            g.items.push({
+              actor: roleName,
+              profile: roleName,
+              harness,
+              model: r.model,
+              calls,
+              inputTokens,
+              outputTokens,
+              cacheReadTokens,
+              totalTokens,
+              estimated,
+            });
+          }
+          g.calls += calls;
+          g.inputTokens += inputTokens;
+          g.outputTokens += outputTokens;
+          g.cacheReadTokens += cacheReadTokens;
+          g.totalTokens += totalTokens;
+          if (estimated) g.estimated = true;
+        }
+        const byGroup = [...groupMap.values()].sort((a, b) => b.totalTokens - a.totalTokens);
+
+        usageSummary = {
+          totalTokens: Number(tot?.total_tokens || 0),
+          inputTokens: Number(tot?.input_tokens || 0),
+          outputTokens: Number(tot?.output_tokens || 0),
+          cacheReadTokens: Number(tot?.cache_read_tokens || 0),
+          cacheWriteTokens: Number(tot?.cache_write_tokens || 0),
+          todayTokens: Number(tot?.today_tokens || 0),
+          calls: Number(tot?.calls || 0),
+          estimatedCalls: Number(tot?.estimated_calls || 0),
+          byActor: byActorRows.map((r) => ({
+            actor: r.actor,
+            profile: r.profile ?? null,
+            calls: Number(r.calls || 0),
+            inputTokens: Number(r.input_tokens || 0),
+            outputTokens: Number(r.output_tokens || 0),
+            cacheReadTokens: Number(r.cache_read_tokens || 0),
+            cacheWriteTokens: Number(r.cache_write_tokens || 0),
+            totalTokens: Number(r.total_tokens || 0),
+            estimated: !!r.has_estimated,
+          })),
+          byModel: byModelRows.map((r) => ({
+            model: r.model,
+            calls: Number(r.calls || 0),
+            inputTokens: Number(r.input_tokens || 0),
+            outputTokens: Number(r.output_tokens || 0),
+            totalTokens: Number(r.total_tokens || 0),
+          })),
+          byDay: byDayRows
+            .map((r) => ({
+              day: r.day,
+              calls: Number(r.calls || 0),
+              inputTokens: Number(r.input_tokens || 0),
+              outputTokens: Number(r.output_tokens || 0),
+              totalTokens: Number(r.total_tokens || 0),
+            }))
+            .reverse(),
+          byGroup,
+        };
+      }
       const msgCols = db.query(`PRAGMA table_info(messages)`).all() as { name: string }[];
       const hasGroupId = msgCols.some((c) => c.name === "group_id");
-      const runs = db
-        .query(`SELECT run_id FROM messages WHERE run_id IS NOT NULL GROUP BY run_id ORDER BY run_id DESC LIMIT ?`)
-        .all(limitRuns) as { run_id: number }[];
+      const runs = (
+        hasGroupId
+          ? db
+              .query(
+                `WITH run_meta AS (
+                  SELECT
+                    run_id,
+                    COALESCE(NULLIF(TRIM(MAX(group_id)), ''), '__ungrouped__') AS gid,
+                    MAX(id) AS max_id
+                  FROM messages
+                  WHERE run_id IS NOT NULL
+                  GROUP BY run_id
+                ),
+                ranked AS (
+                  SELECT
+                    run_id,
+                    gid,
+                    ROW_NUMBER() OVER (PARTITION BY gid ORDER BY max_id DESC) AS rn
+                  FROM run_meta
+                )
+                SELECT run_id FROM ranked WHERE rn <= ?`,
+              )
+              .all(limitRuns)
+          : db
+              .query(`SELECT run_id FROM messages WHERE run_id IS NOT NULL GROUP BY run_id ORDER BY MAX(id) DESC LIMIT ?`)
+              .all(limitRuns)
+      ) as { run_id: number }[];
+
+      const retiredSet = new Set<string>();
+      const agentCols = db.query(`PRAGMA table_info(agents)`).all() as { name: string }[];
+      if (agentCols.some((c) => c.name === "group_id")) {
+        const agentRows = db
+          .query(
+            `SELECT
+              TRIM(group_id) AS gid,
+              SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_cnt,
+              SUM(CASE WHEN status = 'retired' THEN 1 ELSE 0 END) AS retired_cnt
+            FROM agents
+            WHERE group_id IS NOT NULL AND TRIM(group_id) != ''
+            GROUP BY TRIM(group_id)`,
+          )
+          .all() as { gid: string; active_cnt: number; retired_cnt: number }[];
+        for (const a of agentRows) {
+          if (a.active_cnt === 0 && a.retired_cnt > 0) {
+            retiredSet.add(a.gid);
+          }
+        }
+      }
+
+      const titleMap = new Map<string, string>();
+      const groupFolderMap = new Map<string, string>();
+      const hasGroupsTable = db
+        .query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups'`)
+        .get();
+      if (hasGroupsTable) {
+        const gCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
+        const hasFolderCol = gCols.some((c) => c.name === "folder_id");
+        const titleRows = db
+          .query(hasFolderCol ? `SELECT id, title, folder_id FROM groups` : `SELECT id, title, NULL AS folder_id FROM groups`)
+          .all() as { id: string; title: string; folder_id: string | null }[];
+        for (const t of titleRows) {
+          if (t.id && t.title) titleMap.set(t.id, t.title);
+          if (t.id && t.folder_id) groupFolderMap.set(t.id, t.folder_id);
+        }
+      }
+      if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folders'`).get()) {
+        const fRows = db
+          .query(`SELECT id, name, sort_order FROM folders ORDER BY sort_order ASC, updated_at ASC`)
+          .all() as { id: string; name: string; sort_order: number }[];
+        for (const f of fRows) {
+          folders.push({ id: f.id, name: f.name, sortOrder: Number(f.sort_order || 0) });
+        }
+      }
 
       const stmt = db.query(
         hasGroupId
@@ -165,18 +512,69 @@ export function buildLiveSequences(
       );
 
       const byGroup = new Map<string, { runId: number; rows: MsgRow[] }[]>();
+      const runIds: number[] = [];
       for (const { run_id: runId } of runs) {
         const rows = stmt.all(runId) as MsgRow[];
         if (!rows.length) continue;
+        runIds.push(runId);
         const gid = rows.find((r) => r.group_id)?.group_id?.trim() || "__ungrouped__";
         const arr = byGroup.get(gid) ?? [];
         arr.push({ runId, rows });
         byGroup.set(gid, arr);
       }
 
+      if (hasUsageTable && runIds.length) {
+        const placeholders = runIds.map(() => "?").join(",");
+        const uRows = db
+          .query(
+            `SELECT run_id, hop, message_id, actor, model, input_tokens, output_tokens, cache_read_tokens, total_tokens, latency_ms, source
+             FROM token_usage WHERE run_id IN (${placeholders}) ORDER BY id ASC`,
+          )
+          .all(...runIds) as any[];
+        for (const u of uRows) {
+          if (u.message_id != null) {
+            usageByMsgId.set(Number(u.message_id), {
+              tokens: Number(u.total_tokens || 0),
+              inputTokens: Number(u.input_tokens || 0),
+              outputTokens: Number(u.output_tokens || 0),
+              source: u.source,
+              model: u.model ?? null,
+              latencyMs: u.latency_ms != null ? Number(u.latency_ms) : null,
+            });
+          }
+          if (u.run_id != null) {
+            const rid = Number(u.run_id);
+            let stat = usageByRunId.get(rid);
+            if (!stat) {
+              stat = { totalTokens: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, estimated: false, hops: [] };
+              usageByRunId.set(rid, stat);
+            }
+            const tot = Number(u.total_tokens || 0);
+            const inp = Number(u.input_tokens || 0);
+            const out = Number(u.output_tokens || 0);
+            const cr = Number(u.cache_read_tokens || 0);
+            stat.totalTokens += tot;
+            stat.inputTokens += inp;
+            stat.outputTokens += out;
+            stat.cacheReadTokens += cr;
+            if (u.source === "estimated") stat.estimated = true;
+            stat.hops.push({
+              hop: u.hop != null ? Number(u.hop) : null,
+              actor: u.actor,
+              model: u.model ?? null,
+              inputTokens: inp,
+              outputTokens: out,
+              cacheReadTokens: cr,
+              totalTokens: tot,
+              latencyMs: u.latency_ms != null ? Number(u.latency_ms) : null,
+              source: u.source,
+            });
+          }
+        }
+      }
+
       for (const [gid, groupRuns] of byGroup.entries()) {
-        const chronoRuns = [...groupRuns].reverse();
-        const allRows = chronoRuns.flatMap((r) => r.rows);
+        const allRows = groupRuns.flatMap((r) => r.rows).sort((a, b) => a.id - b.id);
         const sliced = allRows.length > maxMessages ? allRows.slice(-maxMessages) : allRows;
         const firstTs = allRows[0]!.ts;
         const lastTs = allRows[allRows.length - 1]!.ts;
@@ -187,25 +585,57 @@ export function buildLiveSequences(
           if (r.to.startsWith("agent:")) agentSet.add(r.to.slice(6));
         }
 
+        const runTokens: Record<string, RunTokenStat> = {};
+        let tokenTotal = 0;
+        let tokenEstimated = false;
+        for (const gr of groupRuns) {
+          const st = usageByRunId.get(gr.runId);
+          if (st) {
+            runTokens[String(gr.runId)] = st;
+            tokenTotal += st.totalTokens;
+            if (st.estimated) tokenEstimated = true;
+          }
+        }
+
+        const folderIds = new Set(folders.map((f) => f.id));
+        const rawFid = gid === "__ungrouped__" ? null : (groupFolderMap.get(gid) ?? null);
         groups.push({
           id: gid,
-          label: gid === "__ungrouped__" ? "未分组" : gid,
+          label: gid === "__ungrouped__" ? "未分组" : (titleMap.get(gid) || gid),
+          folderId: rawFid && folderIds.has(rawFid) ? rawFid : null,
           isUngrouped: gid === "__ungrouped__",
+          retired: gid !== "__ungrouped__" && retiredSet.has(gid),
           runCount: groupRuns.length,
           hopCount: allRows.length,
           lastTs,
           duration: formatDuration(firstTs, lastTs),
           agents: [...agentSet],
-          messages: sliced.map((r) => ({
-            id: r.id,
-            runId: r.run_id ?? null,
-            ts: r.ts,
-            from: r.from,
-            to: r.to,
-            summary: r.summary,
-            reason: r.reason,
-            content: r.content.length > 8000 ? r.content.slice(0, 8000) + "\n…(truncated)" : r.content,
-          })),
+          tokenTotal,
+          tokenEstimated,
+          runTokens,
+          messages: sliced.map((r) => {
+            const mu = usageByMsgId.get(r.id);
+            return {
+              id: r.id,
+              runId: r.run_id ?? null,
+              ts: r.ts,
+              from: r.from,
+              to: r.to,
+              summary: r.summary,
+              reason: r.reason,
+              content: r.content.length > 8000 ? r.content.slice(0, 8000) + "\n…(truncated)" : r.content,
+              ...(mu
+                ? {
+                    tokens: mu.tokens,
+                    inputTokens: mu.inputTokens,
+                    outputTokens: mu.outputTokens,
+                    tokenSource: mu.source,
+                    model: mu.model,
+                    latencyMs: mu.latencyMs,
+                  }
+                : {}),
+            };
+          }),
         });
       }
 
@@ -215,17 +645,5 @@ export function buildLiveSequences(
     }
   }
 
-  return { updatedAt: new Date().toISOString(), groups };
-}
-
-export function buildArchPrompt(name: string): string {
-  return `请为 Bobber 实例 "${name}" 生成一张简洁的 Mermaid 实例架构图（用于只读监控展示）：
-
-1. 运行 \`bobber ls --json\` 找到实例 "${name}" 的 blueprint 目录，读取其中的 \`sop.md\` 和所有 \`agent-*.md\`，理解各角色职责和路由规则。
-2. 查询实例数据库了解真实拓扑与调用关系（如将带编号的实例 \`foo-1\`、\`foo-2\` 合并为 \`foo\` 节点）：
-   - \`bobber sql 'SELECT profile, status, group_id, COUNT(*) AS cnt FROM agents GROUP BY profile, status, group_id' --instance ${name}\`
-   - \`bobber sql 'SELECT name, type, enabled, group_id FROM triggers' --instance ${name}\`
-   - \`bobber sql 'SELECT "from", "to", COUNT(*) AS cnt FROM messages GROUP BY "from", "to" ORDER BY cnt DESC LIMIT 30' --instance ${name}\`
-3. 输出一段简洁明了的 Mermaid \`flowchart LR\`（清晰展示触发源 triggers、\`router\`、\`super\` 与各 agent 角色的关系，以及 \`group_id\` 分组与回归路径），并通过标准输入写入监控报告：
-   \`bobber monitor set-arch ${name} --mermaid -\`（或先保存为 \`.mmd\` 文件再执行 \`bobber monitor set-arch ${name} --mermaid <文件路径>\`）`;
+  return { updatedAt: new Date().toISOString(), folders, groups, usageSummary };
 }

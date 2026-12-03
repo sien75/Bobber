@@ -36,10 +36,9 @@ Instances
   bobber rm <name>
   bobber up <name> | down <name> | reload <name>
   bobber gateway [up|down|status] [--port <n>]
-  bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
-  bobber emit "<text>" [--group <id>]       send an event to the router (supports cross-instance --instance)
+  bobber emit "<text>" [--summary "<text>"] [--group <id>]  send an event to the router (supports cross-instance --instance)
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
   bobber trigger add <name> --type interval --every 5m --command "<cmd>" [--group <id>]
@@ -51,6 +50,8 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>] [--group <id>]
   bobber agent retire <name>
   bobber group retire <group_id>            retire all active agents and triggers in a group
+  bobber group title <group_id> "<title>"   set a display title for an execution group
+  bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>
   bobber log [--agent <name> | --trigger <name>] [-f]
   bobber --version
 `;
@@ -277,7 +278,7 @@ async function main(argv: string[]) {
   if (a.flags.version || a.flags.v) return print(VERSION);
   if (!cmd || cmd === "help" || a.flags.help || a.flags.h) return print(HELP);
 
-  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway", "monitor"]);
+  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway"]);
   if (inAgent() && instanceCmds.has(cmd)) throw new Error(`"${cmd}" is not available inside an agent`);
 
   switch (cmd) {
@@ -307,26 +308,6 @@ async function main(argv: string[]) {
         return;
       }
       throw new Error("usage: bobber gateway [up|down|status] [--port <n>] [--foreground]");
-    }
-    case "monitor": {
-      const sub = rest[0];
-      const { setMonitorArchImage, setMonitorArchMermaid } = await import("./monitor.ts");
-      if (sub === "set-arch") {
-        const name = need(rest[1], "<name>");
-        const img = str(a, "image");
-        const mmd = str(a, "mermaid");
-        if (img) {
-          setMonitorArchImage(name, img);
-          return console.log(`monitor: saved arch image for ${name}`);
-        }
-        if (mmd) {
-          const src = mmd === "-" ? await Bun.stdin.text() : readFileSync(resolve(mmd), "utf8");
-          setMonitorArchMermaid(name, src);
-          return console.log(`monitor: saved arch mermaid for ${name}`);
-        }
-        throw new Error("usage: bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)");
-      }
-      throw new Error("usage: bobber monitor set-arch <name> (--image <path> | --mermaid <file|->)");
     }
     case "init":
       return init(need(rest[0], "<dir>"));
@@ -390,7 +371,12 @@ async function main(argv: string[]) {
       const from = inAgent()
         ? (process.env.BOBBER_INSTANCE ? `instance:${process.env.BOBBER_INSTANCE}` : `agent:${process.env.BOBBER_AGENT}`)
         : "user:cli";
-      const r = await call(inst, "emit", { text, from, ...(str(a, "group") ? { group: str(a, "group") } : {}) });
+      const r = await call(inst, "emit", {
+        text,
+        from,
+        ...(str(a, "summary") ? { summary: str(a, "summary") } : {}),
+        ...(str(a, "group") ? { group: str(a, "group") } : {}),
+      });
       console.log(r.id);
       return;
     }
@@ -468,7 +454,39 @@ async function main(argv: string[]) {
         const r = await call(inst, "group/retire", { group: need(rest[1], "<group_id>") });
         return print(r);
       }
-      throw new Error("usage: bobber group retire <group_id>");
+      if (sub === "title") {
+        const r = await call(inst, "group/title", {
+          group: need(rest[1], "<group_id>"),
+          title: need(rest[2], "<title>"),
+        });
+        return print(r);
+      }
+      throw new Error('usage: bobber group retire <group_id> | bobber group title <group_id> "<title>"');
+    }
+    case "folder": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sub = rest[0] ?? "ls";
+      if (sub === "ls") {
+        return print(await call(inst, "folder/ls"));
+      }
+      if (sub === "add") {
+        return print(await call(inst, "folder/add", { name: need(rest[1], "<name>") }));
+      }
+      if (sub === "rename") {
+        return print(await call(inst, "folder/rename", { folder: need(rest[1], "<folder>"), name: need(rest[2], "<new_name>") }));
+      }
+      if (sub === "rm") {
+        return print(await call(inst, "folder/rm", { folder: need(rest[1], "<folder>") }));
+      }
+      if (sub === "mv") {
+        return print(await call(inst, "folder/mv", { group: need(rest[1], "<group_id>"), folder: need(rest[2], "<folder|none>") }));
+      }
+      if (sub === "order") {
+        const raw = need(rest[1], "<f1,f2,...>");
+        const folders = raw.split(",").map((s) => s.trim()).filter(Boolean);
+        return print(await call(inst, "folder/order", { folders }));
+      }
+      throw new Error('usage: bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>');
     }
     case "log": {
       const inst = resolveInstance(str(a, "instance"));

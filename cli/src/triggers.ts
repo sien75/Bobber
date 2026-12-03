@@ -26,37 +26,64 @@ export function validateSpec(type: string, spec: any): void {
   if ((type === "webhook" || type === "watch") && !spec.path) throw new Error(`${type} trigger needs spec.path`);
 }
 
+export interface TriggerEvent {
+  content: string;
+  summary?: string;
+}
+
+const ENVELOPE_KEYS = new Set(["event", "content", "summary"]);
+
 /**
- * Parse one stdout line from a `stream` trigger:
+ * Parse one stdout line (or single-line JSON envelope) from a trigger:
  * - Blank line -> null
- * - JSON string literal -> unescaped string
- * - `{"event": "..."}` (single-key envelope) -> unescaped string
- * - Anything else (including arbitrary NDJSON) -> raw trimmed line
+ * - JSON string literal -> { content: unescaped }
+ * - JSON object whose keys are a subset of {event, content, summary} -> { content, summary? }
+ * - Anything else (including arbitrary NDJSON) -> { content: raw trimmed line }
  */
-export function parseStreamLine(rawLine: string): string | null {
+export function parseStreamEvent(rawLine: string): TriggerEvent | null {
   const line = rawLine.trim();
   if (!line) return null;
   if (line.startsWith('"') && line.endsWith('"')) {
     try {
       const parsed = JSON.parse(line);
-      if (typeof parsed === "string") return parsed.trim() || null;
+      if (typeof parsed === "string") {
+        const content = parsed.trim();
+        return content ? { content } : null;
+      }
     } catch {}
   }
   if (line.startsWith("{")) {
     try {
       const parsed = JSON.parse(line);
-      if (
-        parsed &&
-        typeof parsed === "object" &&
-        !Array.isArray(parsed) &&
-        Object.keys(parsed).length === 1 &&
-        typeof parsed.event === "string"
-      ) {
-        return parsed.event.trim() || null;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const keys = Object.keys(parsed);
+        const isEnvelope =
+          keys.length > 0 &&
+          keys.every((k) => ENVELOPE_KEYS.has(k)) &&
+          (typeof parsed.event === "string" || typeof parsed.content === "string") &&
+          (parsed.summary === undefined || typeof parsed.summary === "string");
+        if (isEnvelope) {
+          const rawContent = typeof parsed.event === "string" ? parsed.event : parsed.content;
+          const content = String(rawContent).trim();
+          if (!content) return null;
+          const summary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
+          return summary ? { content, summary } : { content };
+        }
       }
     } catch {}
   }
-  return line;
+  return { content: line };
+}
+
+/**
+ * Parse one stdout line from a `stream` trigger:
+ * - Blank line -> null
+ * - JSON string literal -> unescaped string
+ * - `{"event": "..."}` / `{"content": "..."}` envelope -> unescaped string
+ * - Anything else (including arbitrary NDJSON) -> raw trimmed line
+ */
+export function parseStreamLine(rawLine: string): string | null {
+  return parseStreamEvent(rawLine)?.content ?? null;
 }
 
 // ---- cron (5 fields: minute hour day-of-month month day-of-week) ----
@@ -118,7 +145,7 @@ export class TriggerRunner {
   constructor(
     private db: Database,
     private cwd: () => string,
-    private fire: (name: string, text: string, groupId: string | null) => void,
+    private fire: (name: string, text: string, groupId: string | null, summary?: string) => void,
     private log: (s: string) => void,
     private opts: { instance?: string; triggerLog?: (name: string) => string } = {},
   ) {}
@@ -179,16 +206,16 @@ export class TriggerRunner {
     return null;
   }
 
-  fireNow(name: string, text: string) {
+  fireNow(name: string, text: string, summary?: string) {
     this.db.run(`UPDATE triggers SET last_fired_at = ? WHERE name = ?`, [now(), name]);
     const row = this.db.query(`SELECT group_id FROM triggers WHERE name = ?`).get(name) as { group_id: string | null } | null;
-    this.fire(name, text, row?.group_id ?? null);
+    this.fire(name, text, row?.group_id ?? null, summary);
   }
 
   reload() {
     this.stop();
     const rows = this.list().filter((t) => t.enabled);
-    const crons: { name: string; fields: CronField[]; text: string }[] = [];
+    const crons: { name: string; fields: CronField[]; text: string; summary?: string }[] = [];
     for (const t of rows) {
       const spec = JSON.parse(t.spec);
       try {
@@ -198,7 +225,12 @@ export class TriggerRunner {
         } else if (t.type === "stream") {
           this.startStream(t.name, spec.command);
         } else if (t.type === "cron") {
-          crons.push({ name: t.name, fields: parseCron(spec.expr), text: spec.text || `cron trigger ${t.name} fired` });
+          crons.push({
+            name: t.name,
+            fields: parseCron(spec.expr),
+            text: spec.text || `cron trigger ${t.name} fired`,
+            summary: typeof spec.summary === "string" ? spec.summary : undefined,
+          });
         } else if (t.type === "watch") {
           const p = isAbsolute(spec.path) ? spec.path : resolve(this.cwd(), spec.path);
           let debounce: ReturnType<typeof setTimeout> | null = null;
@@ -225,7 +257,7 @@ export class TriggerRunner {
         const minute = Math.floor(d.getTime() / 60_000);
         if (minute === last) return;
         last = minute;
-        for (const c of crons) if (cronMatches(c.fields, d)) this.fireNow(c.name, c.text);
+        for (const c of crons) if (cronMatches(c.fields, d)) this.fireNow(c.name, c.text, c.summary);
       }, 5_000);
     }
   }
@@ -267,8 +299,8 @@ export class TriggerRunner {
       const rl = createInterface({ input: proc.stdout! });
       rl.on("line", (rawLine) => {
         if (entry.stopped) return;
-        const text = parseStreamLine(rawLine);
-        if (text) this.fireNow(name, text);
+        const ev = parseStreamEvent(rawLine);
+        if (ev) this.fireNow(name, ev.content, ev.summary);
       });
       proc.stderr?.on("data", (d) => this.appendTriggerLog(name, String(d)));
 
@@ -335,7 +367,10 @@ export class TriggerRunner {
         this.logTriggerLine(name, msg);
       }
       const text = out.trim();
-      if (text) this.fireNow(name, text);
+      if (text) {
+        const ev = parseStreamEvent(text);
+        if (ev) this.fireNow(name, ev.content, ev.summary);
+      }
     });
   }
 

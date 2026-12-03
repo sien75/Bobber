@@ -65,13 +65,13 @@ bobber trigger rm <name>
 bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
-- **`stream` stdout protocol**: each non-empty line on `stdout` fires one event. For multi-line event text, emit a single-line JSON string literal (`"line1\nline2"`) or single-key envelope (`{"event": "line1\nline2"}`). Standard NDJSON objects (like `dws event -f ndjson`) are passed through as raw text.
+- **`stream` / `interval` / webhook `summary + content` protocol**: each non-empty line on `stdout` fires one event. For multi-line event text or an explicit human-readable summary, emit a single-line JSON string literal (`"line1\nline2"`) or an envelope (`{"event": "line1\nline2", "summary": "short human-readable summary"}` or `{"content": "...", "summary": "..."}`). Standard NDJSON objects with other keys (like `dws event -f ndjson`) are passed through as raw text.
 
 ### Inspect or hand off to another instance
 
 ```bash
 bobber ls [--json]                              # discover running instances and their blueprint briefs
-bobber emit "<text>" --instance <target-name>   # forward an event to another instance
+bobber emit "<text>" [--summary "<text>"] --instance <target-name>   # forward an event to another instance
 bobber sql "SELECT * FROM agents"               # read-only check of agents in your instance
 bobber log [--agent <name> | --trigger <name>]  # read-only check of recent logs
 ```
@@ -98,6 +98,8 @@ When the user asks you to inspect, operate, or tweak an existing Bobber instance
 |---|---|
 | Check running instances, start, stop, or reload | `bobber ls --json`, `bobber gateway status --json`, `bobber up \| down \| reload <name>` |
 | Inspect app data, schema, or message traces | `bobber sql "SELECT name, sql FROM sqlite_master WHERE type='table'" --instance <name>` then query custom tables or built-in `messages` / `agents` / `triggers` |
+| Inspect token usage (by agent, run, or model) | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>` (or open `/monitor/<name>?tab=usage`; `source='estimated'` means fallback length estimate) |
+| Organize monitor sidebar folders (`folders`) | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | Directly insert, update, or delete app state (no LLM turn) | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>` (business tables only; writes broadcast live to the frontend) |
 | Send a task, message, or event for the app's agents to handle | `bobber emit "<text>" --instance <name>` (routes through `router` → agents) |
 | Change instance-specific config or ACP runner | Edit files in `~/.bobber/instances/<name>/config/` (see the blueprint's `README.md` or `config.example/`) or `~/.bobber/instances/<name>/config.json` (run `bobber reload <name>`, plus `bobber agent retire` if `cmd`/`cwd` changed) |

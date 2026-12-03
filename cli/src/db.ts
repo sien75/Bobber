@@ -1,7 +1,7 @@
 // SQLite store: built-in tables (agents / messages / triggers) + user business tables.
 import { Database } from "bun:sqlite";
 
-export const BUILTIN_TABLES = ["agents", "messages", "triggers"];
+export const BUILTIN_TABLES = ["agents", "messages", "triggers", "groups", "token_usage", "folders"];
 
 export interface AgentRow {
   name: string;
@@ -37,6 +37,167 @@ export interface TriggerRow {
   enabled: number;
   last_fired_at: string | null;
   group_id: string | null;
+}
+
+export interface GroupRow {
+  id: string;
+  title: string;
+  folder_id?: string | null;
+  updated_at: string;
+}
+
+export interface FolderRow {
+  id: string;
+  name: string;
+  sort_order: number;
+  updated_at: string;
+}
+
+export function listFolders(db: Database): FolderRow[] {
+  return db
+    .query(`SELECT id, name, sort_order, updated_at FROM folders ORDER BY sort_order ASC, updated_at ASC`)
+    .all() as FolderRow[];
+}
+
+export function resolveFolderId(db: Database, idOrName: string): string {
+  const key = String(idOrName ?? "").trim();
+  if (!key) throw new Error("missing folder");
+  const byId = db.query(`SELECT id FROM folders WHERE id = ?`).get(key) as { id: string } | null;
+  if (byId) return byId.id;
+  const byName = db.query(`SELECT id FROM folders WHERE name = ?`).all(key) as { id: string }[];
+  if (byName.length === 1) return byName[0]!.id;
+  if (byName.length > 1) throw new Error(`multiple folders named "${key}"; specify folder id`);
+  throw new Error(`unknown folder: ${key}`);
+}
+
+export function createFolder(db: Database, name: string): FolderRow {
+  const clean = String(name ?? "").trim();
+  if (!clean) throw new Error("folder name is empty");
+  const id = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const maxRow = db.query(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM folders`).get() as { m: number } | null;
+  const sortOrder = Number(maxRow?.m ?? -1) + 1;
+  const ts = now();
+  db.run(`INSERT INTO folders (id, name, sort_order, updated_at) VALUES (?, ?, ?, ?)`, [id, clean, sortOrder, ts]);
+  return { id, name: clean, sort_order: sortOrder, updated_at: ts };
+}
+
+export function renameFolder(db: Database, id: string, name: string): void {
+  const clean = String(name ?? "").trim();
+  if (!clean) throw new Error("folder name is empty");
+  db.run(`UPDATE folders SET name = ?, updated_at = ? WHERE id = ?`, [clean, now(), id]);
+}
+
+export function deleteFolder(db: Database, id: string): void {
+  db.run(`UPDATE groups SET folder_id = NULL WHERE folder_id = ?`, [id]);
+  db.run(`DELETE FROM folders WHERE id = ?`, [id]);
+}
+
+export function reorderFolders(db: Database, ids: string[]): void {
+  const ts = now();
+  const stmt = db.query(`UPDATE folders SET sort_order = ?, updated_at = ? WHERE id = ?`);
+  ids.forEach((id, idx) => stmt.run(idx, ts, id));
+}
+
+export function moveGroupToFolder(db: Database, groupId: string, folderId: string | null): void {
+  const id = normalizeGroupId(groupId, { stripNewPrefix: true });
+  if (!id) throw new Error("missing group_id");
+  const fid = folderId && String(folderId).trim() ? String(folderId).trim() : null;
+  if (fid) {
+    const exists = db.query(`SELECT 1 FROM folders WHERE id = ?`).get(fid);
+    if (!exists) throw new Error(`unknown folder: ${fid}`);
+  }
+  db.run(
+    `INSERT INTO groups (id, title, folder_id, updated_at) VALUES (?, '', ?, ?)
+     ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, updated_at = excluded.updated_at`,
+    [id, fid, now()],
+  );
+}
+
+export interface TokenUsageRow {
+  id: number;
+  ts: string;
+  run_id: number | null;
+  hop: number | null;
+  message_id: number | null;
+  group_id: string | null;
+  actor: string;
+  profile: string | null;
+  harness: string | null;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  total_tokens: number;
+  latency_ms: number | null;
+  source: string;
+}
+
+export function recordTokenUsage(
+  db: Database,
+  entry: {
+    ts?: string;
+    run_id?: number | null;
+    hop?: number | null;
+    message_id?: number | null;
+    group_id?: string | null;
+    actor: string;
+    profile?: string | null;
+    harness?: string | null;
+    model?: string | null;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens?: number;
+    cache_write_tokens?: number;
+    total_tokens?: number;
+    latency_ms?: number | null;
+    source: string;
+  },
+): number {
+  const input = Math.max(0, Math.round(entry.input_tokens || 0));
+  const output = Math.max(0, Math.round(entry.output_tokens || 0));
+  const cacheRead = Math.max(0, Math.round(entry.cache_read_tokens || 0));
+  const cacheWrite = Math.max(0, Math.round(entry.cache_write_tokens || 0));
+  const total = Math.max(0, Math.round(entry.total_tokens ?? input + output));
+  const r = db.run(
+    `INSERT INTO token_usage (
+      ts, run_id, hop, message_id, group_id, actor, profile, harness, model,
+      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens,
+      latency_ms, source
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      entry.ts ?? now(),
+      entry.run_id ?? null,
+      entry.hop ?? null,
+      entry.message_id ?? null,
+      entry.group_id ?? null,
+      entry.actor,
+      entry.profile ?? null,
+      entry.harness ?? null,
+      entry.model ?? null,
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      total,
+      entry.latency_ms ?? null,
+      entry.source,
+    ],
+  );
+  return Number(r.lastInsertRowid);
+}
+
+export function setGroupTitle(db: Database, groupId: string, title: string): { id: string; title: string } {
+  const id = normalizeGroupId(groupId, { stripNewPrefix: true });
+  if (!id) throw new Error("missing group_id");
+  const clean = String(title ?? "").trim();
+  if (!clean) throw new Error("group title is empty");
+  db.run(
+    `INSERT INTO groups (id, title, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
+    [id, clean, now()],
+  );
+  return { id, title: clean };
 }
 
 export function normalizeGroupId(raw?: string | null, opts: { stripNewPrefix?: boolean } = {}): string | null {
@@ -94,6 +255,40 @@ export function openDb(path: string): Database {
       last_fired_at TEXT,
       group_id TEXT
     );
+    CREATE TABLE IF NOT EXISTS groups (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      folder_id TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS folders (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL,
+      run_id INTEGER,
+      hop INTEGER,
+      message_id INTEGER,
+      group_id TEXT,
+      actor TEXT NOT NULL,
+      profile TEXT,
+      harness TEXT,
+      model TEXT,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      latency_ms INTEGER,
+      source TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_token_usage_run ON token_usage(run_id);
+    CREATE INDEX IF NOT EXISTS idx_token_usage_actor ON token_usage(actor, ts);
+    CREATE INDEX IF NOT EXISTS idx_token_usage_group ON token_usage(group_id);
   `);
   const ensureGroupId = (table: string) => {
     const cols = db.query(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -109,6 +304,14 @@ export function openDb(path: string): Database {
   const agentCols = db.query(`PRAGMA table_info(agents)`).all() as { name: string }[];
   if (!agentCols.some((c) => c.name === "model")) {
     db.exec(`ALTER TABLE agents ADD COLUMN model TEXT`);
+  }
+  const groupCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
+  if (!groupCols.some((c) => c.name === "folder_id")) {
+    db.exec(`ALTER TABLE groups ADD COLUMN folder_id TEXT`);
+  }
+  const usageCols = db.query(`PRAGMA table_info(token_usage)`).all() as { name: string }[];
+  if (!usageCols.some((c) => c.name === "harness")) {
+    db.exec(`ALTER TABLE token_usage ADD COLUMN harness TEXT`);
   }
   return db;
 }
@@ -153,7 +356,7 @@ export function execExternalSql(db: Database, sql: string, params: unknown[] = [
       `built-in table(s) ${forbidden.join(", ")} are read-only via sql; use bobber agent/trigger commands`,
     );
   }
-  if (tables.length === 0 && /\b(agents|messages|triggers)\b/i.test(stripStrings(sql))) {
+  if (tables.length === 0 && /\b(agents|messages|triggers|groups|token_usage|folders)\b/i.test(stripStrings(sql))) {
     throw new Error("could not verify target table; built-in tables are read-only via sql");
   }
   const res = db.run(sql, params as any[]);

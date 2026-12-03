@@ -65,13 +65,13 @@ bobber trigger rm <name>
 bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
-- **`stream` 标准输出协议**：`stdout` 每输出一行非空文本就会触发一次事件。如果事件文本包含换行，请输出单行 JSON 字符串（`"line1\nline2"`）或单键信封（`{"event": "line1\nline2"}`）。普通 NDJSON 对象（如 `dws event -f ndjson`）会原样透传。
+- **`stream` / `interval` / webhook `summary + content` 协议**：`stdout` 每输出一行非空文本就会触发一次事件。如果事件文本包含换行或需要指定给人类看的摘要，请输出单行 JSON 字符串（`"line1\nline2"`）或信封对象（`{"event": "line1\nline2", "summary": "给人看的一句话摘要"}` 或 `{"content": "...", "summary": "..."}`）。包含其他字段的普通 NDJSON 对象（如 `dws event -f ndjson`）会原样透传。
 
 ### 查看其他实例或跨实例转发
 
 ```bash
 bobber ls [--json]                              # 查看本机有哪些实例及各自蓝图简介
-bobber emit "<text>" --instance <target-name>   # 把事件转发给另一个实例
+bobber emit "<text>" [--summary "<text>"] --instance <target-name>   # 把事件转发给另一个实例
 bobber sql "SELECT * FROM agents"               # 只读查看当前实例的 agent
 bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触发器日志
 ```
@@ -98,6 +98,8 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 |---|---|
 | 查看实例、启停或重载 | `bobber ls --json`、`bobber gateway status --json`、`bobber up \| down \| reload <name>` |
 | 查询业务数据、表结构或消息流转 | 先用 `bobber sql "SELECT name, sql FROM sqlite_master WHERE type='table'" --instance <name>` 查表结构，再查业务表或内置 `messages` / `agents` / `triggers` |
+| 查询 Token 消耗（按 Agent / 链路 / 模型） | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>`（也可看 `/monitor/<name>?tab=usage`；`source='estimated'` 表示按文本长度估算） |
+| 管理监控台左侧自定义分类（`folders`） | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | 直接写入或修改业务数据（不走大模型） | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>`（仅限业务表；写入会自动推送刷新前端） |
 | 派发任务或发送事件让实例里的 agent 处理 | `bobber emit "<text>" --instance <name>`（经 `router` 调度给对应 agent） |
 | 修改实例配置或 ACP 启动命令 | 编辑 `~/.bobber/instances/<name>/config/` 下文件（格式见蓝图 `README.md` 或 `config.example/`）或 `~/.bobber/instances/<name>/config.json`（改 `config.json` 后需 `bobber reload <name>`，若改了 `cmd`/`cwd` 还需 `retire` 旧 agent） |

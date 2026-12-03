@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
 import { normalizeGroupId, now, type AgentRow } from "./db.ts";
 import { paths, type InstanceConfig } from "./instance.ts";
+import type { TokenUsage } from "./llm.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
 export function loadProfiles(blueprintDir: string): Profile[] {
@@ -99,13 +100,24 @@ export class AgentManager {
 
   /** Queue a prompt for an agent; agents handle one prompt at a time. */
   prompt(name: string, message: string): Promise<string> {
+    return this.promptWithMeta(name, message).then((r) => r.reply);
+  }
+
+  /** Queue a prompt for an agent and return reply + usage metadata. */
+  promptWithMeta(
+    name: string,
+    message: string,
+  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
     const prev = this.queues.get(name) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(() => this.runPrompt(name, message));
     this.queues.set(name, run);
     return run;
   }
 
-  private async runPrompt(name: string, message: string): Promise<string> {
+  private async runPrompt(
+    name: string,
+    message: string,
+  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
     this.markBusy(name, true);
     try {
       return await this.runPromptInner(name, message);
@@ -114,7 +126,10 @@ export class AgentManager {
     }
   }
 
-  private async runPromptInner(name: string, message: string): Promise<string> {
+  private async runPromptInner(
+    name: string,
+    message: string,
+  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
     const row = this.get(name);
     if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
     const profile = this.profiles().find((p) => p.name === row.profile);
@@ -126,11 +141,11 @@ export class AgentManager {
       proc = undefined;
     }
     let text = message;
+    const profOverride = this.cfg().agentProfiles?.[row.profile];
     if (!proc || !proc.alive) {
       const instPaths = paths(this.instance);
       mkdirSync(instPaths.configDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
-      const profOverride = this.cfg().agentProfiles?.[row.profile];
       proc = new AcpAgent({
         cmd: row.cmd,
         cwd: row.cwd,
@@ -163,7 +178,16 @@ export class AgentManager {
     }
     this.touch(name);
     try {
-      return await proc.prompt(text);
+      const res = await proc.promptWithMeta(text);
+      return {
+        reply: res.reply,
+        usage: res.usage,
+        model: res.model ?? (row.model || profOverride?.model || undefined),
+        profile: row.profile,
+        cmd: row.cmd,
+        latencyMs: res.latencyMs,
+        promptText: text,
+      };
     } finally {
       if (proc.alive) this.procTurns.set(name, (this.procTurns.get(name) ?? 0) + 1);
       this.touch(name);

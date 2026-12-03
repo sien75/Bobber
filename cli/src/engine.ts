@@ -4,15 +4,16 @@
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentManager } from "./agents.ts";
-import { normalizeGroupId, now, type MessageRow } from "./db.ts";
-import { chat, decideChoice, modelConfig, parseJsonObject, type ChoiceResult } from "./llm.ts";
+import { AgentManager } from "./agents.ts";
+import { normalizeGroupId, now, recordTokenUsage, setGroupTitle, type MessageRow } from "./db.ts";
+import { chat, chatWithUsage, decideChoice, estimateTokens, modelConfig, parseJsonObject, type ChoiceResult, type TokenUsage } from "./llm.ts";
 import {
-  extractSummary,
+  extractExplicitSummary,
   ROUTER_DECISION_INSTRUCTIONS,
   ROUTER_SYSTEM,
   routerDispatchPrompt,
   routerInput,
+  splitSummaryAndContent,
   SUPER_SYSTEM,
   superInput,
   truncate,
@@ -32,6 +33,7 @@ export interface Decision {
   message: string;
   reason: string;
   group?: string;
+  group_title?: string;
   retire?: string[];
   retire_group?: string[];
   trigger_add?: { name: string; type: string; spec: any; group?: string }[];
@@ -86,7 +88,55 @@ export class Engine {
 
   private bindRunGroup(runId: number, groupId: string) {
     this.db.run(`UPDATE messages SET group_id = ? WHERE run_id = ? AND group_id IS NULL`, [groupId, runId]);
+    this.db.run(`UPDATE token_usage SET group_id = ? WHERE run_id = ? AND group_id IS NULL`, [groupId, runId]);
     this.onChange("messages");
+  }
+
+  private recordUsage(entry: {
+    runId: number;
+    hop: number;
+    messageId?: number | null;
+    groupId: string | null;
+    actor: string;
+    profile?: string | null;
+    harness?: string | null;
+    model?: string | null;
+    usage: TokenUsage | null;
+    fallbackInput?: string;
+    fallbackOutput?: string;
+    latencyMs: number;
+  }) {
+    try {
+      const u = entry.usage ?? {
+        inputTokens: estimateTokens(entry.fallbackInput ?? ""),
+        outputTokens: estimateTokens(entry.fallbackOutput ?? ""),
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: estimateTokens(entry.fallbackInput ?? "") + estimateTokens(entry.fallbackOutput ?? ""),
+        model: entry.model ?? undefined,
+        source: "estimated" as const,
+      };
+      recordTokenUsage(this.db, {
+        run_id: entry.runId,
+        hop: entry.hop,
+        message_id: entry.messageId ?? null,
+        group_id: entry.groupId,
+        actor: entry.actor,
+        profile: entry.profile ?? null,
+        harness: entry.harness ?? null,
+        model: u.model ?? entry.model ?? null,
+        input_tokens: u.inputTokens,
+        output_tokens: u.outputTokens,
+        cache_read_tokens: u.cacheReadTokens,
+        cache_write_tokens: u.cacheWriteTokens,
+        total_tokens: u.totalTokens,
+        latency_ms: entry.latencyMs,
+        source: u.source,
+      });
+      this.onChange("token_usage");
+    } catch (e) {
+      this.log(`token_usage record failed: ${(e as Error).message}`);
+    }
   }
 
   private groupSummary(groupId: string): string {
@@ -145,11 +195,17 @@ export class Engine {
   }
 
   private runHistory(msgs: MessageRow[]): HistoryLine[] {
-    return msgs.map((m) => ({
-      from: m.from,
-      to: m.to,
-      text: (m.content || m.summary || (m.to === "stop" ? "(stop)" : "")).trim() || `(${m.reason})`,
-    }));
+    return msgs.map((m) => {
+      const s = (m.summary || "").trim();
+      const c = (m.content || "").trim();
+      let text: string;
+      if (c && s && s !== c && !c.includes(s)) {
+        text = `[summary] ${s}\n${c}`;
+      } else {
+        text = c || s || (m.to === "stop" ? "(stop)" : "") || `(${m.reason})`;
+      }
+      return { from: m.from, to: m.to, text };
+    });
   }
 
   private sopText(): string {
@@ -161,9 +217,23 @@ export class Engine {
   /**
    * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
    */
-  emit(from: string, content: string, opts: { groupId?: string | null } = {}): number {
+  emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null } = {}): number {
     const groupId = normalizeGroupId(opts.groupId);
-    const id = this.record({ from, to: "router", content, summary: truncate(content, LINE_LIMIT), group_id: groupId });
+    const explicitOpt = typeof opts.summary === "string" ? opts.summary.trim() : "";
+    let summary: string;
+    let storedContent = content;
+    if (explicitOpt) {
+      summary = explicitOpt;
+    } else {
+      const extracted = extractExplicitSummary(content);
+      if (extracted) {
+        summary = extracted.summary;
+        storedContent = extracted.content;
+      } else {
+        summary = truncate(content, LINE_LIMIT);
+      }
+    }
+    const id = this.record({ from, to: "router", content: storedContent, summary, group_id: groupId });
     // run_id equals the inbound message id; every hop in this dispatch shares it.
     this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
     this.run(id, groupId).catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
@@ -199,7 +269,7 @@ export class Engine {
       if (!res.agent) return; // stop
       const promptText =
         res.by === "super" && res.message ? res.message : routerDispatchPrompt(runId, this.inboundMessage(runId), groupId);
-      await this.dispatch(res.agent, promptText, runId, groupId);
+      await this.dispatch(res.agent, promptText, runId, groupId, hop);
     }
   }
 
@@ -247,10 +317,22 @@ export class Engine {
       }
       criteria.stop = "This round is done (agent already replied in # Current run and SOP requires no further step), or nothing to do.";
       criteria.super = "Unsure, ambiguous, or new group / agent retirement / trigger changes / complex custom instructions are needed.";
+      const t0 = Date.now();
       try {
         const r = this.decisionModel
           ? await this.decisionModel(input, ROUTER_DECISION_INSTRUCTIONS, criteria)
           : await decideChoice(routerCfg!, input, ROUTER_DECISION_INSTRUCTIONS, criteria);
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "router",
+          model: routerCfg?.model ?? null,
+          usage: r.usage ?? null,
+          fallbackInput: input,
+          fallbackOutput: r.choice,
+          latencyMs: r.latencyMs ?? Date.now() - t0,
+        });
         const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
         const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
         if (r.choice !== "super" && minConf > 0 && r.confidence < minConf) {
@@ -271,8 +353,36 @@ export class Engine {
       }
     }
 
+    const t0 = Date.now();
     try {
-      return normalize(parseJsonObject(await this.model("router", ROUTER_SYSTEM, input)));
+      if (this.model === defaultModel && routerCfg) {
+        const res = await chatWithUsage(routerCfg, ROUTER_SYSTEM, input);
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "router",
+          model: res.model,
+          usage: res.usage,
+          fallbackInput: `${ROUTER_SYSTEM}\n${input}`,
+          fallbackOutput: res.content,
+          latencyMs: res.latencyMs,
+        });
+        return normalize(parseJsonObject(res.content));
+      }
+      const rawReply = await this.model("router", ROUTER_SYSTEM, input);
+      this.recordUsage({
+        runId,
+        hop,
+        groupId,
+        actor: "router",
+        model: routerCfg?.model ?? null,
+        usage: null,
+        fallbackInput: `${ROUTER_SYSTEM}\n${input}`,
+        fallbackOutput: rawReply,
+        latencyMs: Date.now() - t0,
+      });
+      return normalize(parseJsonObject(rawReply));
     } catch (e) {
       this.log(`router failed: ${(e as Error).message}`);
       return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
@@ -301,8 +411,39 @@ export class Engine {
       history: this.history(msgs),
       why,
     });
+    const superCfg = this.model === defaultModel ? modelConfig("super") : null;
+    const t0 = Date.now();
     try {
-      const d = normalize(parseJsonObject(await this.model("super", SUPER_SYSTEM, input)));
+      let rawReply: string;
+      if (this.model === defaultModel && superCfg) {
+        const res = await chatWithUsage(superCfg, SUPER_SYSTEM, input);
+        rawReply = res.content;
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "super",
+          model: res.model,
+          usage: res.usage,
+          fallbackInput: `${SUPER_SYSTEM}\n${input}`,
+          fallbackOutput: rawReply,
+          latencyMs: res.latencyMs,
+        });
+      } else {
+        rawReply = await this.model("super", SUPER_SYSTEM, input);
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "super",
+          model: superCfg?.model ?? null,
+          usage: null,
+          fallbackInput: `${SUPER_SYSTEM}\n${input}`,
+          fallbackOutput: rawReply,
+          latencyMs: Date.now() - t0,
+        });
+      }
+      const d = normalize(parseJsonObject(rawReply));
       if (d.to === "super") return { ...d, to: "stop", reason: `super returned "super": ${d.reason}` };
       return d;
     } catch (e) {
@@ -334,6 +475,15 @@ export class Engine {
           }
         } catch (e) {
           notes.push(`group "${d.group}" failed: ${(e as Error).message}`);
+        }
+      }
+      if (d.group_title && groupId) {
+        try {
+          const saved = setGroupTitle(this.db, groupId, d.group_title);
+          this.onChange("groups");
+          notes.push(`title=${saved.title}`);
+        } catch (e) {
+          notes.push(`group_title failed: ${(e as Error).message}`);
         }
       }
       for (const name of d.retire ?? []) {
@@ -441,23 +591,59 @@ export class Engine {
     return { agent: agentName, by, message: msg, escalations, groupId };
   }
 
-  private async dispatch(agent: string, message: string, runId: number, groupId: string | null) {
+  private async dispatch(agent: string, message: string, runId: number, groupId: string | null, hop: number) {
     let reply: string;
+    let meta: { usage: TokenUsage | null; model?: string; profile: string; cmd?: string; latencyMs: number; promptText: string } | null = null;
+    const t0 = Date.now();
     try {
-      reply = await this.agents.prompt(agent, message);
+      if (this.agents.prompt === AgentManager.prototype.prompt && typeof this.agents.promptWithMeta === "function") {
+        const res = await this.agents.promptWithMeta(agent, message);
+        reply = res.reply;
+        meta = res;
+      } else {
+        reply = await this.agents.prompt(agent, message);
+      }
     } catch (e) {
       reply = `[error] agent ${agent} failed: ${(e as Error).message}\n[summary] failed: ${truncate((e as Error).message, 80)}`;
       this.log(`agent ${agent} failed: ${(e as Error).message}`);
     }
-    this.record({
+    const { summary, content } = splitSummaryAndContent(reply);
+    const msgId = this.record({
       from: `agent:${agent}`,
       to: "router",
-      content: reply,
-      summary: extractSummary(reply),
+      content,
+      summary,
       run_id: runId,
       group_id: groupId,
     });
+    const row = this.agents.get(agent);
+    this.recordUsage({
+      runId,
+      hop,
+      messageId: msgId,
+      groupId,
+      actor: `agent:${agent}`,
+      profile: meta?.profile ?? row?.profile ?? null,
+      harness: harnessFromCmd(meta?.cmd ?? row?.cmd),
+      model: meta?.model ?? row?.model ?? null,
+      usage: meta?.usage ?? null,
+      fallbackInput: meta?.promptText ?? message,
+      fallbackOutput: reply,
+      latencyMs: meta?.latencyMs ?? Date.now() - t0,
+    });
   }
+}
+
+function harnessFromCmd(cmd?: string | null): string | null {
+  const s = String(cmd ?? "").trim();
+  if (!s) return null;
+  if (/aiwork/i.test(s)) return "aiwork";
+  if (/opencode/i.test(s)) return "opencode";
+  if (/cursor/i.test(s)) return "cursor";
+  if (/\bagy\b/i.test(s)) return "agy";
+  if (/dsh-acp/i.test(s)) return "dsh";
+  const first = s.split(/\s+/)[0] ?? "";
+  return first.split("/").pop()?.replace(/\.sh$/i, "") || null;
 }
 
 function normalize(o: any): Decision {
@@ -470,6 +656,7 @@ function normalize(o: any): Decision {
     message: typeof o.message === "string" ? o.message : "",
     reason: typeof o.reason === "string" ? o.reason : "",
     group: typeof o.group === "string" && o.group.trim() ? o.group.trim() : undefined,
+    group_title: typeof o.group_title === "string" && o.group_title.trim() ? o.group_title.trim() : undefined,
     retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,
     retire_group: Array.isArray(o.retire_group) ? o.retire_group.map(String) : undefined,
     trigger_add: Array.isArray(o.trigger_add) ? o.trigger_add : undefined,

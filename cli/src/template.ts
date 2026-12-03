@@ -62,7 +62,7 @@ You are a worker agent in a Bobber app. Handle the inbound event passed in your 
 4. Store large outputs (logs, long reports, binaries) via \`bobber file put <path>\` and save the returned filename in the row.
 
 ## Your output
-End every reply with one concise line (<= 100 chars):
+Always reply in a two-part \`content + summary\` structure: put your detailed output in the body (\`content\`), and end with one concise line (<= 100 chars) for \`summary\`:
 \`[summary] <what you did and stored>; <questions or blockers if any>\`
 
 ## Examples

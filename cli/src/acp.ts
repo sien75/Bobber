@@ -5,6 +5,7 @@ import { createWriteStream, readFileSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { killProcessGroup } from "./instance.ts";
+import { normalizeUsage, type TokenUsage } from "./llm.ts";
 
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
 
@@ -27,6 +28,7 @@ export class AcpAgent {
   private pending = new Map<number, Pending>();
   private sessionId: string | null = null;
   private buffer = "";
+  private turnUsage: TokenUsage | null = null;
   private log: WriteStream;
   private exited = false;
   private exitError: Error | null = null;
@@ -110,10 +112,12 @@ export class AcpAgent {
     }
   }
 
-  /** Send one prompt turn; resolves with the agent's full text reply. */
-  async prompt(text: string): Promise<string> {
+  /** Send one prompt turn; resolves with reply text and any ACP-reported token usage. */
+  async promptWithMeta(text: string): Promise<{ reply: string; usage: TokenUsage | null; model?: string; latencyMs: number }> {
     if (!this.sessionId) throw new Error("agent not started");
     this.buffer = "";
+    this.turnUsage = null;
+    const startedAt = Date.now();
     this.logLine(`>>> prompt (${text.length} chars)`);
     const timeoutMs = this.opts.promptTimeoutMs ?? (Number(process.env.BOBBER_PROMPT_TIMEOUT_MS) || 600_000);
     let res: any;
@@ -133,8 +137,16 @@ export class AcpAgent {
       throw e;
     }
     const reply = this.buffer;
-    this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason})`);
-    return reply;
+    const resUsage = normalizeUsage(res?.usage ?? res?._meta?.usage, this.opts.model, "acp");
+    const usage = resUsage ?? this.turnUsage;
+    this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason}${usage ? `, tokens=${usage.totalTokens}` : ""})`);
+    return { reply, usage, model: usage?.model ?? this.opts.model, latencyMs: Date.now() - startedAt };
+  }
+
+  /** Send one prompt turn; resolves with the agent's full text reply. */
+  async prompt(text: string): Promise<string> {
+    const res = await this.promptWithMeta(text);
+    return res.reply;
   }
 
   stop(): number | null {
@@ -213,6 +225,8 @@ export class AcpAgent {
       if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
         this.buffer += u.content.text;
       }
+      const uUsage = normalizeUsage(u?.usage ?? u?._meta?.usage ?? msg.params?._meta?.usage, this.opts.model, "acp");
+      if (uUsage) this.turnUsage = uUsage;
       return;
     }
     // Request from agent

@@ -2,15 +2,31 @@
 
 English version: [README.md](README.md)
 
-让现有的 coding agent（`agy`、`opencode` 等）变成能持续协作的常驻应用——兼具**后台自动运行**与**自定义 UI 实时展示**两大核心能力。
+**把 coding agent 变成常驻应用：不用你盯着催，也不用切回聊天记录翻上下文。**
 
-平时用 coding agent 只能你问一句它答一句。Bobber 的做法是：你用自然语言写一份**应用蓝图（Blueprint：`sop.md` + `agent-*.md` + `index.html`）**，再拉起一个轻量 **daemon 实例（Instance）**常驻运行——有事件进来就自动流转、派给现成 agent 干活，所有状态落进 SQLite，并通过 `index.html`（以及统一网关与运行时监控）实时只读展示业务数据。
+现在的 AI Agent 能力很强，但用起来依然很累，主要卡在两件事上：
+- **主动推进的心智负担太重**：Agent 不会自己动。你得记着什么时候去触发、做到哪一步该接下一棒、卡住了怎么补一句——人不知不觉成了 Agent 的“监工”。
+- **上下文切换的脑力损耗太大**：同时开几个任务，每个都埋在各自的终端或长聊天记录里。想看一眼进度或结果，得来回切窗口、翻对话、在脑子里重新拼出上下文，甚至忍不住问 Agent 一句“哎，刚才我们聊啥了？”。
+
+对你的 coding agent 说一句“帮我盯着我的 PR，逐个审查，再给我一个看板看结果”，Bobber 就会把它变成一个常驻应用，把这两件事接管下来：
+
+### 1. 事件驱动，不用你盯着推
+定时、webhook、文件变化、流式消息等事件一来，就自动唤起现成的 ACP agent（`agy`、`opencode` 等）并自动路由下一步，不用你一句句去催。每一次调度决策和 agent 对话，都能在运行时监控里回放。
+
+### 2. 结果进表，看看板不翻聊天记录
+agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `index.html` 看板实时读表展示。状态与结论集中在一页里，不用再去翻聊天记录拼凑上下文。
+
+一个应用就是一份用大白话写成的蓝图（`sop.md` + `agent-*.md` + `index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
 
 ---
 
 ## 安装
 
-支持 macOS 和 Linux（含 WSL2）。
+**环境要求：**
+- **系统**：macOS 或 Linux（含 WSL2）
+- **运行时**：[Bun](https://bun.sh)
+- **后台干活的 Agent**：至少一个支持 ACP 的 agent（如 `agy`、`opencode` 等）——它负责在后台执行任务，与你用来安装或编写蓝图的 coding agent（Claude Code、`agy`、`opencode` 等）是两件事
+- **调度模型**：在 `~/.bobber/.env` 中配置两个 OpenAI 兼容模型（一个快/便宜的 **Router** 模型 + 一个强模型 **Super**；两者可共用同一个 URL 和 Key）
 
 把下面整段话发给你的 coding agent（Claude Code / opencode / agy 等）：
 
@@ -30,6 +46,28 @@ English version: [README.md](README.md)
 10. 告诉我安装/升级结果、当前版本号，以及 skill 装到了哪些目录。
 ```
 
+<details>
+<summary>手动安装</summary>
+
+```bash
+git clone https://github.com/sien75/Bobber ~/.bobber/src
+cd ~/.bobber/src/cli && bun install && bun link
+mkdir -p ~/.agents/skills && cp -r ~/.bobber/src/skills/bobber ~/.agents/skills/bobber
+
+cat <<'EOF' > ~/.bobber/.env
+BOBBER_ROUTER_URL=
+BOBBER_ROUTER_KEY=
+BOBBER_ROUTER_MODEL=
+BOBBER_SUPER_URL=
+BOBBER_SUPER_KEY=
+BOBBER_SUPER_MODEL=
+EOF
+```
+
+确认 `~/.bun/bin` 在 `PATH` 中，填写好 `~/.bobber/.env` 后执行 `bobber --version` 验证安装。
+
+</details>
+
 ---
 
 ## 快速开始
@@ -47,6 +85,18 @@ English version: [README.md](README.md)
 ```text
 帮我往 my-app 发一条测试请求，看看运行状态，并把前端页面地址发给我。
 ```
+
+### 常用命令
+
+统一网关默认监听 `http://127.0.0.1:7500`，可访问各应用看板与运行时监控。
+
+| 命令 | 用途 |
+|---|---|
+| `bobber ls` | 查看实例列表、状态和看板地址 |
+| `bobber up \| down \| reload <name>` | 启动、停止或重载实例 |
+| `bobber emit "<text>" --instance <name>` | 向指定实例发送一条事件 |
+| `bobber sql "<query>" --instance <name>` | 直接查询或更新业务表 |
+| `bobber log --instance <name>` | 查看最近的触发器与 agent 日志 |
 
 ---
 

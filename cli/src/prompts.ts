@@ -23,10 +23,10 @@ Based on the full state below, decide:
 - <agent name>: hand the task to an existing agent.
 - new:<profile>: create a new agent from a profile and hand the task to it.
 - stop: nothing more to do, or cannot proceed further.
-You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>"), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
+You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>", plus an optional short Chinese/human-readable "group_title" when creating or updating a group), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
 Do not do the work yourself. Output JSON only:
-{"to": "...", "message": "...", "reason": "...", "group": "<group_id | new:<group_id>>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
-group, retire, retire_group, trigger_add and trigger_rm are optional.
+{"to": "...", "message": "...", "reason": "...", "group": "<group_id | new:<group_id>>", "group_title": "<short title>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
+group, group_title, retire, retire_group, trigger_add and trigger_rm are optional.
 Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; stream {"command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
 
 export interface Profile {
@@ -172,9 +172,33 @@ bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id 
 ${profileText}
 
 # Reply rule
-Reply freely, but end with one line (≤100 chars):
+Always reply in a two-part \`content + summary\` structure:
+1. Write your detailed findings, actions, or response in the body (this becomes \`content\`).
+2. End with a single concise line (≤100 chars) starting with \`[summary]\` (this becomes \`summary\`, shown on the flow graph and at the top of your message):
 [summary] <progress/result>; <questions or requests>
 Next steps are decided by the dispatcher.`;
+}
+
+/** Extract an explicit trailing "[summary] ..." line and return { summary, content } with that line removed from content. */
+export function extractExplicitSummary(text: string): { summary: string; content: string } | null {
+  const lines = text.trim().split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^\s*\[summary\]\s*(.*)$/i.exec(lines[i]!);
+    if (m) {
+      const summary = m[1]!.trim();
+      if (!summary) continue;
+      const content = [...lines.slice(0, i), ...lines.slice(i + 1)].join("\n").trim();
+      return { summary, content };
+    }
+  }
+  return null;
+}
+
+/** Split an agent reply into separate { summary, content }, falling back to extractSummary when no [summary] line exists. */
+export function splitSummaryAndContent(reply: string): { summary: string; content: string } {
+  const explicit = extractExplicitSummary(reply);
+  if (explicit) return explicit;
+  return { summary: extractSummary(reply), content: reply.trim() };
 }
 
 /** Extract the trailing "[summary] ..." line; fall back to the last 200 chars. */

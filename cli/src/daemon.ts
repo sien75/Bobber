@@ -3,12 +3,24 @@ import type { ServerWebSocket } from "bun";
 import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { AgentManager } from "./agents.ts";
-import { execExternalSql, openDb } from "./db.ts";
+import {
+  createFolder,
+  deleteFolder,
+  execExternalSql,
+  listFolders,
+  moveGroupToFolder,
+  normalizeGroupId,
+  openDb,
+  renameFolder,
+  reorderFolders,
+  resolveFolderId,
+  setGroupTitle,
+} from "./db.ts";
 import { defaultModel, Engine, type ModelFn } from "./engine.ts";
 import { CLIENT_JS } from "./frontend-client.ts";
 import { listInstances, loadEnvFile, parseDuration, paths, readConfig, waitProcessGroupsDead, writeConfig, type InstanceConfig } from "./instance.ts";
 import { readGateway } from "./gateway.ts";
-import { TriggerRunner } from "./triggers.ts";
+import { parseStreamEvent, TriggerRunner } from "./triggers.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -61,9 +73,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   const triggers = new TriggerRunner(
     db,
     () => cfg.blueprint,
-    (tname, text, groupId) => {
+    (tname, text, groupId, summary) => {
       log(`trigger ${tname} fired${groupId ? ` (group=${groupId})` : ""}`);
-      engine.emit(`trigger:${tname}`, text, { groupId });
+      engine.emit(`trigger:${tname}`, text, { groupId, summary });
     },
     log,
     { instance: name, triggerLog: (t) => p.triggerLog(t) },
@@ -101,7 +113,8 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         const text = String(body.text ?? "").trim();
         if (!text) throw new Error("empty text");
         const from = /^(user|instance|agent):[\w-]+$/.test(body.from ?? "") ? body.from : "user:cli";
-        return json({ id: engine.emit(from, text, { groupId: body.group }) });
+        const summary = typeof body.summary === "string" ? body.summary : undefined;
+        return json({ id: engine.emit(from, text, { groupId: body.group, summary }) });
       }
       case "agent/add":
         return json(agents.add({ profile: body.profile, name: body.name, cmd: body.cmd, cwd: body.cwd, createdBy: body.createdBy || "user", groupId: body.group }));
@@ -126,6 +139,46 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         const removedTriggers = triggers.removeGroup(gid);
         if (removedTriggers.length) broadcast(["triggers"]);
         return json({ retiredAgents, removedTriggers });
+      }
+      case "group/title": {
+        const gid = normalizeGroupId(body.group, { stripNewPrefix: true });
+        if (!gid) throw new Error("missing group");
+        const saved = setGroupTitle(db, gid, String(body.title ?? ""));
+        broadcast(["groups"]);
+        return json(saved);
+      }
+      case "folder/ls":
+        return json(listFolders(db));
+      case "folder/add": {
+        const f = createFolder(db, String(body.name ?? ""));
+        broadcast(["folders"]);
+        return json(f);
+      }
+      case "folder/rename": {
+        const id = resolveFolderId(db, String(body.folder ?? ""));
+        renameFolder(db, id, String(body.name ?? ""));
+        broadcast(["folders"]);
+        return json({ id, name: String(body.name ?? "").trim() });
+      }
+      case "folder/rm": {
+        const id = resolveFolderId(db, String(body.folder ?? ""));
+        deleteFolder(db, id);
+        broadcast(["folders", "groups"]);
+        return json({ ok: true, id });
+      }
+      case "folder/order": {
+        const rawIds: string[] = Array.isArray(body.folders) ? body.folders.map(String) : [];
+        const ids = rawIds.map((x) => resolveFolderId(db, x));
+        reorderFolders(db, ids);
+        broadcast(["folders"]);
+        return json(listFolders(db));
+      }
+      case "folder/mv": {
+        const rawFolder = body.folder == null ? "" : String(body.folder).trim();
+        const fid = !rawFolder || rawFolder === "none" || rawFolder === "default" ? null : resolveFolderId(db, rawFolder);
+        moveGroupToFolder(db, String(body.group ?? ""), fid);
+        broadcast(["groups"]);
+        return json({ ok: true, group: body.group, folderId: fid });
       }
       case "reload":
         cfg = readConfig(name);
@@ -203,8 +256,10 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
             if (pathname.startsWith("/hooks/")) {
               const tname = triggers.webhookFor(pathname.slice("/hooks/".length));
               if (!tname) return new Response("no webhook trigger for this path", { status: 404 });
-              const text = (await req.text()).trim() || `webhook ${tname} called`;
-              triggers.fireNow(tname, text);
+              const raw = (await req.text()).trim();
+              const ev = raw ? parseStreamEvent(raw) : null;
+              if (ev) triggers.fireNow(tname, ev.content, ev.summary);
+              else triggers.fireNow(tname, `webhook ${tname} called`);
               return json({ ok: true });
             }
             return serveStatic(pathname);
@@ -232,7 +287,8 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
               else if (msg.op === "send") {
                 const text = String(msg.text ?? "").trim();
                 if (!text) throw new Error("empty text");
-                reply({ id: engine.emit("user:fe", text, { groupId: msg.group }) });
+                const summary = typeof msg.summary === "string" ? msg.summary : undefined;
+                reply({ id: engine.emit("user:fe", text, { groupId: msg.group, summary }) });
               } else reply(null, `unknown op: ${msg.op}`);
             } catch (e) {
               reply(null, (e as Error).message);

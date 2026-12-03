@@ -2,15 +2,31 @@
 
 中文版：[README-zh.md](README-zh.md)
 
-An always-on multi-agent app runtime for coding agents—combining **autonomous background execution** with **custom live UI display**.
+**Turn your coding agent into an always-on app—no babysitting, no digging through chat logs.**
 
-Coding agents (`agy`, `opencode`, etc.) normally wait for one prompt at a time. Bobber lets you define an **app** with a **blueprint** (`sop.md` + `agent-*.md` + `index.html`), then runs a lightweight **daemon** instance that listens for events, routes tasks between agents, stores everything in SQLite, and serves a read-only custom `index.html` dashboard (plus a unified gateway and runtime monitor) backed by live data.
+Today's AI agents are powerful, yet working with them still wears you down in two ways:
+- **The mental load of driving every step**: agents sit idle until you prompt them. Remembering when to trigger work, what to hand off next, and whether something stalled turns you into a full-time dispatcher.
+- **The cognitive cost of context switching**: juggling tasks across separate terminals and long chat threads forces you to jump between windows, scroll transcripts, rebuild state in your head, or end up asking the agent, *"Wait, where did we leave off?"*
+
+Tell your coding agent something like *"watch my PRs, review each one, and give me a board for the results"*. Bobber turns that into an always-on app built to remove both burdens:
+
+### 1. Event-driven—runs without you nudging it
+Events such as cron schedules, webhooks, file changes, and streams wake up off-the-shelf ACP agents (`agy`, `opencode`, …) and route each step automatically, so you don't have to prompt them yourself. The runtime monitor lets you replay every routing decision and every agent conversation.
+
+### 2. Structured results—glance at a board instead of chat logs
+Agents write structured output into the app's own SQLite tables, and your custom `index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
+
+An app is a plain-language blueprint (`sop.md` + `agent-*.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
 
 ---
 
 ## Install
 
-Supports macOS and Linux (including WSL2).
+**Requirements:**
+- **OS**: macOS or Linux (including WSL2)
+- **Runtime**: [Bun](https://bun.sh)
+- **Background worker agent**: at least one ACP-capable agent (`agy`, `opencode`, etc.)—distinct from whichever coding agent (Claude Code, `agy`, `opencode`, etc.) you use to install or author blueprints
+- **Dispatcher models**: two OpenAI-compatible models in `~/.bobber/.env` (a fast/cheap **Router** model + a strong **Super** model; both can share the same URL and key)
 
 Copy this prompt to your coding agent (Claude Code, opencode, agy, etc.):
 
@@ -30,6 +46,28 @@ Steps:
 10. Tell me the install/upgrade result, the active version, and which directories the skill was installed into.
 ```
 
+<details>
+<summary>Manual install</summary>
+
+```bash
+git clone https://github.com/sien75/Bobber ~/.bobber/src
+cd ~/.bobber/src/cli && bun install && bun link
+mkdir -p ~/.agents/skills && cp -r ~/.bobber/src/skills/bobber ~/.agents/skills/bobber
+
+cat <<'EOF' > ~/.bobber/.env
+BOBBER_ROUTER_URL=
+BOBBER_ROUTER_KEY=
+BOBBER_ROUTER_MODEL=
+BOBBER_SUPER_URL=
+BOBBER_SUPER_KEY=
+BOBBER_SUPER_MODEL=
+EOF
+```
+
+Make sure `~/.bun/bin` is on your `PATH`, then fill in `~/.bobber/.env` and verify with `bobber --version`.
+
+</details>
+
 ---
 
 ## Quick start
@@ -47,6 +85,18 @@ Once it's running, you can also tell your agent:
 ```text
 Send a test request to my-app, check the status, and show me the frontend URL.
 ```
+
+### Useful commands
+
+The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards and runtime monitor.
+
+| Command | Purpose |
+|---|---|
+| `bobber ls` | List instances, status, and dashboard URLs |
+| `bobber up \| down \| reload <name>` | Start, stop, or reload an instance |
+| `bobber emit "<text>" --instance <name>` | Send an event to an instance |
+| `bobber sql "<query>" --instance <name>` | Query or update business tables directly |
+| `bobber log --instance <name>` | Inspect recent trigger and agent logs |
 
 ---
 
