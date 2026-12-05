@@ -200,9 +200,10 @@ const LIGHT_THEME_CSS = `
   }
   .mon-body .chat-sidebar { height: 100%; min-height: 0; max-height: none; overflow-y: auto; }
   .token-brief { margin-top: 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .mon-tabs { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
-  .mon-tab { border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-family: inherit; }
-  .mon-tab.active { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, .06); }
+  .mon-tabs { display: inline-flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); padding: 0 2px; }
+  .mon-tab { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; padding: 6px 2px; cursor: pointer; font-family: inherit; transition: color .12s, border-color .12s; }
+  .mon-tab:hover { color: var(--ink); }
+  .mon-tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent, #2563eb); }
   .tok-pill { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
   .tok-pill.est { border-style: dashed; color: #64748b; }
   .usage-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px; width: 100%; box-sizing: border-box; background: var(--bg); }
@@ -222,6 +223,7 @@ const LIGHT_THEME_CSS = `
   .usage-group-meta { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .folder-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 8px 4px; }
   .folder-toggle { border: 0; background: transparent; padding: 0; font-size: 11px; font-weight: 600; color: var(--accent, #2563eb); cursor: pointer; display: flex; align-items: center; gap: 4px; font-family: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folder-toggle.muted { color: var(--muted); }
   .usage-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--ink); }
   .usage-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .usage-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); }
@@ -471,8 +473,10 @@ const LIGHT_THEME_CSS = `
   .group-item.active { background: #ffffff; border-color: var(--line); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05); }
   .group-item.retired { opacity: 0.72; }
   .group-item-name { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .group-item-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
   .group-item-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .badge.running-cnt { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+  .badge.done-unread-cnt { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
   .badge.idle-cnt { background: #f1f5f9; color: #94a3b8; }
   .chat-main { display: flex; flex-direction: column; min-width: 0; background: #ffffff; }
   .chat-head {
@@ -826,7 +830,7 @@ export function renderMonitor(name: string, gwPort: number): string {
       <div class="mon-tabs" id="mon-tabs" title="点击开关面板（至少保留一个）">
         <button type="button" class="mon-tab active" data-pane="flow">链路流转</button>
         <button type="button" class="mon-tab active" data-pane="chat">聊天面板</button>
-        <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
+        <button type="button" class="mon-tab active" data-pane="usage">Token 消耗</button>
       </div>
     </div>
     <div class="mon-top-right">
@@ -846,7 +850,7 @@ export function renderMonitor(name: string, gwPort: number): string {
       <div class="chat-head" id="chat-head"></div>
       <div class="chat-feed" id="chat-feed"></div>
     </div>
-    <section class="usage-pane" id="usage-pane" hidden></section>
+    <section class="usage-pane" id="usage-pane"></section>
   </main>
 
   <script id="monitor-data" type="application/json">${safeJsonScript(payload)}</script>
@@ -870,7 +874,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     const initUsageOnly = new URLSearchParams(location.search).get("tab") === "usage";
     const panes = initUsageOnly
       ? { flow: false, chat: false, usage: true }
-      : { flow: true, chat: true, usage: false };
+      : { flow: true, chat: true, usage: true };
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
 
     function fmtTok(n) {
@@ -1268,7 +1272,7 @@ ${MONITOR_MD_JS}
         const lastMs = new Date(last.ts).getTime();
         let status = "done";
         if (last.to !== "stop") {
-          if (Number.isFinite(lastMs) && now - lastMs > staleMs) {
+          if (g.retired || (Number.isFinite(lastMs) && now - lastMs > staleMs)) {
             status = "stale";
           } else {
             status = "running";
@@ -1505,6 +1509,50 @@ ${MONITOR_MD_JS}
     }
 
     const collapsedFolders = new Set();
+    const SEEN_DONE_KEY = "bobber:seen-done:" + (data.encodedName || data.name || "default");
+    let seenDoneMap = {};
+    let hasSeenStore = false;
+    try {
+      const rawSeen = localStorage.getItem(SEEN_DONE_KEY);
+      if (rawSeen !== null) {
+        const parsed = JSON.parse(rawSeen);
+        if (parsed && typeof parsed === "object") {
+          seenDoneMap = parsed;
+          hasSeenStore = true;
+        }
+      }
+    } catch {}
+
+    function saveSeenDoneMap() {
+      try {
+        localStorage.setItem(SEEN_DONE_KEY, JSON.stringify(seenDoneMap));
+      } catch {}
+    }
+
+    function maxDoneMsInGroup(g) {
+      let maxDone = 0;
+      for (const l of buildLanes(g).lanes) {
+        if (l.status === "done" && l.lastMs > maxDone) maxDone = l.lastMs;
+      }
+      return maxDone;
+    }
+
+    function markGroupDoneSeen(g) {
+      if (!g) return;
+      const maxDone = maxDoneMsInGroup(g);
+      if (maxDone > (seenDoneMap[g.id] || 0)) {
+        seenDoneMap[g.id] = maxDone;
+        saveSeenDoneMap();
+      }
+    }
+
+    if (!hasSeenStore && Array.isArray(liveState.groups)) {
+      for (const g of liveState.groups) {
+        const maxDone = maxDoneMsInGroup(g);
+        if (maxDone > 0) seenDoneMap[g.id] = maxDone;
+      }
+      saveSeenDoneMap();
+    }
 
     function renderSidebar() {
       const groups = liveState.groups || [];
@@ -1529,6 +1577,9 @@ ${MONITOR_MD_JS}
         const first = activeGroups[0] || retiredGroups[0] || groups[0];
         selectedGroupId = first ? first.id : null;
       }
+      if (selectedGroupId) {
+        markGroupDoneSeen(groups.find((g) => g.id === selectedGroupId));
+      }
 
       const makeGroupBtn = (g) => {
         const btn = document.createElement("button");
@@ -1539,23 +1590,41 @@ ${MONITOR_MD_JS}
         const nameSpan = document.createElement("span");
         nameSpan.textContent = g.label;
         if (!g.isUngrouped && g.label !== g.id) btn.title = g.id;
-        const running = buildLanes(g).runningCount;
+        const lanesRes = buildLanes(g);
+        const running = lanesRes.runningCount;
+        const seenMs = seenDoneMap[g.id] || 0;
+        const unreadDone = g.id === selectedGroupId
+          ? 0
+          : lanesRes.lanes.filter((l) => l.status === "done" && l.lastMs > seenMs).length;
         nameRow.append(nameSpan);
-        if (running > 0) {
-          const cntSpan = document.createElement("span");
-          cntSpan.className = "badge running-cnt";
-          cntSpan.textContent = String(running);
-          cntSpan.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
-          nameRow.append(cntSpan);
+        if (running > 0 || unreadDone > 0) {
+          const badges = document.createElement("span");
+          badges.className = "group-item-badges";
+          if (running > 0) {
+            const cntSpan = document.createElement("span");
+            cntSpan.className = "badge running-cnt";
+            cntSpan.textContent = String(running);
+            cntSpan.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
+            badges.append(cntSpan);
+          }
+          if (unreadDone > 0) {
+            const doneSpan = document.createElement("span");
+            doneSpan.className = "badge done-unread-cnt";
+            doneSpan.textContent = String(unreadDone);
+            doneSpan.title = "已完成未查看 " + unreadDone + " 轮";
+            badges.append(doneSpan);
+          }
+          nameRow.append(badges);
         }
 
         const metaRow = document.createElement("div");
         metaRow.className = "group-item-meta";
-        metaRow.textContent = (g.agents && g.agents.length ? g.agents.join(", ") : "无 agent") + " · " + fmtTime(g.lastTs) + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
+        metaRow.textContent = fmtTime(g.lastTs);
 
         btn.append(nameRow, metaRow);
         btn.addEventListener("click", () => {
           selectedGroupId = g.id;
+          markGroupDoneSeen(g);
           flowPage = 1;
           setGroupUrl(g.id);
           renderSidebar();
@@ -1599,25 +1668,51 @@ ${MONITOR_MD_JS}
       if (defaultItems.length) {
         const sec = document.createElement("div");
         if (folders.length) sec.className = "sidebar-divider";
-        const lbl = document.createElement("div");
-        lbl.className = "sidebar-label";
-        lbl.textContent = "默认分类 (" + defaultItems.length + ")";
-        const list = document.createElement("div");
-        list.className = "sidebar-list";
-        defaultItems.forEach((g) => list.appendChild(makeGroupBtn(g)));
-        sec.append(lbl, list);
+        const head = document.createElement("div");
+        head.className = "folder-head";
+        const isCollapsed = collapsedFolders.has("__default__");
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "folder-toggle muted";
+        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + "默认分类 (" + defaultItems.length + ")";
+        tog.addEventListener("click", () => {
+          if (collapsedFolders.has("__default__")) collapsedFolders.delete("__default__");
+          else collapsedFolders.add("__default__");
+          renderSidebar();
+        });
+        head.append(tog);
+        sec.appendChild(head);
+        if (!isCollapsed) {
+          const list = document.createElement("div");
+          list.className = "sidebar-list";
+          defaultItems.forEach((g) => list.appendChild(makeGroupBtn(g)));
+          sec.appendChild(list);
+        }
         sections.push(sec);
       }
       if (retiredGroups.length) {
         const sec = document.createElement("div");
         sec.className = "sidebar-divider";
-        const lbl = document.createElement("div");
-        lbl.className = "sidebar-label";
-        lbl.textContent = "已退役 (" + retiredGroups.length + ")";
-        const list = document.createElement("div");
-        list.className = "sidebar-list";
-        retiredGroups.forEach((g) => list.appendChild(makeGroupBtn(g)));
-        sec.append(lbl, list);
+        const head = document.createElement("div");
+        head.className = "folder-head";
+        const isCollapsed = collapsedFolders.has("__retired__");
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "folder-toggle muted";
+        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + "已退役 (" + retiredGroups.length + ")";
+        tog.addEventListener("click", () => {
+          if (collapsedFolders.has("__retired__")) collapsedFolders.delete("__retired__");
+          else collapsedFolders.add("__retired__");
+          renderSidebar();
+        });
+        head.append(tog);
+        sec.appendChild(head);
+        if (!isCollapsed) {
+          const list = document.createElement("div");
+          list.className = "sidebar-list";
+          retiredGroups.forEach((g) => list.appendChild(makeGroupBtn(g)));
+          sec.appendChild(list);
+        }
         sections.push(sec);
       }
 

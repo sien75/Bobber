@@ -1194,3 +1194,133 @@ test("monitor folders: create, rename, reorder, move group, and delete", async (
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("AgentManager.reloadProfiles syncs active agents and restarts idle procs on config change", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { createInstance, paths } = await import("../src/instance.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-reload-cfg-"));
+  const bpDir = join(home, "bp");
+  const prev = process.env.BOBBER_HOME;
+  process.env.BOBBER_HOME = home;
+  try {
+    mkdirSync(bpDir, { recursive: true });
+    writeFileSync(join(bpDir, "sop.md"), "Route tasks.");
+    writeFileSync(join(bpDir, "agent-dev.md"), "Developer.");
+    createInstance("reload-cfg-demo", bpDir);
+
+    const mockServer = join(home, "mock-acp.ts");
+    writeFileSync(
+      mockServer,
+      `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let currentModel = "none";
+let currentEffort = "none";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } }));
+  } else if (msg.method === "session/set_model") {
+    currentModel = msg.params.modelId;
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  } else if (msg.method === "session/set_config_option") {
+    currentEffort = msg.params.value;
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  } else if (msg.method === "session/prompt") {
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: currentModel + "|" + currentEffort } } },
+    }));
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+`,
+    );
+
+    const cfg: import("../src/instance.ts").InstanceConfig = {
+      blueprint: bpDir,
+      port: 0,
+      agentDefaults: { cmd: `bun ${mockServer}`, cwd: bpDir },
+      agentProfiles: { dev: { model: "model-v1", configOptions: { effort: "low" } } },
+      idleRetire: "24h",
+    };
+    const db = openDb(paths("reload-cfg-demo").db);
+    let agentChanges = 0;
+    const agents = new AgentManager(
+      db,
+      "reload-cfg-demo",
+      () => cfg,
+      (a) => paths("reload-cfg-demo").agentLog(a),
+      (t) => {
+        if (t === "agents") agentChanges++;
+      },
+    );
+
+    const active = agents.add({ profile: "dev", createdBy: "router" });
+    const retired = agents.add({ profile: "dev", createdBy: "router" });
+    agents.retire(retired.name);
+
+    const res1 = await agents.promptWithMeta(active.name, "turn 1");
+    expect(res1.reply).toBe("model-v1|low");
+    expect(res1.model).toBe("model-v1");
+
+    // No-op reload should not stop the idle process
+    expect(agents.reloadProfiles()).toEqual([]);
+
+    // Update model and configOptions in config
+    cfg.agentProfiles!.dev = { model: "model-v2", configOptions: { effort: "high" } };
+    const changesBefore = agentChanges;
+    const refreshed = agents.reloadProfiles();
+    expect(refreshed).toEqual([active.name]);
+    expect(agentChanges).toBeGreaterThan(changesBefore);
+
+    // Active row updated, retired row untouched
+    expect(agents.get(active.name)!.model).toBe("model-v2");
+    expect(agents.get(retired.name)!.model).toBe("model-v1");
+
+    // Next turn boots fresh process with updated model and configOptions
+    const res2 = await agents.promptWithMeta(active.name, "turn 2");
+    expect(res2.reply).toBe("model-v2|high");
+    expect(res2.model).toBe("model-v2");
+
+    agents.stopAll();
+    db.close();
+  } finally {
+    if (prev === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prev;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("loadEnvFile respects override option", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { loadEnvFile } = await import("../src/instance.ts");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-env-override-"));
+  const prevHome = process.env.BOBBER_HOME;
+  const prevModel = process.env.BOBBER_SUPER_MODEL;
+  process.env.BOBBER_HOME = home;
+  process.env.BOBBER_SUPER_MODEL = "old-model";
+  try {
+    writeFileSync(join(home, ".env"), "BOBBER_SUPER_MODEL=new-model\n");
+    loadEnvFile();
+    expect(process.env.BOBBER_SUPER_MODEL).toBe("old-model");
+    loadEnvFile({ override: true });
+    expect(process.env.BOBBER_SUPER_MODEL).toBe("new-model");
+  } finally {
+    if (prevHome === undefined) delete process.env.BOBBER_HOME;
+    else process.env.BOBBER_HOME = prevHome;
+    if (prevModel === undefined) delete process.env.BOBBER_SUPER_MODEL;
+    else process.env.BOBBER_SUPER_MODEL = prevModel;
+    rmSync(home, { recursive: true, force: true });
+  }
+});

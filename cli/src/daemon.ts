@@ -82,6 +82,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   );
   engine = new Engine(db, agents, triggers, () => cfg.blueprint, (t) => broadcast([t]), log, opts.model ?? defaultModel);
   triggers.reload();
+  agents.reloadProfiles();
 
   const idleTimer = setInterval(() => {
     try {
@@ -181,6 +182,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         return json({ ok: true, group: body.group, folderId: fid });
       }
       case "reload":
+        loadEnvFile({ override: true });
         cfg = readConfig(name);
         triggers.reload();
         agents.reloadProfiles();

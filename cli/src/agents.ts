@@ -24,6 +24,7 @@ export function loadProfiles(blueprintDir: string): Profile[] {
 export class AgentManager {
   private procs = new Map<string, AcpAgent>();
   private procProfileText = new Map<string, string>();
+  private procConfigKey = new Map<string, string>();
   private procTurns = new Map<string, number>();
   private queues = new Map<string, Promise<unknown>>();
 
@@ -135,22 +136,30 @@ export class AgentManager {
     const profile = this.profiles().find((p) => p.name === row.profile);
     if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
     let proc = this.procs.get(name);
+    const rt = this.resolveRuntime(row.profile);
+    const nextCfgKey = this.configKey(rt);
+    if (this.syncRowConfig(row, rt)) this.onChange("agents");
     const maxTurns = this.cfg().maxSessionTurns ?? 0;
-    if (proc && proc.alive && (this.procProfileText.get(name) !== profile.text || (maxTurns > 0 && (this.procTurns.get(name) ?? 0) >= maxTurns))) {
+    if (
+      proc &&
+      proc.alive &&
+      (this.procProfileText.get(name) !== profile.text ||
+        this.procConfigKey.get(name) !== nextCfgKey ||
+        (maxTurns > 0 && (this.procTurns.get(name) ?? 0) >= maxTurns))
+    ) {
       this.stopProc(name);
       proc = undefined;
     }
     let text = message;
-    const profOverride = this.cfg().agentProfiles?.[row.profile];
     if (!proc || !proc.alive) {
       const instPaths = paths(this.instance);
       mkdirSync(instPaths.configDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
       proc = new AcpAgent({
-        cmd: row.cmd,
-        cwd: row.cwd,
-        model: row.model || profOverride?.model || undefined,
-        configOptions: profOverride?.configOptions,
+        cmd: rt.cmd,
+        cwd: rt.cwd,
+        model: rt.model ?? undefined,
+        configOptions: rt.configOptions,
         env: {
           BOBBER_INSTANCE: this.instance,
           BOBBER_AGENT: name,
@@ -163,6 +172,7 @@ export class AgentManager {
       });
       this.procs.set(name, proc);
       this.procProfileText.set(name, profile.text);
+      this.procConfigKey.set(name, nextCfgKey);
       this.procTurns.set(name, 0);
       try {
         await proc.start();
@@ -170,6 +180,7 @@ export class AgentManager {
         proc.stop();
         this.procs.delete(name);
         this.procProfileText.delete(name);
+        this.procConfigKey.delete(name);
         this.procTurns.delete(name);
         throw e;
       }
@@ -182,9 +193,9 @@ export class AgentManager {
       return {
         reply: res.reply,
         usage: res.usage,
-        model: res.model ?? (row.model || profOverride?.model || undefined),
+        model: res.model ?? (rt.model || undefined),
         profile: row.profile,
-        cmd: row.cmd,
+        cmd: rt.cmd,
         latencyMs: res.latencyMs,
         promptText: text,
       };
@@ -221,15 +232,52 @@ export class AgentManager {
     else this.busy.delete(name);
   }
 
-  /** Stop idle running ACP processes whose `agent-<profile>.md` changed on disk so they re-bootstrap next turn. */
+  private resolveRuntime(profile: string): {
+    cmd: string;
+    cwd: string;
+    model: string | null;
+    configOptions?: Record<string, string>;
+  } {
+    const cfg = this.cfg();
+    const d = cfg.agentDefaults;
+    const prof = cfg.agentProfiles?.[profile];
+    return {
+      cmd: prof?.cmd || d.cmd,
+      cwd: prof?.cwd || d.cwd,
+      model: prof?.model || null,
+      configOptions: prof?.configOptions,
+    };
+  }
+
+  private configKey(rt: { cmd: string; cwd: string; model: string | null; configOptions?: Record<string, string> }): string {
+    const sortedOpts = rt.configOptions
+      ? Object.fromEntries(Object.entries(rt.configOptions).sort(([a], [b]) => a.localeCompare(b)))
+      : null;
+    return JSON.stringify({ cmd: rt.cmd, cwd: rt.cwd, model: rt.model, configOptions: sortedOpts });
+  }
+
+  private syncRowConfig(row: AgentRow, rt: { cmd: string; cwd: string; model: string | null }): boolean {
+    if (row.cmd === rt.cmd && row.cwd === rt.cwd && (row.model ?? null) === rt.model) return false;
+    this.db.run(`UPDATE agents SET cmd = ?, cwd = ?, model = ? WHERE name = ?`, [rt.cmd, rt.cwd, rt.model, row.name]);
+    return true;
+  }
+
+  /** Sync active agent rows with current config and stop idle ACP processes whose profile text or runtime config changed. */
   reloadProfiles(): string[] {
+    let dbChanged = false;
+    for (const row of this.list()) {
+      if (this.syncRowConfig(row, this.resolveRuntime(row.profile))) dbChanged = true;
+    }
+    if (dbChanged) this.onChange("agents");
+
     const byName = new Map(this.profiles().map((p) => [p.name, p.text]));
     const refreshed: string[] = [];
     for (const name of [...this.procs.keys()]) {
       if (this.isBusy(name)) continue;
       const row = this.get(name);
       const nextText = row ? byName.get(row.profile) : undefined;
-      if (nextText === undefined || this.procProfileText.get(name) !== nextText) {
+      const nextCfgKey = row ? this.configKey(this.resolveRuntime(row.profile)) : undefined;
+      if (nextText === undefined || this.procProfileText.get(name) !== nextText || !row || this.procConfigKey.get(name) !== nextCfgKey) {
         this.stopProc(name);
         refreshed.push(name);
       }
@@ -240,6 +288,7 @@ export class AgentManager {
   private stopProc(name: string): number | null {
     const p = this.procs.get(name);
     this.procProfileText.delete(name);
+    this.procConfigKey.delete(name);
     this.procTurns.delete(name);
     if (!p) return null;
     const pid = p.stop();

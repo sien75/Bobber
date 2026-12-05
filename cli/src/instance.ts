@@ -146,7 +146,7 @@ export function resolveInstance(flag?: string): string {
 }
 
 /** Load KEY=VALUE lines from ~/.bobber/.env into process.env (existing env wins). */
-export function loadEnvFile() {
+export function loadEnvFile(opts: { override?: boolean } = {}) {
   const p = join(bobberHome(), ".env");
   if (!existsSync(p)) return;
   for (const raw of readFileSync(p, "utf8").split("\n")) {
@@ -156,7 +156,7 @@ export function loadEnvFile() {
     if (!m) continue;
     let v = m[2]!.trim();
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-    if (process.env[m[1]!] === undefined || process.env[m[1]!] === "") process.env[m[1]!] = v;
+    if (opts.override ? v !== "" : process.env[m[1]!] === undefined || process.env[m[1]!] === "") process.env[m[1]!] = v;
   }
 }
 
