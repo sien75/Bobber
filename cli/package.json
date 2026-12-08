@@ -1,7 +1,7 @@
 {
   "name": "bobber",
   "version": "0.2.1",
-  "description": "Always-on multi-agent app runtime: blueprint (SOP + agents + UI) + router/super dispatch + ACP agents.",
+  "description": "Always-on multi-agent app runtime: blueprint (ROUTER.md + SUPER.md + agents + UI) + router/super dispatch + ACP agents.",
   "type": "module",
   "bin": {
     "bobber": "./src/main.ts"

@@ -1,11 +1,11 @@
 ---
 name: bobber
-description: Use the `bobber` CLI. Three cases. (1) Running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events. (2) Operating an existing Bobber instance from an external harness - check status, start/stop/reload, query or update business tables via `sql`, send events via `emit`, edit instance config, or inspect logs. (3) Designing or building a Bobber app blueprint (`sop.md`, `agent-*.md`, `index.html`, scripts).
+description: Use the `bobber` CLI. Three cases. (1) Running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events. (2) Operating an existing Bobber instance from an external harness - check status, start/stop/reload, query or update business tables via `sql`, send events via `emit`, edit instance config, or inspect logs. (3) Designing or building a Bobber app blueprint (`ROUTER.md`, optional `SUPER.md`, `agent-*.md`, `index.html`, scripts).
 ---
 
 # Bobber
 
-Bobber is an always-on multi-agent **app** runtime. You define an app's static **blueprint** (`sop.md`, `agent-*.md`, `index.html`, and scripts), then run one or more **instances** (each with its own daemon and SQLite store) that receive events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), ask a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and send work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
+Bobber is an always-on multi-agent **app** runtime. You define an app's static **blueprint** (`ROUTER.md`, optional `SUPER.md`, `agent-*.md`, `index.html`, and scripts), then run one or more **instances** (each with its own daemon and SQLite store) that receive events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), ask a dispatcher (**router**, escalating to **super** if unsure) who handles the next step, and send work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
 
 Which section to read:
 - **Running inside a Bobber app instance** (your first prompt says you are an agent in a Bobber app, or `BOBBER_AGENT` is set) -> read **As an agent**.
@@ -102,126 +102,46 @@ When the user asks you to inspect, operate, or tweak an existing Bobber instance
 | Organize monitor sidebar folders (`folders`) | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | Directly insert, update, or delete app state (no LLM turn) | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>` (business tables only; writes broadcast live to the frontend) |
 | Send a task, message, or event for the app's agents to handle | `bobber emit "<text>" --instance <name>` (routes through `router` → agents) |
-| Change instance-specific config or ACP runner | Edit files in `~/.bobber/instances/<name>/config/` (see the blueprint's `README.md` or `config.example/`) or `~/.bobber/instances/<name>/config.json` (run `bobber reload <name>`, plus `bobber agent retire` if `cmd`/`cwd` changed) |
+| Change instance-specific config or ACP runner | Edit files in `~/.bobber/instances/<name>/config/` (see the blueprint's `README.md` or `config.example/`) or `~/.bobber/instances/<name>/config.json` (run `bobber reload <name>`, idle agents restart automatically; no `retire` needed) |
 | Debug failures or manage triggers / agents | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`, `bobber trigger add/rm`, `bobber agent add/retire` |
 
 **Rule of thumb**: use `sql` for direct deterministic reads/writes without waking an agent; use `emit` when the app's agents should reason about or process the input.
 
 ---
 
-## As a developer (guiding a user to build & run a Bobber app)
+## As a developer (building & running a Bobber app)
 
-When a user wants to build an automated app with Bobber, follow this **5-step engineering methodology**—do not skip context discovery or end-to-end verification.
+Follow this **5-step workflow**—do not skip boundary alignment or end-to-end verification.
 
-### Blueprint vs. Instance Boundary (How vs. What)
+### Blueprint vs. Instance Boundary
+- **Blueprint (static, shareable)**: `README.md`, `ROUTER.md`, optional `SUPER.md`, `agent-*.md`, `index.html`, generic `scripts/`, and sanitized `config.example/`.
+- **Instance (`~/.bobber/instances/<name>/`)**: personal/business config (`config/` → `$BOBBER_CONFIG_DIR`), caches/cursors (`state/` → `$BOBBER_STATE_DIR`), default agent cwd (`workspace/`), `config.json`, `bobber.sqlite`, `files/`, `logs/`. Never put secrets, personal context, or local ACP configs into the blueprint.
+- **`config.json` overrides**: `agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }` overrides `agentDefaults` (explicit `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`). After editing, run `bobber reload <name>` (idle agents restart automatically with the new config; no `retire` needed).
 
-**Blueprint = How (shareable logic); Instance dir (`~/.bobber/instances/<name>/`) = What & Runtime (data, personal config, machine setup).**
+### 1. Align Architecture Before Writing Files
+`bobber init <dir>` only drops the starter template files (`README.md`, `ROUTER.md`, `SUPER.md`, `agent-worker.md`, `index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
+1. **Execution groups (`group_id`, optional)**: concurrent multi-stage workflows isolated by `group_id`. Either let `super` auto-group (`"group": "new:<id>"`) or stage ambiguous events as human-triage bubbles (`"to": "bubble"` with `bubble_title`, Top-3 `candidates`, `suggested_profile`, `merge_bubble`) resolved in `/monitor/<name>` (wakes `user:triage → router`, records rolling `triage_decisions`); use `"retire_group": ["<id>"]` on completion.
+2. **Ingestion & context**: Resolve opaque external IDs (chats/repos/tickets) to human-readable names inside ingestion scripts before emitting; keep personal/domain context in `$BOBBER_CONFIG_DIR`.
+3. **Stop & output**: Define `stop` conditions and where outputs land (SQLite tables, `index.html`, or external notifications).
 
-- **Blueprint directory (static, shareable)**: only `README.md`, `sop.md`, `agent-*.md`, `index.html`, generic `scripts/`, and sanitized `config.example/` templates.
-- **Instance data directory (`~/.bobber/instances/<name>/`)**: everything tied to a person, specific workload, or local machine:
-  - `config/` (`$BOBBER_CONFIG_DIR`): personal/business config (identity, active requirements, domain dictionary, mute rules) **and local ACP/model configs** (e.g. `opencode.json`, `dsh-patch.yml`, custom ACP wrapper scripts).
-  - `state/` (`$BOBBER_STATE_DIR`): script caches, cursors, and runtime state.
-  - `workspace/`: default agent working directory (`agentDefaults.cwd`) and temporary outputs.
-  - `config.json`, `bobber.sqlite`, `files/`, `logs/`: instance settings and runtime data.
-- **Never** put personal/business data, secrets, runtime caches, or machine-specific ACP/model configs into the blueprint directory.
+### 2. Write `ROUTER.md` (and optional `SUPER.md`)
+- **`ROUTER.md`** (Line 1 = instance brief for `bobber ls`): pure `if/else` next-hop rules (`<agent>`, `new:<profile>`, `stop`, `super`). No business logic or SQL; always `stop` once an agent finishes a round.
+- **`SUPER.md`** (optional): supervisor triage (`stop` / `bubble` / dispatch) and retirement rules. `super` receives `SUPER.md`, `ROUTER.md`, active groups, pending bubbles, rolling `triage_decisions`, any `$BOBBER_CONFIG_DIR` files declared in `SUPER.md` frontmatter (`context: [...]`), plus the current run's messages. If the run is already in a group, both the router and `super` also see that group's last 20 messages; if not, they see only the current run and no history, which avoids cross-group leaks.
 
-### Step 1: Context & Boundary Discovery (Before writing files)
+### 3. Write `agent-<role>.md`
+- **Line 1** (after optional YAML frontmatter): one-sentence role summary (Router only sees Line 1; agents only see their own role file). Optional frontmatter `context: [file1, file2]` injects those `$BOBBER_CONFIG_DIR` files into the session bootstrap automatically.
+- **Body**: instructions + `CREATE TABLE IF NOT EXISTS` + read-before-write (`SELECT` active rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary files, `bobber emit --instance <target>` for forwarding. End replies with `[summary] <result>; <questions>` (<= 100 chars).
 
-Clarify these 4 things with the user before scaffolding:
-1. **Instance & concurrency model**:
-   - **Singleton reuse** (e.g., high-frequency IM gateway / classifier / stateful tracker): keep ONE active agent and reuse it so it maintains context and avoids cold-start token/process storms.
-   - **Parallel worker pool** (e.g., isolated PR reviews / bug fixes): allow `new:<role>` per task and `retire` when done.
-   - **Execution Group (`group_id`)** (e.g., end-to-end feature delivery across clarification → dev → review → test): run multiple concurrent multi-stage workflows inside one instance while isolating each workflow's agents, triggers, and context by `group_id`.
-   - Split separate domains (or a shared `im` triage gateway that forwards via `bobber emit --instance <target>`) into separate instances, since router/super read the most recent 100 messages.
-2. **Channel coverage & metadata completeness**:
-   - Verify all input channels are covered (e.g., for IM: **both group chats and direct/private messages**, not just one).
-   - If raw events only carry opaque IDs (like `cid...==`), resolve and cache human-readable chat/project names in the ingestion script before emitting—never make the LLM guess from raw IDs.
-   - Treat the user's own replies, initiated meetings, direct messages, and `@mentions` as primary active-work signals.
-3. **Domain Dictionary (10–15 lines) & Workstream Clustering**:
-   - Keep the blueprint directory purely static/shareable. Put sanitized templates in `config.example/` (auto-copied into `~/.bobber/instances/<name>/config/` on `bobber create`), and read per-instance config/state from `$BOBBER_CONFIG_DIR` and `$BOBBER_STATE_DIR` (auto-injected into both ACP agents and triggers).
-   - For classification/triage apps, ask for or bootstrap a short **Domain Dictionary** (`$BOBBER_CONFIG_DIR/context.md` or inside the role file): owned systems/repos/codenames, key collaborators, and explicit out-of-scope topics.
-   - Prefer **workstream clustering** (merging updates into active topics/tasks and folding low-value chatter) over flat per-message labeling.
-4. **Stop & notification conditions**:
-   - Define clear `stop` conditions and where human-facing outputs land (business tables, frontend UI, or external IM).
-5. **Prerequisites & dependencies (`README.md`)**:
-   - `bobber init <dir>` scaffolds a placeholder `README.md` for runtime dependencies—keep dependencies in `README.md` (never in `sop.md`, which goes to Router) and populate them once the blueprint's scripts and roles are written.
+### 4. Build `index.html` Safely
+Use `window.bobber` (`bobber.ready`, `bobber.sql(sql, params)`, `bobber.send(text, opts)`, `bobber.on("table", cb)`, `bobber.fileUrl(name)`).
+- **Mandatory**: never run `CREATE TABLE` or write SQL inside `render()` or `bobber.on("table", ...)` (run DDL once on `bobber.ready` or in agents); debounce `bobber.on("table", ...)` (~80ms); group `messages` by `group_id` → `run_id`.
 
-Scaffold the blueprint directory with `bobber init <dir>` (and later create an instance with `bobber create [<name>] --blueprint <dir> [--cmd "<acp-cmd>"] [--cwd <dir>] [--port <n>]`, where `<name>` defaults to the blueprint directory name).
+### 5. Wire Triggers, Docs & Smoke Test
+- Use daemon-managed `--type stream` for long-lived listeners (never external `nohup`/`launchd` or `interval` keepalives), and `interval`/`cron`/`webhook`/`watch` for periodic/event triggers.
+- Keep `README.md` prerequisites (`CLI`, auth, `$BOBBER_CONFIG_DIR` files) in sync on every change.
+- **Pre-flight smoke test**: verify `~/.bobber/.env` & prerequisites → `bobber up <name>` → check `bobber log` → run `bobber emit "..." --instance <name>` and confirm `messages` reaches `stop` and target tables are populated.
 
-- **Instance `config.json` & `cwd`/`cmd`**: `bobber create` writes instance settings to `~/.bobber/instances/<name>/config.json`, with `agentDefaults.cwd` defaulting to `~/.bobber/instances/<name>/workspace/` so agent/tool files stay isolated from the blueprint directory and `state/`. You can also add per-role overrides via `agentProfiles: { "<profile>": { "cmd": "...", "cwd": "..." } }` (precedence: explicit `--cmd`/`--cwd` > `agentProfiles[profile]` > `agentDefaults`). To change `agentDefaults`, `agentProfiles`, `idleRetire`, or `maxSessionTurns` on an existing instance, edit `~/.bobber/instances/<name>/config.json`, run `bobber reload <name>`, and retire existing agents if `cmd`/`cwd` changed so new agents pick up the updated settings.
-
-### Step 2: Write `sop.md` as Router `if/else` Rules Only
-
-**Router** is a lightweight model that only decides the next hop (`<agent>`, `new:<profile>`, `stop`, `super`). Never put business classification rules, SQL schemas, or formatting rules in `sop.md`.
-
-Write `sop.md` using the 4-part template:
-- **Line 1**: one-sentence instance brief (shown in `bobber ls --json` for cross-instance routing).
-- **`## Who you are`**: remind Router it is a decision-only dispatcher.
-- **`## What you do`**: explicit `if/else` rules referencing `# Current run`:
-  - New inbound (`user:*`, `trigger:*`, `instance:*` → `router`) → reuse existing `<role>-*` (if singleton) or `new:<profile>`.
-  - For **Execution Groups (`group_id`)**: escalate bare new tasks (ungrouped) to `super` so `super` sets `"group": "new:<id>"` and spawns the first role; route follow-ups directly to the matching `[group: ...]` active agent (daemon reverse-inherits `group_id`), escalating to `super` only when ambiguous; on delivery/completion, escalate to `super` with `"retire_group": ["<group_id>"]` to retire the group's agents and triggers.
-  - `agent:<role>-* → router` → `stop` immediately (never re-dispatch to "confirm" or "stand by").
-  - Unsure / cleanup needed → `super`.
-- **`## Output`** & **`## Examples`**: concrete JSON examples.
-
-### Step 3: Write `agent-<role>.md` with the 4-Part Role Template
-
-Create one `agent-<role>.md` per role. **Line 1** must be a one-sentence summary (Router only sees Line 1; agents only see their own role file, not `sop.md`).
-
-Structure every `agent-<role>.md` into 4 sections:
-1. **`## Who you are`**: role identity, user perspective/alias (`$BOBBER_CONFIG_DIR/me.txt`), and domain dictionary reference (`$BOBBER_CONFIG_DIR/context.md`).
-2. **`## What you do`**: step-by-step instructions, explicit `CREATE TABLE IF NOT EXISTS ...` schema, **read-before-write** rule (`SELECT` active threads/rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary assets, and `bobber emit --instance <target>` if forwarding. For grouped workflows, profiles default to `scope: group` (inheriting `group_id`); add `scope: global` for cross-group shared roles, and read `$BOBBER_GROUP` (or `group_id` in the turn prompt) when linking business rows.
-3. **`## Your output`**: SQL writes + mandatory `[summary] ...` ending line (<= 100 chars).
-4. **`## Examples`**: 3–4 concrete input → table/action examples.
-
-*Tip: `bobber reload <instance>` automatically refreshes idle ACP agents whose `agent-<role>.md` changed on disk.*
-
-### Step 4: Build `index.html` Safely
-
-Ask what the user wants on the dashboard, then build `index.html` using `window.bobber`:
-- `await bobber.ready` — wait for WebSocket connection
-- `await bobber.sql(sql, params)` — `{rows}` for reads, `{changes, tables}` for writes (built-in tables are read-only)
-- `await bobber.send(text, opts)` — send a `user:fe` event (optional `{ group: "<group_id>" }`)
-- `bobber.on("table", cb)` — fires on actual table writes
-- `bobber.fileUrl(name)` — URL for `bobber file put` files
-
-**Frontend Anti-Pitfalls (Mandatory)**:
-- **Never** run `CREATE TABLE IF NOT EXISTS` or any write SQL inside `render()` or `bobber.on("table", ...)` callbacks—run table initialization once on `bobber.ready` (or let the agent create tables) to avoid WebSocket broadcast loops.
-- **Always debounce** `bobber.on("table", ...)` (e.g. `80ms`).
-- Group `messages` by `group_id` → `run_id` (or `run_id` when ungrouped) when showing trace pipelines, and strip noisy transport prefixes/raw JSON in the UI display.
-
-### Step 5: Wire Triggers (`stream` vs `interval`) & Run Pre-Flight Smoke Test
-
-Choose the right trigger type—**never use external `launchd`/`nohup` daemons or `interval` keepalive hacks for long-lived listeners**:
-
-| Need | Trigger Type | Command |
-|---|---|---|
-| Long-lived listener (`dws event +listen-im`, tail, SSE/WS) | **`stream`** (daemon-managed, auto-restart with backoff, stops on `bobber down`) | `bobber trigger add im --type stream --command "./scripts/listen.sh" --instance my-flow` |
-| Short periodic poll (exits each run, stdout = event) | **`interval`** | `bobber trigger add poll --type interval --every 5m --command "./scripts/poll.sh" --instance my-flow` |
-| Scheduled tick | **`cron`** | `bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly" --instance my-flow` |
-| Inbound HTTP POST | **`webhook`** | `bobber trigger add hook --type webhook --path deploy --instance my-flow` |
-| Directory/file changes | **`watch`** | `bobber trigger add data --type watch --path ./data --instance my-flow` |
-
-**`README.md` Dependency Sync Rule**:
-- **Populate before smoke test**: Once `scripts/`, `agent-*.md`, `config.example/`, and triggers are wired, fill in `README.md`'s `Prerequisites` table (environment/OS, CLI tools, auth/permissions/API scopes, `$BOBBER_CONFIG_DIR` files, optional related instances) with verify commands and Quick Start commands.
-- **Keep in sync on every evolution**: Whenever you later add/edit `scripts/` or triggers, introduce a new CLI/Skill/MCP/cross-instance `emit` in `agent-*.md`, add `config.example/` files or env vars, or change the ACP runner (`--cmd`), update `README.md` in the same change.
-
-**Pre-flight Smoke Test (Required before reporting "ready")**:
-1. Verify all `README.md` prerequisites (required CLIs installed, auth/permissions active, `$BOBBER_CONFIG_DIR` files populated), confirm `~/.bobber/.env` has valid `BOBBER_ROUTER_*` and `BOBBER_SUPER_*` models, and verify the configured ACP CLI (`agy acp` / `opencode acp`) has a working default model with quota.
-2. Start the instance (`bobber up <name>`) and inspect `bobber log --trigger <name> --instance <name>` for any `stream` triggers to confirm connected/ready status.
-3. Send **one real test event** via `bobber emit "..." --instance <name>`, wait for the run to reach `stop`, and verify both:
-   - `bobber sql 'SELECT id, run_id, "from", "to", summary, reason FROM messages ORDER BY id DESC LIMIT 10' --instance <name>`
-   - Business table rows actually landed as expected.
-
-### Built-in tables (read-only via `sql`)
-
-- **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`):
-  - `from`: `trigger:<name>` / `user:fe` / `user:cli` / `instance:<name>` / `agent:<name>` / `router` / `super`
-  - `to`: `router` / `super` / `agent:<name>` / `stop`
-  - Every hop in a dispatch shares the inbound message's `run_id`; `group_id` (optional) groups multiple runs belonging to the same workflow/task (`super` assigns/creates groups, `router` reverse-inherits when routing to a grouped agent, and new agents/triggers inherit it).
-- **`agents`**: `name, profile, cmd, cwd, status, created_by, created_at, last_active_at, group_id` (profiles with `scope: global` stay ungrouped).
-- **`triggers`**: `name, type, spec, created_by, enabled, last_fired_at, group_id` (supports `--group <id>` on `emit`/`agent add`/`trigger add`, and `bobber group retire <id>`).
-
-**Model config** (`~/.bobber/.env` or shell env):
-- `BOBBER_ROUTER_URL`, `BOBBER_ROUTER_KEY`, `BOBBER_ROUTER_MODEL` — supports OpenAI Chat Completions (`openai`, default) or native System-1 decision models (`jev` for TypeSafe/ZenMux `/systemone`, `google` for Google AI Studio `/decisions`, controlled or auto-detected via `BOBBER_ROUTER_PROTOCOL` and optional `BOBBER_ROUTER_MIN_CONFIDENCE`, default `0.5`).
-- `BOBBER_SUPER_URL`, `BOBBER_SUPER_KEY`, `BOBBER_SUPER_MODEL` — OpenAI Chat Completions (standard capable model).
+### Built-in Tables (`sql` read-only) & `.env`
+- **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`): `from` = `trigger:*` / `user:fe|cli|triage` / `instance:*` / `agent:*` / `router` / `super`; `to` = `router` / `super` / `agent:*` / `bubble` / `stop`.
+- **`agents`**, **`triggers`**, **`groups`** (`id, title, folder_id, archived, updated_at`), **`folders`**, **`bubbles`**, **`triage_decisions`**, **`token_usage`**.
+- **`.env`**: `BOBBER_ROUTER_{URL,KEY,MODEL}` (`BOBBER_ROUTER_PROTOCOL`: `jev` | `google`; the router is optional and decision-model only, if unset everything goes to super, `BOBBER_ROUTER_MIN_CONFIDENCE` default `0.5`) and `BOBBER_SUPER_{URL,KEY,MODEL}`.

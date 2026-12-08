@@ -20,6 +20,7 @@ const env = {
   BOBBER_AGENT: "",
   BOBBER_ROUTER_URL: llm.url,
   BOBBER_ROUTER_MODEL: "mock-router",
+  BOBBER_ROUTER_PROTOCOL: "jev",
   BOBBER_SUPER_URL: llm.url,
   BOBBER_SUPER_MODEL: "mock-super",
   BOBBER_TEST_CLI: CLI,

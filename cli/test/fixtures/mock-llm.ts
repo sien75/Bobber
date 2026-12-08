@@ -1,4 +1,4 @@
-// A fake OpenAI-compatible chat endpoint that plays router and super with simple rules.
+// A fake endpoint: OpenAI-compatible chat for super, and a System-1 decision endpoint (/systemone) for the router.
 export function startMockLlm() {
   const calls: { model: string; system: string; user: string }[] = [];
   const server = Bun.serve({
@@ -6,6 +6,12 @@ export function startMockLlm() {
     hostname: "127.0.0.1",
     async fetch(req) {
       const body: any = await req.json();
+      if (new URL(req.url).pathname.endsWith("/systemone")) {
+        // System-1 decision endpoint used by the router (closed-set choice).
+        const d = routerDecide(String(body.state));
+        calls.push({ model: body.model, system: "decision", user: String(body.state) });
+        return Response.json({ answers: { next: { choice: d.to, probabilities: { [d.to]: 0.95 }, confidence: 0.95 } } });
+      }
       const system = body.messages[0].content as string;
       const user = body.messages[1].content as string;
       calls.push({ model: body.model, system, user });

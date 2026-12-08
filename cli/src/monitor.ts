@@ -1,6 +1,8 @@
 // Runtime monitor live sequence builder for Bobber instances.
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import { loadProfiles } from "./agents.ts";
+import type { BubbleCandidate, BubbleRow } from "./db.ts";
 import { paths, readConfig } from "./instance.ts";
 
 export interface MonitorChatMessage {
@@ -47,11 +49,25 @@ export interface MonitorFolder {
   sortOrder: number;
 }
 
+export interface MonitorBubble {
+  id: number;
+  ts: string;
+  updatedAt: string;
+  title: string;
+  summary: string;
+  source: string;
+  candidates: BubbleCandidate[];
+  suggestedProfile: string | null;
+  runIds: number[];
+  messages: MonitorChatMessage[];
+}
+
 export interface MonitorGroupSequence {
   id: string;
   label: string;
   folderId: string | null;
   isUngrouped: boolean;
+  archived: boolean;
   retired: boolean;
   runCount: number;
   hopCount: number;
@@ -137,6 +153,9 @@ export interface MonitorLiveSequences {
   updatedAt: string;
   folders: MonitorFolder[];
   groups: MonitorGroupSequence[];
+  bubbles: MonitorBubble[];
+  profiles: string[];
+  decisionCount: number;
   usageSummary: UsageSummary;
 }
 
@@ -188,7 +207,8 @@ export function buildLiveSequences(
   name: string,
   opts: { limitRuns?: number; maxMessages?: number } = {},
 ): MonitorLiveSequences {
-  readConfig(name);
+  const cfg = readConfig(name);
+  const profiles = loadProfiles(cfg.blueprint).map((p) => p.name);
   const rawLimit = opts.limitRuns ?? 50;
   const limitRuns = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
   const rawMaxMsgs = opts.maxMessages ?? 200;
@@ -197,6 +217,8 @@ export function buildLiveSequences(
   const dbPath = paths(name).db;
   const groups: MonitorGroupSequence[] = [];
   const folders: MonitorFolder[] = [];
+  const bubbles: MonitorBubble[] = [];
+  let decisionCount = 0;
   const emptyUsageSummary = (): UsageSummary => ({
     totalTokens: 0,
     inputTokens: 0,
@@ -482,18 +504,25 @@ export function buildLiveSequences(
 
       const titleMap = new Map<string, string>();
       const groupFolderMap = new Map<string, string>();
+      const groupArchivedSet = new Set<string>();
+      const definedGroups: { id: string; title: string; folder_id: string | null; archived: number; updated_at: string }[] = [];
       const hasGroupsTable = db
         .query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups'`)
         .get();
       if (hasGroupsTable) {
         const gCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
         const hasFolderCol = gCols.some((c) => c.name === "folder_id");
+        const hasArchivedCol = gCols.some((c) => c.name === "archived");
         const titleRows = db
-          .query(hasFolderCol ? `SELECT id, title, folder_id FROM groups` : `SELECT id, title, NULL AS folder_id FROM groups`)
-          .all() as { id: string; title: string; folder_id: string | null }[];
+          .query(
+            `SELECT id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups`,
+          )
+          .all() as { id: string; title: string; folder_id: string | null; archived: number; updated_at: string }[];
         for (const t of titleRows) {
+          definedGroups.push(t);
           if (t.id && t.title) titleMap.set(t.id, t.title);
           if (t.id && t.folder_id) groupFolderMap.set(t.id, t.folder_id);
+          if (t.id && t.archived) groupArchivedSet.add(t.id);
         }
       }
       if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'folders'`).get()) {
@@ -511,13 +540,66 @@ export function buildLiveSequences(
           : `SELECT id, ts, "from", "to", summary, reason, content, run_id, NULL AS group_id FROM messages WHERE run_id = ? ORDER BY id ASC`,
       );
 
+      const pendingBubbleRunIds = new Set<number>();
+      if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bubbles'`).get()) {
+        const bRows = db
+          .query(`SELECT * FROM bubbles WHERE status = 'pending' ORDER BY updated_at DESC, id DESC LIMIT 100`)
+          .all() as BubbleRow[];
+        for (const b of bRows) {
+          let candidates: BubbleCandidate[] = [];
+          try {
+            const p = JSON.parse(b.candidates || "[]");
+            if (Array.isArray(p)) candidates = p;
+          } catch {}
+          let bRunIds: number[] = [];
+          try {
+            const p = JSON.parse(b.run_ids || "[]");
+            if (Array.isArray(p)) bRunIds = p.map(Number).filter(Number.isFinite);
+          } catch {}
+          for (const rid of bRunIds) pendingBubbleRunIds.add(rid);
+          const bMsgs: MonitorChatMessage[] = [];
+          for (const rid of bRunIds) {
+            const rows = stmt.all(rid) as MsgRow[];
+            for (const r of rows) {
+              bMsgs.push({
+                id: r.id,
+                runId: r.run_id ?? null,
+                ts: r.ts,
+                from: r.from,
+                to: r.to,
+                summary: r.summary,
+                reason: r.reason,
+                content: r.content.length > 8000 ? r.content.slice(0, 8000) + "\n…(truncated)" : r.content,
+              });
+            }
+          }
+          bubbles.push({
+            id: b.id,
+            ts: b.ts,
+            updatedAt: b.updated_at,
+            title: b.title,
+            summary: b.summary,
+            source: b.source,
+            candidates,
+            suggestedProfile: b.suggested_profile ?? null,
+            runIds: bRunIds,
+            messages: bMsgs,
+          });
+        }
+      }
+      if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_decisions'`).get()) {
+        const cntRow = db.query(`SELECT COUNT(*) AS cnt FROM triage_decisions`).get() as { cnt: number } | null;
+        decisionCount = Number(cntRow?.cnt ?? 0);
+      }
+
       const byGroup = new Map<string, { runId: number; rows: MsgRow[] }[]>();
       const runIds: number[] = [];
       for (const { run_id: runId } of runs) {
         const rows = stmt.all(runId) as MsgRow[];
         if (!rows.length) continue;
-        runIds.push(runId);
         const gid = rows.find((r) => r.group_id)?.group_id?.trim() || "__ungrouped__";
+        if (gid === "__ungrouped__" && pendingBubbleRunIds.has(runId)) continue;
+        runIds.push(runId);
         const arr = byGroup.get(gid) ?? [];
         arr.push({ runId, rows });
         byGroup.set(gid, arr);
@@ -599,12 +681,14 @@ export function buildLiveSequences(
 
         const folderIds = new Set(folders.map((f) => f.id));
         const rawFid = gid === "__ungrouped__" ? null : (groupFolderMap.get(gid) ?? null);
+        const isArchived = gid !== "__ungrouped__" && groupArchivedSet.has(gid);
         groups.push({
           id: gid,
           label: gid === "__ungrouped__" ? "未分组" : (titleMap.get(gid) || gid),
           folderId: rawFid && folderIds.has(rawFid) ? rawFid : null,
           isUngrouped: gid === "__ungrouped__",
-          retired: gid !== "__ungrouped__" && retiredSet.has(gid),
+          archived: isArchived,
+          retired: isArchived || (gid !== "__ungrouped__" && retiredSet.has(gid)),
           runCount: groupRuns.length,
           hopCount: allRows.length,
           lastTs,
@@ -639,11 +723,34 @@ export function buildLiveSequences(
         });
       }
 
+      const folderIds = new Set(folders.map((f) => f.id));
+      for (const dg of definedGroups) {
+        if (byGroup.has(dg.id)) continue;
+        const isArchived = !!dg.archived;
+        groups.push({
+          id: dg.id,
+          label: dg.title || dg.id,
+          folderId: dg.folder_id && folderIds.has(dg.folder_id) ? dg.folder_id : null,
+          isUngrouped: false,
+          archived: isArchived,
+          retired: isArchived || retiredSet.has(dg.id),
+          runCount: 0,
+          hopCount: 0,
+          lastTs: dg.updated_at,
+          duration: "0ms",
+          agents: [],
+          tokenTotal: 0,
+          tokenEstimated: false,
+          runTokens: {},
+          messages: [],
+        });
+      }
+
       groups.sort((a, b) => b.lastTs.localeCompare(a.lastTs));
     } finally {
       db.close();
     }
   }
 
-  return { updatedAt: new Date().toISOString(), folders, groups, usageSummary };
+  return { updatedAt: new Date().toISOString(), folders, groups, bubbles, profiles, decisionCount, usageSummary };
 }

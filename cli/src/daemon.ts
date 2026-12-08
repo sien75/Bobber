@@ -4,8 +4,11 @@ import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, rmSy
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { AgentManager } from "./agents.ts";
 import {
+  archiveGroup,
   createFolder,
+  createGroup,
   deleteFolder,
+  deleteGroup,
   execExternalSql,
   listFolders,
   moveGroupToFolder,
@@ -81,6 +84,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
     { instance: name, triggerLog: (t) => p.triggerLog(t) },
   );
   engine = new Engine(db, agents, triggers, () => cfg.blueprint, (t) => broadcast([t]), log, opts.model ?? defaultModel);
+  engine.setConfigDir(() => p.configDir);
+  const closedRuns = engine.closeOrphanedRuns("daemon restarted");
+  if (closedRuns.length) log(`closed ${closedRuns.length} orphaned run(s): ${closedRuns.join(", ")}`);
   triggers.reload();
   agents.reloadProfiles();
 
@@ -138,6 +144,8 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         if (!gid) throw new Error("missing group");
         const retiredAgents = agents.retireGroup(gid);
         const removedTriggers = triggers.removeGroup(gid);
+        archiveGroup(db, gid, true);
+        broadcast(["groups", "agents"]);
         if (removedTriggers.length) broadcast(["triggers"]);
         return json({ retiredAgents, removedTriggers });
       }
@@ -147,6 +155,52 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         const saved = setGroupTitle(db, gid, String(body.title ?? ""));
         broadcast(["groups"]);
         return json(saved);
+      }
+      case "group/create": {
+        const created = createGroup(db, {
+          id: body.id ? String(body.id) : undefined,
+          title: String(body.title ?? ""),
+          folderId: body.folderId ? String(body.folderId) : null,
+        });
+        broadcast(["groups"]);
+        return json(created);
+      }
+      case "group/archive": {
+        const gid = normalizeGroupId(body.group, { stripNewPrefix: true });
+        if (!gid) throw new Error("missing group");
+        const archived = body.archived !== false;
+        if (archived) {
+          agents.retireGroup(gid);
+          triggers.removeGroup(gid);
+        }
+        archiveGroup(db, gid, archived);
+        broadcast(["groups", "agents", "triggers"]);
+        return json({ ok: true, group: gid, archived });
+      }
+      case "group/delete": {
+        const gid = normalizeGroupId(body.group, { stripNewPrefix: true });
+        if (!gid) throw new Error("missing group");
+        agents.retireGroup(gid);
+        triggers.removeGroup(gid);
+        deleteGroup(db, gid);
+        broadcast(["groups", "messages", "agents", "triggers", "bubbles"]);
+        return json({ ok: true, group: gid });
+      }
+      case "bubble/resolve": {
+        const bubbleId = Number(body.bubbleId ?? body.id);
+        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
+        const action = String(body.action ?? "") as "assign" | "new_group" | "ignore";
+        if (!["assign", "new_group", "ignore"].includes(action)) throw new Error(`invalid action: ${action}`);
+        return json(
+          engine.resolveBubble(bubbleId, {
+            action,
+            groupId: body.groupId ? String(body.groupId) : undefined,
+            title: body.title ? String(body.title) : undefined,
+            folderId: body.folderId ? String(body.folderId) : null,
+            profile: body.profile ? String(body.profile) : null,
+            wake: body.wake !== false,
+          }),
+        );
       }
       case "folder/ls":
         return json(listFolders(db));

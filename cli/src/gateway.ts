@@ -1,8 +1,25 @@
 // Unified Bobber HTTP + WebSocket gateway on port 7500+ routing instances by /instance/<name>/ and monitor by /monitor/<name>.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFolder, deleteFolder, moveGroupToFolder, openDb, renameFolder, reorderFolders } from "./db.ts";
-import { bobberHome, listInstances, paths, readConfig, readPid } from "./instance.ts";
+import {
+  archiveGroup,
+  createFolder,
+  createGroup,
+  deleteFolder,
+  deleteGroup,
+  getBubble,
+  moveGroupToFolder,
+  normalizeGroupId,
+  now,
+  openDb,
+  recordTriageDecision,
+  renameFolder,
+  reorderFolders,
+  setGroupTitle,
+  type BubbleCandidate,
+} from "./db.ts";
+import { bobberHome, listInstances, paths, readBlueprintBrief, readConfig, readPid } from "./instance.ts";
+import { truncate } from "./prompts.ts";
 import { buildLiveSequences, readInstanceTokenBrief } from "./monitor.ts";
 
 export interface GatewayInfo {
@@ -36,6 +53,28 @@ export function readGateway(): GatewayInfo | null {
   } catch {
     return null;
   }
+}
+
+export function writeGatewayInfo(info: GatewayInfo) {
+  mkdirSync(bobberHome(), { recursive: true });
+  const p = gatewayInfoPath();
+  const tmp = `${p}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(info, null, 2) + "\n");
+  renameSync(tmp, p);
+}
+
+export async function probeGatewayHealth(port: number): Promise<GatewayInfo | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/__gateway/health`, {
+      signal: AbortSignal.timeout(400),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; pid?: number; port?: number };
+    if (data?.ok && data?.pid && data?.port) {
+      return { pid: data.pid, port: data.port };
+    }
+  } catch {}
+  return null;
 }
 
 function escHtml(s: string): string {
@@ -194,16 +233,202 @@ const LIGHT_THEME_CSS = `
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 240px minmax(0, 1.25fr) minmax(400px, 1fr);
+    grid-template-columns: minmax(420px, 1.618fr) minmax(360px, 1fr);
     grid-template-rows: minmax(0, 1fr);
     width: 100vw;
   }
-  .mon-body .chat-sidebar { height: 100%; min-height: 0; max-height: none; overflow-y: auto; }
+  .mon-body .chat-sidebar {
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    border-right: 1px solid var(--line);
+    background: #f8fafc;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .inspector-pane {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  .inspector-head {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .inspector-title-wrap { min-width: 0; flex: 1; }
+  .inspector-title { font-size: 14.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inspector-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .inspector-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .triage-section, .board-section { display: flex; flex-direction: column; gap: 10px; }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .sec-head-left { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .sec-title { font-size: 14px; font-weight: 600; color: var(--text); margin: 0; }
+  .sec-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .search-input {
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-family: inherit;
+    background: #ffffff;
+    color: var(--text);
+    width: 150px;
+  }
+  .bubble-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+  }
+  .bubble-card {
+    background: #ffffff;
+    border: 1px solid #dbeafe;
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    cursor: pointer;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    transition: border-color .12s, box-shadow .12s, transform .12s;
+  }
+  .bubble-card:hover { border-color: #93c5fd; box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08); }
+  .bubble-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
+  .bubble-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .bubble-title { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+  .bubble-meta { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .bubble-sum { font-size: 12px; color: #334155; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .bubble-cands { display: flex; flex-wrap: wrap; gap: 5px; }
+  .cand-pill {
+    appearance: none;
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cand-pill:hover { background: #dbeafe; border-color: #93c5fd; }
+  .bubble-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; border-top: 1px dashed var(--line); }
+  .mini-select, .mini-input {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 6px;
+    font-size: 11.5px;
+    font-family: inherit;
+    background: #ffffff;
+    color: var(--text);
+  }
+  .mini-btn {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .mini-btn:hover { background: #eef2f7; border-color: #cbd5e1; }
+  .mini-btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+  .mini-btn.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+  .mini-btn.danger:hover { background: #fee2e2; }
+  .inline-form {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .folder-block {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color .12s, background .12s;
+  }
+  .folder-block.drop-over { border-color: var(--accent); background: #eff6ff; }
+  .folder-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0; }
+  .folder-actions { display: inline-flex; align-items: center; gap: 4px; opacity: 0.78; }
+  .folder-block:hover .folder-actions { opacity: 1; }
+  .group-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 8px;
+  }
+  .group-card {
+    text-align: left;
+    border: 1px solid var(--line);
+    background: #fafbfd;
+    border-radius: 8px;
+    padding: 9px 10px;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: background .12s, border-color .12s, box-shadow .12s;
+  }
+  .group-card:hover { background: #ffffff; border-color: #cbd5e1; }
+  .group-card.active { background: #ffffff; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
+  .group-card.retired { opacity: 0.68; }
+  .group-card.drop-over { border-color: var(--accent); background: #eff6ff; }
+  .group-card-snippet { font-size: 11.5px; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); }
+  .group-card-ops { display: inline-flex; gap: 4px; opacity: 0; transition: opacity .12s; }
+  .group-card:hover .group-card-ops, .group-card.active .group-card-ops { opacity: 1; }
+  .chat-compose {
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .chat-compose input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 13px;
+    font-family: inherit;
+  }
   .token-brief { margin-top: 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .mon-tabs { display: inline-flex; align-items: center; gap: 14px; border-bottom: 1px solid var(--line); padding: 0 2px; }
-  .mon-tab { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; padding: 6px 2px; cursor: pointer; font-family: inherit; transition: color .12s, border-color .12s; }
-  .mon-tab:hover { color: var(--ink); }
-  .mon-tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent, #2563eb); }
+  .mon-tabs { display: inline-flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .mon-tab { border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; padding: 4px 10px; cursor: pointer; font-family: inherit; transition: background .12s, color .12s; }
+  .mon-tab:hover { color: var(--text); }
+  .mon-tab.active { background: #ffffff; color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
   .tok-pill { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
   .tok-pill.est { border-style: dashed; color: #64748b; }
   .usage-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px; width: 100%; box-sizing: border-box; background: var(--bg); }
@@ -233,16 +458,16 @@ const LIGHT_THEME_CSS = `
   .usage-bar-wrap { height: 6px; background: #f1f5f9; border-radius: 999px; overflow: hidden; margin-top: 4px; }
   .usage-bar { height: 100%; background: var(--accent, #2563eb); border-radius: 999px; }
   @media (max-width: 900px) { .usage-grid { grid-template-columns: 1fr; } }
-  .mon-body .chat-main { height: 100%; min-height: 0; overflow: hidden; }
+  .mon-body .chat-main { flex: 1; height: 100%; min-height: 0; overflow: hidden; }
   .mon-body .chat-feed { flex: 1; min-height: 0; max-height: none; overflow-y: auto; }
   .flow-pane {
+    flex: 1;
     display: flex;
     flex-direction: column;
     height: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-    border-right: 1px solid var(--line);
     background: #f8fafc;
   }
   .flow-head {
@@ -317,6 +542,7 @@ const LIGHT_THEME_CSS = `
   .flow-status { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; }
   .flow-status.running { background: #dcfce7; color: #15803d; }
   .flow-status.done { background: #f1f5f9; color: #64748b; }
+  .flow-status.interrupted { background: #fef3c7; color: #b45309; }
   .flow-status.stale { background: #f1f5f9; color: #64748b; }
   .flow-pagination {
     display: flex;
@@ -419,9 +645,8 @@ const LIGHT_THEME_CSS = `
     .mon-top-right { flex-wrap: wrap; }
     .mon-brief { max-width: 100%; }
     .mon-body { grid-template-columns: 1fr; height: auto; width: 100%; }
-    .mon-body .chat-sidebar { border-right: none; border-bottom: 1px solid var(--line); max-height: 220px; }
-    .flow-pane { border-right: none; border-bottom: 1px solid var(--line); min-height: 360px; }
-    .mon-body .chat-main { height: 75vh; }
+    .mon-body .chat-sidebar { border-right: none; border-bottom: 1px solid var(--line); max-height: none; }
+    .inspector-pane { min-height: 70vh; }
   }
   .chat-layout {
     display: grid;
@@ -633,10 +858,7 @@ export function renderIndex(gwPort: number): string {
       const cfg = readConfig(name);
       port = cfg.port ?? 0;
       if (typeof cfg.blueprint === "string" && cfg.blueprint) {
-        const sopFile = join(cfg.blueprint, "sop.md");
-        if (existsSync(sopFile)) {
-          brief = readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-        }
+        brief = readBlueprintBrief(cfg.blueprint);
       }
     } catch {
       brief = "Invalid config";
@@ -795,10 +1017,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     port = cfg.port ?? 0;
     blueprint = cfg.blueprint ?? "";
     if (blueprint) {
-      const sopFile = join(blueprint, "sop.md");
-      if (existsSync(sopFile)) {
-        brief = readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-      }
+      brief = readBlueprintBrief(blueprint);
     }
   } catch {}
   const encoded = encodeURIComponent(name);
@@ -827,11 +1046,6 @@ export function renderMonitor(name: string, gwPort: number): string {
     <div class="mon-top-left">
       <a class="back" href="/">← 返回首页</a>
       <span class="name">${escHtml(name)}</span>
-      <div class="mon-tabs" id="mon-tabs" title="点击开关面板（至少保留一个）">
-        <button type="button" class="mon-tab active" data-pane="flow">链路流转</button>
-        <button type="button" class="mon-tab active" data-pane="chat">聊天面板</button>
-        <button type="button" class="mon-tab active" data-pane="usage">Token 消耗</button>
-      </div>
     </div>
     <div class="mon-top-right">
       <span class="badge ${pid ? "" : "down"}" id="ws-status" title="${escHtml(briefTitle)}">${pid ? `实时连接中… · :${port}` : `○ 实例未运行 · :${port}`}</span>
@@ -842,15 +1056,34 @@ export function renderMonitor(name: string, gwPort: number): string {
 
   <main class="mon-body" id="mon-body">
     <aside class="chat-sidebar" id="chat-sidebar"></aside>
-    <section class="flow-pane" id="flow-pane">
-      <div class="flow-head" id="flow-head"></div>
-      <div class="flow-body" id="flow-body"></div>
+    <section class="inspector-pane" id="inspector-pane">
+      <div class="inspector-head">
+        <div class="inspector-title-wrap">
+          <div class="inspector-title" id="inspector-title">选择左侧气泡或需求</div>
+          <div class="inspector-sub" id="inspector-sub"></div>
+        </div>
+        <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
+          <button type="button" class="mon-tab active" data-pane="flow">缩略流程</button>
+          <button type="button" class="mon-tab" data-pane="chat">详细对话</button>
+          <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
+        </div>
+      </div>
+      <div class="inspector-body">
+        <section class="flow-pane" id="flow-pane">
+          <div class="flow-head" id="flow-head"></div>
+          <div class="flow-body" id="flow-body"></div>
+        </section>
+        <div class="chat-main" id="chat-main" hidden>
+          <div class="chat-head" id="chat-head"></div>
+          <div class="chat-feed" id="chat-feed"></div>
+          <form class="chat-compose" id="chat-compose" hidden>
+            <input type="text" id="chat-compose-input" placeholder="直接向当前需求组发送指令…" />
+            <button type="submit" class="btn primary btn-sm">发送</button>
+          </form>
+        </div>
+        <section class="usage-pane" id="usage-pane" hidden></section>
+      </div>
     </section>
-    <div class="chat-main" id="chat-main">
-      <div class="chat-head" id="chat-head"></div>
-      <div class="chat-feed" id="chat-feed"></div>
-    </div>
-    <section class="usage-pane" id="usage-pane"></section>
   </main>
 
   <script id="monitor-data" type="application/json">${safeJsonScript(payload)}</script>
@@ -858,10 +1091,14 @@ export function renderMonitor(name: string, gwPort: number): string {
     const data = JSON.parse(document.getElementById("monitor-data").textContent || "{}");
 
     const sidebarEl = document.getElementById("chat-sidebar");
+    const inspectorTitleEl = document.getElementById("inspector-title");
+    const inspectorSubEl = document.getElementById("inspector-sub");
     const flowHeadEl = document.getElementById("flow-head");
     const flowBodyEl = document.getElementById("flow-body");
     const headEl = document.getElementById("chat-head");
     const feedEl = document.getElementById("chat-feed");
+    const composeFormEl = document.getElementById("chat-compose");
+    const composeInputEl = document.getElementById("chat-compose-input");
     const wsStatusEl = document.getElementById("ws-status");
     const refreshBtn = document.getElementById("seq-refresh");
     const monBodyEl = document.getElementById("mon-body");
@@ -870,12 +1107,17 @@ export function renderMonitor(name: string, gwPort: number): string {
     const usagePaneEl = document.getElementById("usage-pane");
     const tabsEl = document.getElementById("mon-tabs");
 
-    let liveState = data.live || { groups: [], usageSummary: null };
-    const initUsageOnly = new URLSearchParams(location.search).get("tab") === "usage";
-    const panes = initUsageOnly
-      ? { flow: false, chat: false, usage: true }
-      : { flow: true, chat: true, usage: true };
+    let liveState = data.live || { groups: [], folders: [], bubbles: [], profiles: [], decisionCount: 0, usageSummary: null };
+    const initTab = new URLSearchParams(location.search).get("tab");
+    let inspectorMode = initTab === "usage" ? "usage" : initTab === "chat" ? "chat" : "flow";
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
+    let selectedBubbleId = null;
+    let searchQuery = "";
+    let showArchived = false;
+    let showNewFolderForm = false;
+    let showNewGroupForm = false;
+    let inlineNewGroupForBubble = null;
+    let highlightRunId = null;
 
     function fmtTok(n) {
       const v = Number(n || 0);
@@ -886,33 +1128,24 @@ export function renderMonitor(name: string, gwPort: number): string {
 
     function applyPanes() {
       if (sidebarEl) sidebarEl.hidden = false;
-      if (flowPaneEl) flowPaneEl.hidden = !panes.flow;
-      if (chatMainEl) chatMainEl.hidden = !panes.chat;
-      if (usagePaneEl) usagePaneEl.hidden = !panes.usage;
-      if (monBodyEl) {
-        const cols = ["240px"];
-        if (panes.flow) cols.push("minmax(0, 1fr)");
-        if (panes.chat) cols.push("minmax(0, 1fr)");
-        if (panes.usage) cols.push("minmax(0, 1fr)");
-        monBodyEl.style.gridTemplateColumns = cols.join(" ");
-      }
+      if (flowPaneEl) flowPaneEl.hidden = inspectorMode !== "flow";
+      if (chatMainEl) chatMainEl.hidden = inspectorMode !== "chat";
+      if (usagePaneEl) usagePaneEl.hidden = inspectorMode !== "usage";
       if (tabsEl) {
         tabsEl.querySelectorAll(".mon-tab").forEach((b) => {
           const k = b.dataset.pane;
-          b.classList.toggle("active", Boolean(k && panes[k]));
+          b.classList.toggle("active", k === inspectorMode);
         });
       }
-      if (panes.usage) renderUsagePane();
+      if (inspectorMode === "usage") renderUsagePane();
     }
 
     if (tabsEl) {
       tabsEl.addEventListener("click", (e) => {
         const btn = e.target.closest(".mon-tab");
         const key = btn && btn.dataset.pane;
-        if (!key || !(key in panes)) return;
-        const activeCount = Object.values(panes).filter(Boolean).length;
-        if (panes[key] && activeCount <= 1) return;
-        panes[key] = !panes[key];
+        if (!key || !["flow", "chat", "usage"].includes(key)) return;
+        inspectorMode = key;
         applyPanes();
       });
     }
@@ -956,7 +1189,9 @@ export function renderMonitor(name: string, gwPort: number): string {
       const div = document.createElement("div");
       div.className = "sys-line";
       let actionText = "";
-      if (m.to === "stop") {
+      if (m.from === "system" && m.to === "stop") {
+        actionText = "daemon 重启，本轮已中断";
+      } else if (m.to === "stop") {
         actionText = m.from + " 结束本轮";
       } else if (m.to === "super") {
         actionText = m.from + " 升级给 super";
@@ -1064,13 +1299,55 @@ ${MONITOR_MD_JS}
       return row;
     }
 
+    async function postMonitorJson(subpath, payload) {
+      const res = await fetch("/monitor/" + data.encodedName + "/" + subpath, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) {
+        alert(json.error || "操作失败 (HTTP " + res.status + ")");
+        return null;
+      }
+      if (json.live) {
+        liveState = json.live;
+        renderSidebar();
+      } else {
+        await fetchSequences();
+      }
+      return json;
+    }
+
     function renderSelectedGroup() {
       const groups = liveState.groups || [];
-      const g = groups.find((x) => x.id === selectedGroupId) || groups[0];
+      const bubbles = liveState.bubbles || [];
+      const b = selectedBubbleId ? bubbles.find((x) => x.id === selectedBubbleId) : null;
+      const g = b
+        ? {
+            id: "__bubble_" + b.id,
+            label: "气泡 #" + b.id + " · " + b.title,
+            isUngrouped: false,
+            archived: false,
+            retired: false,
+            runCount: (b.runIds || []).length,
+            hopCount: (b.messages || []).length,
+            duration: "",
+            agents: b.suggestedProfile ? [b.suggestedProfile] : [],
+            tokenTotal: 0,
+            tokenEstimated: false,
+            runTokens: {},
+            messages: b.messages || [],
+          }
+        : groups.find((x) => x.id === selectedGroupId) || groups[0];
+
       if (!headEl || !feedEl) return;
 
       if (!g) {
         currentGroup = null;
+        if (inspectorTitleEl) inspectorTitleEl.textContent = "选择左侧气泡或需求";
+        if (inspectorSubEl) inspectorSubEl.textContent = "";
+        if (composeFormEl) composeFormEl.hidden = true;
         headEl.replaceChildren();
         const empty = document.createElement("div");
         empty.className = "placeholder";
@@ -1081,16 +1358,31 @@ ${MONITOR_MD_JS}
       }
       currentGroup = g;
 
+      const subMeta = b
+        ? "待归类气泡 · 来源 " + (b.source || "unknown") + " · " + (b.runIds || []).length + " 条入站"
+        : g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
+      if (inspectorTitleEl) {
+        inspectorTitleEl.textContent = g.isUngrouped ? "其他 · 未分组消息" : g.label;
+      }
+      if (inspectorSubEl) {
+        inspectorSubEl.textContent = (!b && !g.isUngrouped && g.label !== g.id ? g.id + " · " : "") + subMeta;
+      }
+      if (composeFormEl) {
+        composeFormEl.hidden = Boolean(b || g.isUngrouped || g.archived || g.retired);
+      }
+
       const titleWrap = document.createElement("div");
       const title = document.createElement("span");
       title.className = "chat-head-title";
-      title.textContent = g.isUngrouped
-        ? "其他 · 未分组消息"
-        : "执行组 · " + g.label + (g.label !== g.id ? " (" + g.id + ")" : "");
+      title.textContent = b
+        ? "待归类预览 · " + b.title
+        : g.isUngrouped
+          ? "其他 · 未分组消息"
+          : "执行组 · " + g.label + (g.label !== g.id ? " (" + g.id + ")" : "");
       const meta = document.createElement("span");
       meta.className = "meta";
       meta.style.marginLeft = "10px";
-      meta.textContent = g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
+      meta.textContent = subMeta;
       titleWrap.append(title, meta);
 
       const agentsWrap = document.createElement("div");
@@ -1114,12 +1406,12 @@ ${MONITOR_MD_JS}
         if (m.runId !== null && m.runId !== lastRunId) {
           lastRunId = m.runId;
           const div = document.createElement("div");
-          div.className = "run-divider";
+          div.className = "run-divider" + (highlightRunId === m.runId ? " highlight" : "");
           div.setAttribute("data-run-id", String(m.runId));
           div.textContent = "Run #" + m.runId + " · " + fmtTime(m.ts);
           nodes.push(div);
         }
-        if (m.from === "router" || m.from === "super") {
+        if (m.from === "router" || m.from === "super" || m.from === "system") {
           nodes.push(renderSystemLine(m));
         } else if (m.from.startsWith("agent:")) {
           nodes.push(renderBubble(m, false));
@@ -1127,8 +1419,14 @@ ${MONITOR_MD_JS}
           nodes.push(renderBubble(m, true));
         }
       }
+      if (!nodes.length) {
+        const empty = document.createElement("div");
+        empty.className = "placeholder";
+        empty.textContent = "该需求暂无消息记录 · 可在下方输入框直接发送指令启动";
+        nodes.push(empty);
+      }
       feedEl.replaceChildren(...nodes);
-      if (wasNearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+      if (wasNearBottom && !highlightRunId) feedEl.scrollTop = feedEl.scrollHeight;
       renderFlow(g);
     }
 
@@ -1205,7 +1503,7 @@ ${MONITOR_MD_JS}
         }
 
         for (const m of msgs) {
-          if (m.from === "router" || m.from === "super") {
+          if (m.from === "router" || m.from === "super" || m.from === "system") {
             if (m.to === "super") {
               continue;
             }
@@ -1224,16 +1522,19 @@ ${MONITOR_MD_JS}
                 ghost: false,
               });
             } else if (m.to === "stop") {
-              if (steps.length) steps.push({ type: "edge", reason: reasonText, ts: m.ts });
+              const isSys = m.from === "system";
+              if (steps.length) {
+                steps.push({ type: "edge", reason: isSys ? (reasonText || "daemon 重启，本轮已中断") : reasonText, ts: m.ts });
+              }
               steps.push({
                 type: "node",
                 kind: "stop",
-                actor: "stop",
+                actor: isSys ? "已中断" : "stop",
                 ts: m.ts,
                 summary: "",
                 waiting: false,
                 current: false,
-                ghost: false,
+                ghost: isSys,
               });
             }
           } else if (m.from.startsWith("agent:")) {
@@ -1271,7 +1572,9 @@ ${MONITOR_MD_JS}
         const last = msgs[msgs.length - 1];
         const lastMs = new Date(last.ts).getTime();
         let status = "done";
-        if (last.to !== "stop") {
+        if (last.to === "stop" && last.from === "system") {
+          status = "interrupted";
+        } else if (last.to !== "stop" && last.to !== "bubble") {
           if (g.retired || (Number.isFinite(lastMs) && now - lastMs > staleMs)) {
             status = "stale";
           } else {
@@ -1444,7 +1747,14 @@ ${MONITOR_MD_JS}
         idSpan.textContent = "Run #" + lane.runId;
         const statusSpan = document.createElement("span");
         statusSpan.className = "flow-status " + lane.status;
-        statusSpan.textContent = lane.status === "running" ? "进行中" : (lane.status === "done" ? "已完成" : "疑似中断");
+        statusSpan.textContent =
+          lane.status === "running"
+            ? "进行中"
+            : lane.status === "done"
+              ? "已完成"
+              : lane.status === "interrupted"
+                ? "已中断"
+                : "疑似中断";
         left.append(idSpan, statusSpan);
 
         const right = document.createElement("div");
@@ -1463,6 +1773,19 @@ ${MONITOR_MD_JS}
 
         top.append(left, right);
         item.append(top, buildFlowStepsEl(lane));
+        item.style.cursor = "pointer";
+        item.title = "点击查看 Run #" + lane.runId + " 详细对话";
+        item.addEventListener("click", () => {
+          highlightRunId = lane.runId;
+          inspectorMode = "chat";
+          applyPanes();
+          renderSelectedGroup();
+          const target = feedEl && feedEl.querySelector('[data-run-id="' + lane.runId + '"]');
+          if (target) {
+            target.classList.add("highlight");
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
 
         list.appendChild(item);
       }
@@ -1557,43 +1880,413 @@ ${MONITOR_MD_JS}
     function renderSidebar() {
       const groups = liveState.groups || [];
       const folders = liveState.folders || [];
-      if (!groups.length && !folders.length) {
-        if (sidebarEl) {
-          const empty = document.createElement("div");
-          empty.className = "meta";
-          empty.style.padding = "8px";
-          empty.textContent = "暂无分组";
-          sidebarEl.replaceChildren(empty);
-        }
-        renderSelectedGroup();
-        return;
-      }
+      const bubbles = liveState.bubbles || [];
+      const profiles = liveState.profiles || [];
+      const decisionCount = Number(liveState.decisionCount || 0);
 
       const named = groups.filter((g) => !g.isUngrouped);
-      const activeGroups = named.filter((g) => !g.retired);
-      const retiredGroups = named.filter((g) => g.retired);
+      const activeGroups = named.filter((g) => !g.retired && !g.archived);
+      const retiredGroups = named.filter((g) => g.retired || g.archived);
       const ungrouped = groups.filter((g) => g.isUngrouped);
+      if (selectedBubbleId && !bubbles.some((b) => b.id === selectedBubbleId)) {
+        selectedBubbleId = null;
+      }
       if (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) {
         const first = activeGroups[0] || retiredGroups[0] || groups[0];
         selectedGroupId = first ? first.id : null;
       }
-      if (selectedGroupId) {
+      if (selectedGroupId && !selectedBubbleId) {
         markGroupDoneSeen(groups.find((g) => g.id === selectedGroupId));
       }
 
+      const rootFrag = document.createDocumentFragment();
+
+      // ---- 1. Upper Section: Pending Bubbles ----
+      const triageSec = document.createElement("section");
+      triageSec.className = "triage-section";
+      const triageHead = document.createElement("div");
+      triageHead.className = "sec-head";
+      const triageHeadLeft = document.createElement("div");
+      triageHeadLeft.className = "sec-head-left";
+      const triageTitle = document.createElement("h3");
+      triageTitle.className = "sec-title";
+      triageTitle.textContent = "待归类气泡 (" + bubbles.length + ")";
+      const memMeta = document.createElement("span");
+      memMeta.className = "meta";
+      memMeta.textContent = decisionCount > 0 ? "已记录 " + decisionCount + " 条归属参考" : "点击建议胶囊或拖拽到下方需求完成关联";
+      triageHeadLeft.append(triageTitle, memMeta);
+      triageHead.append(triageHeadLeft);
+      triageSec.append(triageHead);
+
+      if (!bubbles.length) {
+        const emptyB = document.createElement("div");
+        emptyB.className = "meta";
+        emptyB.style.padding = "6px 2px";
+        emptyB.textContent = "暂无待归类气泡";
+        triageSec.append(emptyB);
+      } else {
+        const bGrid = document.createElement("div");
+        bGrid.className = "bubble-grid";
+        const groupLabelMap = new Map(activeGroups.map((g) => [g.id, g.label]));
+
+        for (const b of bubbles) {
+          const card = document.createElement("div");
+          card.className = "bubble-card" + (selectedBubbleId === b.id ? " active" : "");
+          card.draggable = true;
+          card.addEventListener("dragstart", (ev) => {
+            ev.dataTransfer && ev.dataTransfer.setData("text/bobber-bubble", String(b.id));
+          });
+          card.addEventListener("click", (ev) => {
+            if (ev.target.closest("button, select, input, form")) return;
+            selectedBubbleId = b.id;
+            highlightRunId = null;
+            flowPage = 1;
+            renderSidebar();
+          });
+
+          const top = document.createElement("div");
+          top.className = "bubble-card-top";
+          const titleEl = document.createElement("div");
+          titleEl.className = "bubble-title";
+          titleEl.textContent = b.title;
+          const cntBadge = document.createElement("span");
+          cntBadge.className = "badge";
+          cntBadge.textContent = (b.runIds || []).length + " 条";
+          top.append(titleEl, cntBadge);
+
+          const meta = document.createElement("div");
+          meta.className = "bubble-meta";
+          meta.textContent = [b.source || "event", fmtTime(b.updatedAt || b.ts), b.suggestedProfile ? "建议 " + b.suggestedProfile : ""]
+            .filter(Boolean)
+            .join(" · ");
+
+          const sumEl = document.createElement("div");
+          sumEl.className = "bubble-sum";
+          sumEl.textContent = b.summary || "(无摘要)";
+
+          card.append(top, meta, sumEl);
+
+          const cands = (b.candidates || []).filter((c) => groupLabelMap.has(c.group));
+          if (cands.length) {
+            const candsWrap = document.createElement("div");
+            candsWrap.className = "bubble-cands";
+            cands.slice(0, 3).forEach((c) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "cand-pill";
+              const pct = typeof c.score === "number" ? " " + Math.round(c.score * 100) + "%" : "";
+              btn.textContent = "→ " + (groupLabelMap.get(c.group) || c.group) + pct;
+              btn.title = c.reason || "点击关联到「" + (groupLabelMap.get(c.group) || c.group) + "」";
+              btn.addEventListener("click", async () => {
+                selectedBubbleId = null;
+                selectedGroupId = c.group;
+                await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: c.group });
+              });
+              candsWrap.appendChild(btn);
+            });
+            card.appendChild(candsWrap);
+          }
+
+          const actions = document.createElement("div");
+          actions.className = "bubble-actions";
+
+          if (activeGroups.length) {
+            const sel = document.createElement("select");
+            sel.className = "mini-select";
+            sel.style.maxWidth = "130px";
+            const opt0 = document.createElement("option");
+            opt0.value = "";
+            opt0.textContent = "关联到…";
+            sel.appendChild(opt0);
+            activeGroups.forEach((ag) => {
+              const opt = document.createElement("option");
+              opt.value = ag.id;
+              opt.textContent = ag.label;
+              sel.appendChild(opt);
+            });
+            sel.addEventListener("change", async () => {
+              if (!sel.value) return;
+              const gid = sel.value;
+              selectedBubbleId = null;
+              selectedGroupId = gid;
+              await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: gid });
+            });
+            actions.appendChild(sel);
+          }
+
+          const newBtn = document.createElement("button");
+          newBtn.type = "button";
+          newBtn.className = "mini-btn primary";
+          newBtn.textContent = "+ 新建需求";
+          newBtn.addEventListener("click", () => {
+            inlineNewGroupForBubble = inlineNewGroupForBubble === b.id ? null : b.id;
+            renderSidebar();
+          });
+
+          const ignBtn = document.createElement("button");
+          ignBtn.type = "button";
+          ignBtn.className = "mini-btn danger";
+          ignBtn.textContent = "忽略";
+          ignBtn.addEventListener("click", async () => {
+            if (selectedBubbleId === b.id) selectedBubbleId = null;
+            await postMonitorJson("bubbles", { bubbleId: b.id, action: "ignore" });
+          });
+
+          actions.append(newBtn, ignBtn);
+          card.appendChild(actions);
+
+          if (inlineNewGroupForBubble === b.id) {
+            const form = document.createElement("form");
+            form.className = "inline-form";
+            form.style.padding = "7px";
+            const tInput = document.createElement("input");
+            tInput.type = "text";
+            tInput.className = "mini-input";
+            tInput.style.flex = "1";
+            tInput.style.minWidth = "110px";
+            tInput.value = b.title;
+            tInput.placeholder = "新需求名称";
+            const fSel = document.createElement("select");
+            fSel.className = "mini-select";
+            const fOpt0 = document.createElement("option");
+            fOpt0.value = "";
+            fOpt0.textContent = "默认分类";
+            fSel.appendChild(fOpt0);
+            folders.forEach((f) => {
+              const o = document.createElement("option");
+              o.value = f.id;
+              o.textContent = f.name;
+              fSel.appendChild(o);
+            });
+            const pSel = document.createElement("select");
+            pSel.className = "mini-select";
+            const pOpt0 = document.createElement("option");
+            pOpt0.value = "";
+            pOpt0.textContent = "自动角色";
+            pSel.appendChild(pOpt0);
+            profiles.forEach((p) => {
+              const o = document.createElement("option");
+              o.value = p;
+              o.textContent = p;
+              if (b.suggestedProfile === p) o.selected = true;
+              pSel.appendChild(o);
+            });
+            const okBtn = document.createElement("button");
+            okBtn.type = "submit";
+            okBtn.className = "mini-btn primary";
+            okBtn.textContent = "确定";
+            form.append(tInput, fSel, pSel, okBtn);
+            form.addEventListener("submit", async (ev) => {
+              ev.preventDefault();
+              const titleVal = tInput.value.trim();
+              if (!titleVal) return;
+              inlineNewGroupForBubble = null;
+              selectedBubbleId = null;
+              const res = await postMonitorJson("bubbles", {
+                bubbleId: b.id,
+                action: "new_group",
+                title: titleVal,
+                folderId: fSel.value || null,
+                profile: pSel.value || null,
+              });
+              if (res && res.result && res.result.groupId) {
+                selectedGroupId = res.result.groupId;
+                setGroupUrl(selectedGroupId);
+              }
+            });
+            card.appendChild(form);
+          }
+
+          bGrid.appendChild(card);
+        }
+        triageSec.append(bGrid);
+      }
+      rootFrag.appendChild(triageSec);
+
+      // ---- 2. Lower Section: Confirmed Folders & Requirements ----
+      const boardSec = document.createElement("section");
+      boardSec.className = "board-section";
+      const boardHead = document.createElement("div");
+      boardHead.className = "sec-head";
+      const boardLeft = document.createElement("div");
+      boardLeft.className = "sec-head-left";
+      const boardTitle = document.createElement("h3");
+      boardTitle.className = "sec-title";
+      boardTitle.textContent = "已确定的分类与需求 (" + activeGroups.length + ")";
+      boardLeft.appendChild(boardTitle);
+
+      const boardActions = document.createElement("div");
+      boardActions.className = "sec-actions";
+
+      const searchEl = document.createElement("input");
+      searchEl.type = "search";
+      searchEl.className = "search-input";
+      searchEl.placeholder = "过滤需求…";
+      searchEl.value = searchQuery;
+      searchEl.addEventListener("input", () => {
+        searchQuery = searchEl.value;
+        renderSidebar();
+      });
+
+      const addFolderBtn = document.createElement("button");
+      addFolderBtn.type = "button";
+      addFolderBtn.className = "mini-btn";
+      addFolderBtn.textContent = "+ 分类";
+      addFolderBtn.addEventListener("click", () => {
+        showNewFolderForm = !showNewFolderForm;
+        showNewGroupForm = false;
+        renderSidebar();
+      });
+
+      const addGroupBtn = document.createElement("button");
+      addGroupBtn.type = "button";
+      addGroupBtn.className = "mini-btn primary";
+      addGroupBtn.textContent = "+ 需求";
+      addGroupBtn.addEventListener("click", () => {
+        showNewGroupForm = !showNewGroupForm;
+        showNewFolderForm = false;
+        renderSidebar();
+      });
+
+      boardActions.append(searchEl, addFolderBtn, addGroupBtn);
+      if (retiredGroups.length) {
+        const archBtn = document.createElement("button");
+        archBtn.type = "button";
+        archBtn.className = "mini-btn";
+        archBtn.textContent = (showArchived ? "隐藏" : "已归档") + " (" + retiredGroups.length + ")";
+        archBtn.addEventListener("click", () => {
+          showArchived = !showArchived;
+          renderSidebar();
+        });
+        boardActions.appendChild(archBtn);
+      }
+      boardHead.append(boardLeft, boardActions);
+      boardSec.appendChild(boardHead);
+
+      if (showNewFolderForm) {
+        const fForm = document.createElement("form");
+        fForm.className = "inline-form";
+        const fIn = document.createElement("input");
+        fIn.type = "text";
+        fIn.className = "mini-input";
+        fIn.style.flex = "1";
+        fIn.placeholder = "输入新分类名称（如：websdk / portal）";
+        const fOk = document.createElement("button");
+        fOk.type = "submit";
+        fOk.className = "mini-btn primary";
+        fOk.textContent = "创建分类";
+        const fCancel = document.createElement("button");
+        fCancel.type = "button";
+        fCancel.className = "mini-btn";
+        fCancel.textContent = "取消";
+        fCancel.addEventListener("click", () => { showNewFolderForm = false; renderSidebar(); });
+        fForm.append(fIn, fOk, fCancel);
+        fForm.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const nameVal = fIn.value.trim();
+          if (!nameVal) return;
+          showNewFolderForm = false;
+          await postMonitorJson("folders", { action: "create", name: nameVal });
+        });
+        boardSec.appendChild(fForm);
+      }
+
+      if (showNewGroupForm) {
+        const gForm = document.createElement("form");
+        gForm.className = "inline-form";
+        const gTitleIn = document.createElement("input");
+        gTitleIn.type = "text";
+        gTitleIn.className = "mini-input";
+        gTitleIn.style.flex = "1";
+        gTitleIn.placeholder = "需求标题（必填）";
+        const gIdIn = document.createElement("input");
+        gIdIn.type = "text";
+        gIdIn.className = "mini-input";
+        gIdIn.style.width = "130px";
+        gIdIn.placeholder = "英文短名 (可选)";
+        const gFolderSel = document.createElement("select");
+        gFolderSel.className = "mini-select";
+        const gOpt0 = document.createElement("option");
+        gOpt0.value = "";
+        gOpt0.textContent = "默认分类";
+        gFolderSel.appendChild(gOpt0);
+        folders.forEach((f) => {
+          const o = document.createElement("option");
+          o.value = f.id;
+          o.textContent = f.name;
+          gFolderSel.appendChild(o);
+        });
+        const gOk = document.createElement("button");
+        gOk.type = "submit";
+        gOk.className = "mini-btn primary";
+        gOk.textContent = "创建需求";
+        const gCancel = document.createElement("button");
+        gCancel.type = "button";
+        gCancel.className = "mini-btn";
+        gCancel.textContent = "取消";
+        gCancel.addEventListener("click", () => { showNewGroupForm = false; renderSidebar(); });
+        gForm.append(gTitleIn, gIdIn, gFolderSel, gOk, gCancel);
+        gForm.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const titleVal = gTitleIn.value.trim();
+          if (!titleVal) return;
+          showNewGroupForm = false;
+          await postMonitorJson("groups", {
+            action: "create",
+            title: titleVal,
+            id: gIdIn.value.trim() || undefined,
+            folderId: gFolderSel.value || null,
+          });
+        });
+        boardSec.appendChild(gForm);
+      }
+
+      const qLower = searchQuery.trim().toLowerCase();
+      const matchesFilter = (g) =>
+        !qLower ||
+        g.label.toLowerCase().includes(qLower) ||
+        g.id.toLowerCase().includes(qLower);
+
       const makeGroupBtn = (g) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "group-item" + (g.id === selectedGroupId ? " active" : "") + (g.retired ? " retired" : "");
+        const card = document.createElement("div");
+        card.className =
+          "group-card group-item" +
+          (!selectedBubbleId && g.id === selectedGroupId ? " active" : "") +
+          (g.retired || g.archived ? " retired" : "");
+        card.draggable = !g.isUngrouped;
+        if (!g.isUngrouped) {
+          card.addEventListener("dragstart", (ev) => {
+            ev.dataTransfer && ev.dataTransfer.setData("text/bobber-group", g.id);
+          });
+          card.addEventListener("dragover", (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-bubble")) {
+              ev.preventDefault();
+              card.classList.add("drop-over");
+            }
+          });
+          card.addEventListener("dragleave", () => card.classList.remove("drop-over"));
+          card.addEventListener("drop", async (ev) => {
+            card.classList.remove("drop-over");
+            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
+            if (bid) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              selectedBubbleId = null;
+              selectedGroupId = g.id;
+              await postMonitorJson("bubbles", { bubbleId: Number(bid), action: "assign", groupId: g.id });
+            }
+          });
+        }
+
         const nameRow = document.createElement("div");
         nameRow.className = "group-item-name";
         const nameSpan = document.createElement("span");
         nameSpan.textContent = g.label;
-        if (!g.isUngrouped && g.label !== g.id) btn.title = g.id;
+        if (!g.isUngrouped && g.label !== g.id) card.title = g.id;
         const lanesRes = buildLanes(g);
         const running = lanesRes.runningCount;
         const seenMs = seenDoneMap[g.id] || 0;
-        const unreadDone = g.id === selectedGroupId
+        const unreadDone = g.id === selectedGroupId && !selectedBubbleId
           ? 0
           : lanesRes.lanes.filter((l) => l.status === "done" && l.lastMs > seenMs).length;
         nameRow.append(nameSpan);
@@ -1617,108 +2310,196 @@ ${MONITOR_MD_JS}
           nameRow.append(badges);
         }
 
-        const metaRow = document.createElement("div");
-        metaRow.className = "group-item-meta";
-        metaRow.textContent = fmtTime(g.lastTs);
+        const lastMsg = (g.messages || []).slice().reverse().find((m) => (m.summary || m.content || "").trim());
+        const snippet = document.createElement("div");
+        snippet.className = "group-card-snippet";
+        snippet.textContent = lastMsg ? clipText(lastMsg.summary || lastMsg.content, 60) : (g.agents && g.agents.length ? g.agents.join(", ") : "暂无进展");
 
-        btn.append(nameRow, metaRow);
-        btn.addEventListener("click", () => {
+        const foot = document.createElement("div");
+        foot.className = "group-card-foot";
+        const metaSpan = document.createElement("span");
+        metaSpan.textContent = fmtTime(g.lastTs) + (g.tokenTotal > 0 ? " · " + fmtTok(g.tokenTotal) + " tok" : "");
+        foot.appendChild(metaSpan);
+
+        if (!g.isUngrouped) {
+          const ops = document.createElement("span");
+          ops.className = "group-card-ops";
+
+          const renBtn = document.createElement("button");
+          renBtn.type = "button";
+          renBtn.className = "mini-btn";
+          renBtn.textContent = "改名";
+          renBtn.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            const nextTitle = prompt("输入新的需求标题", g.label);
+            if (nextTitle && nextTitle.trim() && nextTitle.trim() !== g.label) {
+              await postMonitorJson("groups", { action: "rename", groupId: g.id, title: nextTitle.trim() });
+            }
+          });
+
+          const archBtn = document.createElement("button");
+          archBtn.type = "button";
+          archBtn.className = "mini-btn";
+          archBtn.textContent = g.retired || g.archived ? "恢复" : "归档";
+          archBtn.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            await postMonitorJson("groups", {
+              action: "archive",
+              groupId: g.id,
+              archived: !(g.retired || g.archived),
+            });
+          });
+
+          ops.append(renBtn, archBtn);
+          if (g.retired || g.archived || g.hopCount === 0) {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "mini-btn danger";
+            delBtn.textContent = "删";
+            delBtn.addEventListener("click", async (ev) => {
+              ev.stopPropagation();
+              if (!confirm("确定删除需求「" + g.label + "」？")) return;
+              if (selectedGroupId === g.id) selectedGroupId = null;
+              await postMonitorJson("groups", { action: "delete", groupId: g.id });
+            });
+            ops.appendChild(delBtn);
+          }
+          foot.appendChild(ops);
+        }
+
+        card.append(nameRow, snippet, foot);
+        card.addEventListener("click", (ev) => {
+          if (ev.target.closest("button, select, input")) return;
+          selectedBubbleId = null;
           selectedGroupId = g.id;
+          highlightRunId = null;
           markGroupDoneSeen(g);
           flowPage = 1;
           setGroupUrl(g.id);
           renderSidebar();
           if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
         });
-        return btn;
+        return card;
       };
 
-      const sections = [];
-      const folderIds = new Set(folders.map((f) => f.id));
-      folders.forEach((f) => {
-        const items = activeGroups.filter((g) => g.folderId === f.id);
+      const renderFolderBlock = (opts) => {
+        const items = opts.items.filter(matchesFilter);
+        if (qLower && !items.length) return null;
         const sec = document.createElement("div");
+        sec.className = "folder-block";
+        if (opts.droppable) {
+          sec.addEventListener("dragover", (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-group")) {
+              ev.preventDefault();
+              sec.classList.add("drop-over");
+            }
+          });
+          sec.addEventListener("dragleave", () => sec.classList.remove("drop-over"));
+          sec.addEventListener("drop", async (ev) => {
+            sec.classList.remove("drop-over");
+            const gid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-group");
+            if (gid) {
+              ev.preventDefault();
+              await postMonitorJson("groups", { action: "move", groupId: gid, folderId: opts.folderId });
+            }
+          });
+        }
+
         const head = document.createElement("div");
         head.className = "folder-head";
-        const isCollapsed = collapsedFolders.has(f.id);
-
+        const isCollapsed = collapsedFolders.has(opts.collapseKey);
         const tog = document.createElement("button");
         tog.type = "button";
-        tog.className = "folder-toggle";
-        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + f.name + " (" + items.length + ")";
+        tog.className = "folder-toggle" + (opts.muted ? " muted" : "");
+        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + opts.name + " (" + items.length + ")";
         tog.addEventListener("click", () => {
-          if (collapsedFolders.has(f.id)) collapsedFolders.delete(f.id);
-          else collapsedFolders.add(f.id);
+          if (collapsedFolders.has(opts.collapseKey)) collapsedFolders.delete(opts.collapseKey);
+          else collapsedFolders.add(opts.collapseKey);
           renderSidebar();
         });
+        head.appendChild(tog);
 
-        head.append(tog);
-        sec.appendChild(head);
-
-        if (!isCollapsed && items.length) {
-          const list = document.createElement("div");
-          list.className = "sidebar-list";
-          items.forEach((g) => list.appendChild(makeGroupBtn(g)));
-          sec.appendChild(list);
+        if (opts.editableFolder) {
+          const f = opts.editableFolder;
+          const fActs = document.createElement("div");
+          fActs.className = "folder-actions";
+          const renF = document.createElement("button");
+          renF.type = "button";
+          renF.className = "mini-btn";
+          renF.textContent = "改名";
+          renF.addEventListener("click", async () => {
+            const nn = prompt("输入新分类名称", f.name);
+            if (nn && nn.trim() && nn.trim() !== f.name) {
+              await postMonitorJson("folders", { action: "rename", id: f.id, name: nn.trim() });
+            }
+          });
+          const delF = document.createElement("button");
+          delF.type = "button";
+          delF.className = "mini-btn danger";
+          delF.textContent = "删";
+          delF.addEventListener("click", async () => {
+            if (!confirm("删除分类「" + f.name + "」？其中的需求会移回默认分类。")) return;
+            await postMonitorJson("folders", { action: "delete", id: f.id });
+          });
+          fActs.append(renF, delF);
+          head.appendChild(fActs);
         }
-        sections.push(sec);
+
+        sec.appendChild(head);
+        if (!isCollapsed && items.length) {
+          const grid = document.createElement("div");
+          grid.className = "group-grid";
+          items.forEach((g) => grid.appendChild(makeGroupBtn(g)));
+          sec.appendChild(grid);
+        }
+        return sec;
+      };
+
+      const folderIds = new Set(folders.map((f) => f.id));
+      folders.forEach((f) => {
+        const blk = renderFolderBlock({
+          collapseKey: f.id,
+          folderId: f.id,
+          name: f.name,
+          items: activeGroups.filter((g) => g.folderId === f.id),
+          droppable: true,
+          editableFolder: f,
+          muted: false,
+        });
+        if (blk) boardSec.appendChild(blk);
       });
 
       const defaultItems = [...activeGroups.filter((g) => !g.folderId || !folderIds.has(g.folderId)), ...ungrouped];
-      if (defaultItems.length) {
-        const sec = document.createElement("div");
-        if (folders.length) sec.className = "sidebar-divider";
-        const head = document.createElement("div");
-        head.className = "folder-head";
-        const isCollapsed = collapsedFolders.has("__default__");
-        const tog = document.createElement("button");
-        tog.type = "button";
-        tog.className = "folder-toggle muted";
-        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + "默认分类 (" + defaultItems.length + ")";
-        tog.addEventListener("click", () => {
-          if (collapsedFolders.has("__default__")) collapsedFolders.delete("__default__");
-          else collapsedFolders.add("__default__");
-          renderSidebar();
+      if (defaultItems.length || !folders.length) {
+        const blk = renderFolderBlock({
+          collapseKey: "__default__",
+          folderId: null,
+          name: "默认分类",
+          items: defaultItems,
+          droppable: true,
+          editableFolder: null,
+          muted: true,
         });
-        head.append(tog);
-        sec.appendChild(head);
-        if (!isCollapsed) {
-          const list = document.createElement("div");
-          list.className = "sidebar-list";
-          defaultItems.forEach((g) => list.appendChild(makeGroupBtn(g)));
-          sec.appendChild(list);
-        }
-        sections.push(sec);
-      }
-      if (retiredGroups.length) {
-        const sec = document.createElement("div");
-        sec.className = "sidebar-divider";
-        const head = document.createElement("div");
-        head.className = "folder-head";
-        const isCollapsed = collapsedFolders.has("__retired__");
-        const tog = document.createElement("button");
-        tog.type = "button";
-        tog.className = "folder-toggle muted";
-        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + "已退役 (" + retiredGroups.length + ")";
-        tog.addEventListener("click", () => {
-          if (collapsedFolders.has("__retired__")) collapsedFolders.delete("__retired__");
-          else collapsedFolders.add("__retired__");
-          renderSidebar();
-        });
-        head.append(tog);
-        sec.appendChild(head);
-        if (!isCollapsed) {
-          const list = document.createElement("div");
-          list.className = "sidebar-list";
-          retiredGroups.forEach((g) => list.appendChild(makeGroupBtn(g)));
-          sec.appendChild(list);
-        }
-        sections.push(sec);
+        if (blk) boardSec.appendChild(blk);
       }
 
-      if (sidebarEl) sidebarEl.replaceChildren(...sections);
+      if (showArchived && retiredGroups.length) {
+        const blk = renderFolderBlock({
+          collapseKey: "__retired__",
+          folderId: null,
+          name: "已归档 / 已退役",
+          items: retiredGroups,
+          droppable: false,
+          editableFolder: null,
+          muted: true,
+        });
+        if (blk) boardSec.appendChild(blk);
+      }
+
+      rootFrag.appendChild(boardSec);
+      if (sidebarEl) sidebarEl.replaceChildren(rootFrag);
       renderSelectedGroup();
-      if (panes.usage) renderUsagePane();
+      if (inspectorMode === "usage") renderUsagePane();
     }
 
     function esc(s) {
@@ -1797,6 +2578,17 @@ ${MONITOR_MD_JS}
       } catch {}
     }
 
+    if (composeFormEl) {
+      composeFormEl.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        if (!composeInputEl || !selectedGroupId || selectedBubbleId) return;
+        const text = composeInputEl.value.trim();
+        if (!text) return;
+        composeInputEl.value = "";
+        await postMonitorJson("emit", { group: selectedGroupId, text });
+      });
+    }
+
     if (refreshBtn) {
       refreshBtn.addEventListener("click", fetchSequences);
     }
@@ -1826,7 +2618,8 @@ ${MONITOR_MD_JS}
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.type === "table" && msg.data && Array.isArray(msg.data.tables)) {
-          if (msg.data.tables.includes("messages") || msg.data.tables.includes("agents") || msg.data.tables.includes("groups") || msg.data.tables.includes("token_usage") || msg.data.tables.includes("folders")) {
+          const ts = msg.data.tables;
+          if (ts.includes("messages") || ts.includes("agents") || ts.includes("groups") || ts.includes("token_usage") || ts.includes("folders") || ts.includes("bubbles") || ts.includes("triage_decisions")) {
             scheduleRefresh();
           }
         }
@@ -1900,20 +2693,129 @@ export async function runGateway(opts: { port?: number } = {}) {
             });
           }
 
+          const callDaemonOrLocal = async (
+            name: string,
+            daemonPath: string,
+            body: unknown,
+            localFn: (db: ReturnType<typeof openDb>) => void,
+          ) => {
+            if (readPid(name)) {
+              try {
+                const cfg = readConfig(name);
+                const upstream = await fetch(`http://127.0.0.1:${cfg.port}/__bobber/api/${daemonPath}`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify(body),
+                });
+                const upJson: any = await upstream.json().catch(() => ({}));
+                if (!upstream.ok || upJson?.error) {
+                  throw new Error(upJson?.error || `daemon HTTP ${upstream.status}`);
+                }
+                return upJson;
+              } catch (e) {
+                throw e;
+              }
+            }
+            const db = openDb(paths(name).db);
+            try {
+              localFn(db);
+            } finally {
+              db.close();
+            }
+            return { offline: true };
+          };
+
           const folderMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/folders$/.exec(pathname);
           if (folderMatch && req.method === "POST") {
             const name = decodeURIComponent(folderMatch[1]!);
             try {
               const body: any = await req.json().catch(() => ({}));
-              const db = openDb(paths(name).db);
-              try {
-                if (body.action === "create") createFolder(db, String(body.name ?? ""));
-                else if (body.action === "rename") renameFolder(db, String(body.id ?? ""), String(body.name ?? ""));
-                else if (body.action === "delete") deleteFolder(db, String(body.id ?? ""));
-                else if (body.action === "reorder" && Array.isArray(body.ids)) reorderFolders(db, body.ids.map(String));
-                else return json({ error: "invalid folder action" }, 400);
-              } finally {
-                db.close();
+              const act = String(body.action ?? "");
+              if (act === "create") {
+                await callDaemonOrLocal(name, "folder/add", { name: String(body.name ?? "") }, (db) => {
+                  createFolder(db, String(body.name ?? ""));
+                });
+              } else if (act === "rename") {
+                await callDaemonOrLocal(
+                  name,
+                  "folder/rename",
+                  { folder: String(body.id ?? ""), name: String(body.name ?? "") },
+                  (db) => renameFolder(db, String(body.id ?? ""), String(body.name ?? "")),
+                );
+              } else if (act === "delete") {
+                await callDaemonOrLocal(name, "folder/rm", { folder: String(body.id ?? "") }, (db) => {
+                  deleteFolder(db, String(body.id ?? ""));
+                });
+              } else if (act === "reorder" && Array.isArray(body.ids)) {
+                await callDaemonOrLocal(name, "folder/order", { folders: body.ids.map(String) }, (db) => {
+                  reorderFolders(db, body.ids.map(String));
+                });
+              } else {
+                return json({ error: "invalid folder action" }, 400);
+              }
+              return json({ ok: true, live: buildLiveSequences(name) });
+            } catch (e) {
+              return json({ error: (e as Error).message }, 400);
+            }
+          }
+
+          const groupsMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/groups$/.exec(pathname);
+          if (groupsMatch && req.method === "POST") {
+            const name = decodeURIComponent(groupsMatch[1]!);
+            try {
+              const body: any = await req.json().catch(() => ({}));
+              const act = String(body.action ?? "");
+              if (act === "create") {
+                await callDaemonOrLocal(
+                  name,
+                  "group/create",
+                  {
+                    id: body.id ? String(body.id) : undefined,
+                    title: String(body.title ?? ""),
+                    folderId: body.folderId ? String(body.folderId) : null,
+                  },
+                  (db) => {
+                    createGroup(db, {
+                      id: body.id ? String(body.id) : undefined,
+                      title: String(body.title ?? ""),
+                      folderId: body.folderId ? String(body.folderId) : null,
+                    });
+                  },
+                );
+              } else if (act === "rename") {
+                await callDaemonOrLocal(
+                  name,
+                  "group/title",
+                  { group: String(body.groupId ?? ""), title: String(body.title ?? "") },
+                  (db) => {
+                    setGroupTitle(db, String(body.groupId ?? ""), String(body.title ?? ""));
+                  },
+                );
+              } else if (act === "move") {
+                await callDaemonOrLocal(
+                  name,
+                  "folder/mv",
+                  { group: String(body.groupId ?? ""), folder: body.folderId ? String(body.folderId) : "none" },
+                  (db) => {
+                    moveGroupToFolder(db, String(body.groupId ?? ""), body.folderId ? String(body.folderId) : null);
+                  },
+                );
+              } else if (act === "archive") {
+                const archived = body.archived !== false;
+                await callDaemonOrLocal(
+                  name,
+                  "group/archive",
+                  { group: String(body.groupId ?? ""), archived },
+                  (db) => {
+                    archiveGroup(db, String(body.groupId ?? ""), archived);
+                  },
+                );
+              } else if (act === "delete") {
+                await callDaemonOrLocal(name, "group/delete", { group: String(body.groupId ?? "") }, (db) => {
+                  deleteGroup(db, String(body.groupId ?? ""));
+                });
+              } else {
+                return json({ error: "invalid group action" }, 400);
               }
               return json({ ok: true, live: buildLiveSequences(name) });
             } catch (e) {
@@ -1926,13 +2828,133 @@ export async function runGateway(opts: { port?: number } = {}) {
             const name = decodeURIComponent(moveMatch[1]!);
             try {
               const body: any = await req.json().catch(() => ({}));
-              const db = openDb(paths(name).db);
-              try {
-                moveGroupToFolder(db, String(body.groupId ?? ""), body.folderId ? String(body.folderId) : null);
-              } finally {
-                db.close();
-              }
+              await callDaemonOrLocal(
+                name,
+                "folder/mv",
+                { group: String(body.groupId ?? ""), folder: body.folderId ? String(body.folderId) : "none" },
+                (db) => {
+                  moveGroupToFolder(db, String(body.groupId ?? ""), body.folderId ? String(body.folderId) : null);
+                },
+              );
               return json({ ok: true, live: buildLiveSequences(name) });
+            } catch (e) {
+              return json({ error: (e as Error).message }, 400);
+            }
+          }
+
+          const bubblesMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/bubbles$/.exec(pathname);
+          if (bubblesMatch && req.method === "POST") {
+            const name = decodeURIComponent(bubblesMatch[1]!);
+            try {
+              const body: any = await req.json().catch(() => ({}));
+              const bubbleId = Number(body.bubbleId ?? body.id);
+              const action = String(body.action ?? "") as "assign" | "new_group" | "ignore";
+              if (!Number.isFinite(bubbleId) || bubbleId <= 0) return json({ error: "invalid bubbleId" }, 400);
+              if (!["assign", "new_group", "ignore"].includes(action)) return json({ error: "invalid bubble action" }, 400);
+              const result = await callDaemonOrLocal(
+                name,
+                "bubble/resolve",
+                {
+                  bubbleId,
+                  action,
+                  groupId: body.groupId ? String(body.groupId) : undefined,
+                  title: body.title ? String(body.title) : undefined,
+                  folderId: body.folderId ? String(body.folderId) : null,
+                  profile: body.profile ? String(body.profile) : null,
+                  wake: body.wake !== false,
+                },
+                (db) => {
+                  const b = getBubble(db, bubbleId);
+                  if (!b) throw new Error(`unknown bubble: ${bubbleId}`);
+                  let candidates: BubbleCandidate[] = [];
+                  try {
+                    const p = JSON.parse(b.candidates || "[]");
+                    if (Array.isArray(p)) candidates = p;
+                  } catch {}
+                  const aiTopGroup = candidates[0]?.group ?? null;
+                  let runIds: number[] = [];
+                  try {
+                    const p = JSON.parse(b.run_ids || "[]");
+                    if (Array.isArray(p)) runIds = p.map(Number).filter(Number.isFinite);
+                  } catch {}
+                  if (action === "ignore") {
+                    db.run(`UPDATE bubbles SET status = 'ignored', updated_at = ? WHERE id = ?`, [now(), b.id]);
+                    recordTriageDecision(db, {
+                      source: b.source,
+                      bubbleTitle: b.title,
+                      eventExcerpt: truncate(b.summary, 240),
+                      aiTopGroup,
+                      action: "ignore",
+                    });
+                    return;
+                  }
+                  let targetGroupId: string;
+                  let targetGroupTitle: string;
+                  if (action === "new_group") {
+                    const created = createGroup(db, {
+                      id: body.groupId ? String(body.groupId) : undefined,
+                      title: String(body.title ?? "").trim() || b.title,
+                      folderId: body.folderId ? String(body.folderId) : null,
+                    });
+                    targetGroupId = created.id;
+                    targetGroupTitle = created.title;
+                  } else {
+                    const gid = normalizeGroupId(String(body.groupId ?? ""), { stripNewPrefix: true });
+                    if (!gid) throw new Error("missing groupId");
+                    archiveGroup(db, gid, false);
+                    const row = db.query(`SELECT title FROM groups WHERE id = ?`).get(gid) as { title: string } | null;
+                    targetGroupId = gid;
+                    targetGroupTitle = row?.title || gid;
+                  }
+                  for (const rid of runIds) {
+                    db.run(`UPDATE messages SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
+                    db.run(`UPDATE token_usage SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
+                  }
+                  db.run(
+                    `UPDATE bubbles SET status = 'assigned', assigned_group_id = ?, updated_at = ? WHERE id = ?`,
+                    [targetGroupId, now(), b.id],
+                  );
+                  recordTriageDecision(db, {
+                    source: b.source,
+                    bubbleTitle: b.title,
+                    eventExcerpt: truncate(b.summary, 240),
+                    aiTopGroup,
+                    action,
+                    chosenGroupId: targetGroupId,
+                    chosenGroupTitle: targetGroupTitle,
+                  });
+                },
+              );
+              return json({ ok: true, result, live: buildLiveSequences(name) });
+            } catch (e) {
+              return json({ error: (e as Error).message }, 400);
+            }
+          }
+
+          const emitMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/emit$/.exec(pathname);
+          if (emitMatch && req.method === "POST") {
+            const name = decodeURIComponent(emitMatch[1]!);
+            try {
+              if (!readPid(name)) {
+                return json({ error: `实例 "${name}" 未运行，请先执行 bobber up ${name}` }, 503);
+              }
+              const body: any = await req.json().catch(() => ({}));
+              const cfg = readConfig(name);
+              const upstream = await fetch(`http://127.0.0.1:${cfg.port}/__bobber/api/emit`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  from: "user:fe",
+                  text: String(body.text ?? ""),
+                  group: body.group ? String(body.group) : undefined,
+                  summary: typeof body.summary === "string" ? body.summary : undefined,
+                }),
+              });
+              const upJson: any = await upstream.json().catch(() => ({}));
+              if (!upstream.ok || upJson?.error) {
+                return json({ error: upJson?.error || `HTTP ${upstream.status}` }, 400);
+              }
+              return json({ ok: true, id: upJson.id, live: buildLiveSequences(name) });
             } catch (e) {
               return json({ error: (e as Error).message }, 400);
             }
@@ -2049,15 +3071,18 @@ export async function runGateway(opts: { port?: number } = {}) {
       });
       break;
     } catch (err) {
-      if (isAddrInUse(err) && port < startPort + 100) continue;
+      if (isAddrInUse(err)) {
+        const running = await probeGatewayHealth(port);
+        if (running) {
+          throw new Error(`gateway already running on port ${port} (pid ${running.pid})`);
+        }
+        if (port < startPort + 100) continue;
+      }
       throw err;
     }
   }
 
-  writeFileSync(
-    gatewayInfoPath(),
-    JSON.stringify({ pid: process.pid, port: server.port, startedAt: new Date().toISOString() }, null, 2) + "\n",
-  );
+  writeGatewayInfo({ pid: process.pid, port: server.port!, startedAt: new Date().toISOString() });
   console.log(`[gateway] started: http://127.0.0.1:${server.port} (pid ${process.pid})`);
 
   process.on("SIGTERM", shutdown);

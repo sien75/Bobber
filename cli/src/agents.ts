@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
 import { normalizeGroupId, now, type AgentRow } from "./db.ts";
-import { paths, type InstanceConfig } from "./instance.ts";
+import { parseBlueprintDoc, paths, readConfigContextFiles, type InstanceConfig } from "./instance.ts";
 import type { TokenUsage } from "./llm.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
@@ -14,10 +14,20 @@ export function loadProfiles(blueprintDir: string): Profile[] {
     .filter((f) => /^agent-[\w-]+\.md$/.test(f))
     .sort()
     .map((f) => {
-      const text = readFileSync(join(blueprintDir, f), "utf8").trim();
+      const parsed = parseBlueprintDoc(readFileSync(join(blueprintDir, f), "utf8"));
+      const text = parsed.body;
       const first = text.split("\n").find((l) => l.trim()) ?? "";
-      const scope = /^\s*(?:<!--\s*)?scope\s*:\s*global(?:\s*-->)?\s*$/im.test(text) ? "global" : "group";
-      return { name: f.slice(6, -3), text, brief: first.replace(/^#+\s*/, "").trim(), scope };
+      const scope =
+        parsed.scope === "global" || /^\s*(?:<!--\s*)?scope\s*:\s*global(?:\s*-->)?\s*$/im.test(text)
+          ? "global"
+          : "group";
+      return {
+        name: f.slice(6, -3),
+        text,
+        brief: first.replace(/^#+\s*/, "").trim(),
+        scope,
+        contextFiles: parsed.contextFiles,
+      };
     });
 }
 
@@ -127,6 +137,13 @@ export class AgentManager {
     }
   }
 
+  private resolveProfileContext(profile: Profile): { instanceContext: string; key: string } {
+    const instPaths = paths(this.instance);
+    const instanceContext = readConfigContextFiles(instPaths.configDir, profile.contextFiles ?? []);
+    const key = instanceContext ? `${profile.text}\n\0${instanceContext}` : profile.text;
+    return { instanceContext, key };
+  }
+
   private async runPromptInner(
     name: string,
     message: string,
@@ -139,11 +156,13 @@ export class AgentManager {
     const rt = this.resolveRuntime(row.profile);
     const nextCfgKey = this.configKey(rt);
     if (this.syncRowConfig(row, rt)) this.onChange("agents");
+    const instPaths = paths(this.instance);
+    const { instanceContext, key: effectiveProfileText } = this.resolveProfileContext(profile);
     const maxTurns = this.cfg().maxSessionTurns ?? 0;
     if (
       proc &&
       proc.alive &&
-      (this.procProfileText.get(name) !== profile.text ||
+      (this.procProfileText.get(name) !== effectiveProfileText ||
         this.procConfigKey.get(name) !== nextCfgKey ||
         (maxTurns > 0 && (this.procTurns.get(name) ?? 0) >= maxTurns))
     ) {
@@ -152,7 +171,6 @@ export class AgentManager {
     }
     let text = message;
     if (!proc || !proc.alive) {
-      const instPaths = paths(this.instance);
       mkdirSync(instPaths.configDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
       proc = new AcpAgent({
@@ -171,7 +189,7 @@ export class AgentManager {
         logFile: this.logFor(name),
       });
       this.procs.set(name, proc);
-      this.procProfileText.set(name, profile.text);
+      this.procProfileText.set(name, effectiveProfileText);
       this.procConfigKey.set(name, nextCfgKey);
       this.procTurns.set(name, 0);
       try {
@@ -185,7 +203,7 @@ export class AgentManager {
         throw e;
       }
       // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
-      text = `${agentBootstrap(name, profile.text)}\n\n# Task\n${message}`;
+      text = `${agentBootstrap(name, profile.text, instanceContext || undefined)}\n\n# Task\n${message}`;
     }
     this.touch(name);
     try {
@@ -270,7 +288,7 @@ export class AgentManager {
     }
     if (dbChanged) this.onChange("agents");
 
-    const byName = new Map(this.profiles().map((p) => [p.name, p.text]));
+    const byName = new Map(this.profiles().map((p) => [p.name, this.resolveProfileContext(p).key]));
     const refreshed: string[] = [];
     for (const name of [...this.procs.keys()]) {
       if (this.isBusy(name)) continue;

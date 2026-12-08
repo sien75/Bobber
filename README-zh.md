@@ -16,7 +16,7 @@ English version: [README.md](README.md)
 ### 2. 结果进表，看看板不翻聊天记录
 agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `index.html` 看板实时读表展示。状态与结论集中在一页里，不用再去翻聊天记录拼凑上下文。
 
-一个应用就是一份用大白话写成的蓝图（`sop.md` + `agent-*.md` + `index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
+一个应用就是一份用大白话写成的蓝图（`ROUTER.md` + 可选 `SUPER.md` + `agent-*.md` + `index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
 
 ---
 
@@ -41,7 +41,7 @@ agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `i
 5. 在 ~/.bobber/src/cli 目录执行：bun install && bun link
 6. 确认 ~/.bun/bin 在 PATH 里，执行 `bobber --version` 输出的版本号与 `~/.bobber/src/cli/package.json` 一致。
 7. 把 ~/.bobber/src 里的 skills/bobber 复制到我的 coding agent 对应的 skills 目录（如 ~/.agents/skills/bobber 或 ~/.claude/skills/bobber），升级时覆盖旧版本。
-8. 创建 ~/.bobber/.env（已存在就只补缺的字段），写入这 6 个占位项：BOBBER_ROUTER_URL、BOBBER_ROUTER_KEY、BOBBER_ROUTER_MODEL、BOBBER_SUPER_URL、BOBBER_SUPER_KEY、BOBBER_SUPER_MODEL。用通俗的话告诉我：Bobber 必须配置两个 OpenAI 兼容模型（一个快/便宜的小模型做日常分派，一个强模型做复杂兜底；两套可以共用同一个 URL 和 Key），并提示我直接去 ~/.bobber/.env 文件里填写，不要在对话里发 Key。
+8. 创建 ~/.bobber/.env（已存在就只补缺的字段），写入这 7 个占位项：BOBBER_ROUTER_URL、BOBBER_ROUTER_KEY、BOBBER_ROUTER_MODEL、BOBBER_ROUTER_PROTOCOL、BOBBER_SUPER_URL、BOBBER_SUPER_KEY、BOBBER_SUPER_MODEL。用通俗的话告诉我：BOBBER_SUPER_* 必填（OpenAI 兼容的强模型，负责复杂决策），BOBBER_ROUTER_* 可选：它必须是决策模型（BOBBER_ROUTER_PROTOCOL 设为 jev 或 google），负责快速低成本分派；留空则每一步都由 super 决策，并提示我直接去 ~/.bobber/.env 文件里填写，不要在对话里发 Key。
 9. 在 ~/.bobber/src/cli 目录执行 bun test，确认全部通过。
 10. 告诉我安装/升级结果、当前版本号，以及 skill 装到了哪些目录。
 ```
@@ -58,6 +58,7 @@ cat <<'EOF' > ~/.bobber/.env
 BOBBER_ROUTER_URL=
 BOBBER_ROUTER_KEY=
 BOBBER_ROUTER_MODEL=
+BOBBER_ROUTER_PROTOCOL=
 BOBBER_SUPER_URL=
 BOBBER_SUPER_KEY=
 BOBBER_SUPER_MODEL=
@@ -104,7 +105,7 @@ EOF
 
 ![Bobber 架构图](plans/architecture.jpg)
 
-1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `sop.md`（路由规则）、`agent-<角色>.md`（角色职责）和 `index.html`（纯展示前端界面）。
+1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `ROUTER.md`（路由规则，可选 `SUPER.md` 定义主管/分拣策略）、`agent-<角色>.md`（角色职责）和 `index.html`（纯展示前端界面）。
 2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
 4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `config.example/`），每个实例自己的 `config/`、`state/`、`files/`、SQLite 与日志都存放在 `~/.bobber/instances/<name>/`，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。

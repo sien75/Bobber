@@ -16,7 +16,7 @@ Events such as cron schedules, webhooks, file changes, and streams wake up off-t
 ### 2. Structured results—glance at a board instead of chat logs
 Agents write structured output into the app's own SQLite tables, and your custom `index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
 
-An app is a plain-language blueprint (`sop.md` + `agent-*.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
+An app is a plain-language blueprint (`ROUTER.md` + optional `SUPER.md` + `agent-*.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
 
 ---
 
@@ -41,7 +41,7 @@ Steps:
 5. In ~/.bobber/src/cli run: bun install && bun link
 6. Make sure ~/.bun/bin is on PATH, and that running `bobber --version` matches `~/.bobber/src/cli/package.json`.
 7. Copy skills/bobber from ~/.bobber/src into my agent's skills dir (e.g. ~/.agents/skills/bobber or ~/.claude/skills/bobber), overwriting if upgrading.
-8. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that Bobber requires two OpenAI-compatible models (a fast/cheap model for daily routing and a strong model for complex decisions; both are required and can share the same URL and key), and remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
+8. Create ~/.bobber/.env (if it exists, only fill in missing keys) with placeholder entries for BOBBER_ROUTER_URL, BOBBER_ROUTER_KEY, BOBBER_ROUTER_MODEL, BOBBER_ROUTER_PROTOCOL, BOBBER_SUPER_URL, BOBBER_SUPER_KEY, and BOBBER_SUPER_MODEL. Tell me briefly in plain language that BOBBER_SUPER_* is required (an OpenAI-compatible strong model that makes the complex decisions), while BOBBER_ROUTER_* is optional: it must be a System-1 decision model (set BOBBER_ROUTER_PROTOCOL to jev or google) for fast, cheap routing, and if it is left empty every step is decided by super. Remind me to open ~/.bobber/.env to fill them in instead of pasting keys in chat.
 9. In ~/.bobber/src/cli run bun test and confirm everything passes.
 10. Tell me the install/upgrade result, the active version, and which directories the skill was installed into.
 ```
@@ -58,6 +58,7 @@ cat <<'EOF' > ~/.bobber/.env
 BOBBER_ROUTER_URL=
 BOBBER_ROUTER_KEY=
 BOBBER_ROUTER_MODEL=
+BOBBER_ROUTER_PROTOCOL=
 BOBBER_SUPER_URL=
 BOBBER_SUPER_KEY=
 BOBBER_SUPER_MODEL=
@@ -104,7 +105,7 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 
 ![Bobber Architecture](plans/architecture-en.jpg)
 
-1. **Blueprint defines the app**: write `sop.md` (router rules), `agent-<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
+1. **Blueprint defines the app**: write `ROUTER.md` (router rules, optional `SUPER.md` for supervisor/triage policies), `agent-<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `config.example/`), while per-instance `config/`, `state/`, `files/`, SQLite, and logs live in `~/.bobber/instances/<name>/` and are read live by your blueprint's `index.html` frontend via `window.bobber`.

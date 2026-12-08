@@ -3,11 +3,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
@@ -17,12 +20,20 @@ import {
   listInstances,
   loadEnvFile,
   paths,
+  readBlueprintBrief,
   readConfig,
   readPid,
   removeInstance,
   resolveInstance,
 } from "./instance.ts";
-import { gatewayLogPath, readGateway, type GatewayInfo } from "./gateway.ts";
+import {
+  gatewayInfoPath,
+  gatewayLogPath,
+  probeGatewayHealth,
+  readGateway,
+  writeGatewayInfo,
+  type GatewayInfo,
+} from "./gateway.ts";
 import { TEMPLATE } from "./template.ts";
 
 const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
@@ -30,7 +41,7 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint dir (README.md, sop.md, agent-worker.md, index.html)
+  bobber init <dir>                         scaffold a blueprint dir (README.md, ROUTER.md, SUPER.md, agent-worker.md, index.html)
   bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
@@ -133,51 +144,131 @@ function print(data: unknown) {
   console.log(typeof data === "string" ? data : JSON.stringify(data, null, 2));
 }
 
+function defaultGatewayPort(explicit?: number): number {
+  return explicit ?? (Number(process.env.BOBBER_GATEWAY_PORT) || 7500);
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function withGatewayLock<T>(fn: () => Promise<T>): Promise<T> {
+  mkdirSync(bobberHome(), { recursive: true });
+  const lockPath = join(bobberHome(), "gateway.lock");
+  const deadline = Date.now() + 15_000;
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = openSync(lockPath, "wx");
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== "EEXIST") throw err;
+      try {
+        const holder = Number(readFileSync(lockPath, "utf8").trim());
+        const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+        if ((holder > 0 && !isPidAlive(holder)) || ageMs > 15_000) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() > deadline) {
+        throw new Error(`timed out waiting for gateway lock: ${lockPath}`);
+      }
+      await Bun.sleep(50);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+}
+
 async function ensureGateway(opts: { port?: number; foreground?: boolean } = {}): Promise<GatewayInfo> {
-  const existing = readGateway();
-  if (existing) return existing;
   if (opts.foreground) {
+    const existing = readGateway();
+    if (existing && (await probeGatewayHealth(existing.port))) return existing;
     const { runGateway } = await import("./gateway.ts");
     await runGateway({ port: opts.port });
     return readGateway()!;
   }
-  mkdirSync(bobberHome(), { recursive: true });
-  const out = openSync(gatewayLogPath(), "a");
-  const args = [import.meta.path, "__gateway", ...(opts.port ? ["--port", String(opts.port)] : [])];
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: ["ignore", out, out],
-    env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
-  });
-  child.unref();
-  for (let i = 0; i < 50; i++) {
-    await Bun.sleep(100);
-    const info = readGateway();
-    if (info) {
-      try {
-        const res = await fetch(`http://127.0.0.1:${info.port}/__gateway/health`);
-        if (res.ok) return info;
-      } catch {}
+  return withGatewayLock(async () => {
+    const existing = readGateway();
+    if (existing) {
+      const healthy = await probeGatewayHealth(existing.port);
+      if (healthy) return existing;
+      if (isPidAlive(existing.pid)) {
+        try { process.kill(existing.pid, "SIGTERM"); } catch {}
+        await Bun.sleep(200);
+        if (isPidAlive(existing.pid)) {
+          try { process.kill(existing.pid, "SIGKILL"); } catch {}
+        }
+      }
+      rmSync(gatewayInfoPath(), { force: true });
     }
-  }
-  throw new Error(`gateway did not start; see ${gatewayLogPath()}`);
+
+    const startPort = defaultGatewayPort(opts.port);
+    const adopted = await probeGatewayHealth(startPort);
+    if (adopted) {
+      writeGatewayInfo({ ...adopted, startedAt: new Date().toISOString() });
+      return adopted;
+    }
+
+    mkdirSync(bobberHome(), { recursive: true });
+    const out = openSync(gatewayLogPath(), "a");
+    const args = [import.meta.path, "__gateway", ...(opts.port ? ["--port", String(opts.port)] : [])];
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: ["ignore", out, out],
+      env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
+    });
+    child.unref();
+    for (let i = 0; i < 50; i++) {
+      await Bun.sleep(100);
+      const info = readGateway();
+      if (info && (await probeGatewayHealth(info.port))) return info;
+    }
+    if (child.pid && isPidAlive(child.pid)) {
+      try { process.kill(child.pid, "SIGTERM"); } catch {}
+    }
+    throw new Error(`gateway did not start; see ${gatewayLogPath()}`);
+  });
 }
 
 async function stopGateway() {
-  const info = readGateway();
+  let info = readGateway();
+  if (!info) {
+    info = await probeGatewayHealth(defaultGatewayPort());
+  }
   if (!info) {
     console.log("gateway: not running");
     return;
   }
   try {
-    await fetch(`http://127.0.0.1:${info.port}/__gateway/shutdown`, { method: "POST" });
+    await fetch(`http://127.0.0.1:${info.port}/__gateway/shutdown`, {
+      method: "POST",
+      signal: AbortSignal.timeout(1000),
+    });
   } catch {
     try { process.kill(info.pid, "SIGTERM"); } catch {}
   }
   for (let i = 0; i < 30; i++) {
     await Bun.sleep(100);
-    if (!readGateway()) break;
+    if (!isPidAlive(info.pid)) break;
   }
+  if (isPidAlive(info.pid)) {
+    try { process.kill(info.pid, "SIGKILL"); } catch {}
+  }
+  const cur = readGateway();
+  if (cur?.pid === info.pid) rmSync(gatewayInfoPath(), { force: true });
   console.log("gateway: stopped");
 }
 
@@ -194,10 +285,10 @@ async function up(name: string, foreground: boolean) {
     return;
   }
   loadEnvFile();
-  for (const role of ["ROUTER", "SUPER"]) {
-    if (!process.env[`BOBBER_${role}_URL`] || !process.env[`BOBBER_${role}_MODEL`])
-      console.warn(`warning: BOBBER_${role}_URL / BOBBER_${role}_MODEL not set (env or ${join(bobberHome(), ".env")})`);
-  }
+  if (!process.env.BOBBER_SUPER_URL || !process.env.BOBBER_SUPER_MODEL)
+    console.warn(`warning: BOBBER_SUPER_URL / BOBBER_SUPER_MODEL not set (env or ${join(bobberHome(), ".env")})`);
+  if (!process.env.BOBBER_ROUTER_URL || !process.env.BOBBER_ROUTER_MODEL)
+    console.warn("note: no decision router configured (BOBBER_ROUTER_*); every step will be decided by super");
   const p = paths(name);
   mkdirSync(p.logs, { recursive: true });
   const out = openSync(p.daemonLog, "a");
@@ -312,7 +403,7 @@ async function main(argv: string[]) {
     case "init":
       return init(need(rest[0], "<dir>"));
     case "create": {
-      const blueprint = need(str(a, "blueprint") || str(a, "sop"), "--blueprint <dir>");
+      const blueprint = need(str(a, "blueprint"), "--blueprint <dir>");
       const name = rest[0] || basename(resolve(blueprint));
       const cfg = createInstance(name, blueprint, {
         port: str(a, "port") ? Number(str(a, "port")) : undefined,
@@ -327,10 +418,7 @@ async function main(argv: string[]) {
       const items = listInstances().map((n) => {
         const c = readConfig(n);
         const pid = readPid(n);
-        const sopFile = join(c.blueprint, "sop.md");
-        const brief = existsSync(sopFile)
-          ? readFileSync(sopFile, "utf8").split("\n").map((l) => l.trim()).find(Boolean) ?? ""
-          : "";
+        const brief = readBlueprintBrief(c.blueprint);
         return {
           name: n,
           status: pid ? "up" : "down",

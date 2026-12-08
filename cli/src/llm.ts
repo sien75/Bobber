@@ -1,13 +1,14 @@
 // Model calls for router and super.
-// Supports OpenAI-compatible chat completions (router/super) plus System-1 decision models for router (jev / google).
+// super uses OpenAI-compatible chat completions; router only supports System-1 decision models (jev / google).
 
-export type RouterProtocol = "openai" | "jev" | "google";
+export type RouterProtocol = "jev" | "google";
 
 export interface ModelConfig {
   url: string;
   key: string;
   model: string;
   protocol?: RouterProtocol;
+  reasoningEffort?: string;
 }
 
 export interface TokenUsage {
@@ -81,17 +82,18 @@ export function normalizeUsage(
   };
 }
 
-export function resolveRouterProtocol(url: string, model: string, explicit?: string): RouterProtocol {
+/** Returns null when no decision protocol applies (router disabled → everything goes to super). */
+export function resolveRouterProtocol(url: string, model: string, explicit?: string): RouterProtocol | null {
   const norm = explicit?.trim().toLowerCase();
   if (norm) {
-    if (norm === "openai") return "openai";
+    if (norm === "openai") return null;
     if (norm === "jev" || norm === "systemone" || norm === "typesafe") return "jev";
     if (norm === "google" || norm === "gemini" || norm === "gemini-decision") return "google";
     throw new Error(`invalid BOBBER_ROUTER_PROTOCOL: ${explicit}`);
   }
   if (/\/decisions\/?$/i.test(url) || (/googleapis\.com/i.test(url) && /decision/i.test(model))) return "google";
   if (/\/systemone\/?$/i.test(url) || /(^|\/)jev\b/i.test(model)) return "jev";
-  return "openai";
+  return null;
 }
 
 export function modelConfig(role: "router" | "super"): ModelConfig | null {
@@ -100,11 +102,15 @@ export function modelConfig(role: "router" | "super"): ModelConfig | null {
   const model = process.env[`${p}_MODEL`];
   if (!url || !model) return null;
   const cleanUrl = url.replace(/\/+$/, "");
+  const protocol = role === "router" ? resolveRouterProtocol(cleanUrl, model, process.env.BOBBER_ROUTER_PROTOCOL) : undefined;
+  if (role === "router" && !protocol) return null;
+  const reasoningEffort = process.env[`${p}_REASONING_EFFORT`]?.trim() || undefined;
   return {
     url: cleanUrl,
     key: process.env[`${p}_KEY`] ?? "",
     model,
-    protocol: role === "router" ? resolveRouterProtocol(cleanUrl, model, process.env.BOBBER_ROUTER_PROTOCOL) : "openai",
+    ...(protocol ? { protocol } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 }
 
@@ -128,6 +134,7 @@ export async function chatWithUsage(
       body: JSON.stringify({
         model: cfg.model,
         temperature: 0,
+        ...(cfg.reasoningEffort ? { reasoning_effort: cfg.reasoningEffort } : {}),
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },

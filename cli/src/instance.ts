@@ -1,8 +1,8 @@
 // Instance directories and config. One instance = one blueprint dir + one daemon + one store.
 import { type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 
 export interface InstanceConfig {
   blueprint: string; // absolute path of the blueprint dir
@@ -55,11 +55,7 @@ export function listInstances(): string[] {
 export function readConfig(name: string): InstanceConfig {
   const p = paths(name);
   if (!existsSync(p.config)) throw new Error(`instance not found: ${name}`);
-  const raw = JSON.parse(readFileSync(p.config, "utf8")) as Record<string, any>;
-  if (!raw.blueprint && typeof raw.sop === "string") {
-    raw.blueprint = raw.sop;
-  }
-  return raw as InstanceConfig;
+  return JSON.parse(readFileSync(p.config, "utf8")) as InstanceConfig;
 }
 
 export function writeConfig(name: string, cfg: InstanceConfig) {
@@ -88,6 +84,119 @@ function nextPort(): number {
   return port;
 }
 
+export interface BlueprintDoc {
+  body: string;
+  contextFiles: string[];
+  scope?: "group" | "global";
+}
+
+function unquote(v: string): string {
+  const s = v.trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/** Parse optional YAML frontmatter (`context`, `scope`) from a blueprint markdown file. */
+export function parseBlueprintDoc(raw: string): BlueprintDoc {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (!m) return { body: raw.trim(), contextFiles: [] };
+
+  const fm = m[1]!;
+  const body = raw.slice(m[0].length).trim();
+  const contextFiles: string[] = [];
+  let scope: "group" | "global" | undefined;
+  let inContext = false;
+
+  for (const rawLine of fm.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    if (inContext && /^-\s+/.test(trimmed)) {
+      const item = unquote(trimmed.replace(/^-\s+/, ""));
+      if (item) contextFiles.push(item);
+      continue;
+    }
+
+    const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (!kv) {
+      inContext = false;
+      continue;
+    }
+
+    const key = kv[1]!;
+    const val = kv[2]!.trim();
+    inContext = false;
+
+    if (key === "context") {
+      if (!val) {
+        inContext = true;
+      } else if (val.startsWith("[") && val.endsWith("]")) {
+        for (const part of val.slice(1, -1).split(",")) {
+          const item = unquote(part);
+          if (item) contextFiles.push(item);
+        }
+      } else {
+        const item = unquote(val);
+        if (item) contextFiles.push(item);
+      }
+    } else if (key === "scope") {
+      const s = unquote(val).toLowerCase();
+      if (s === "global" || s === "group") scope = s;
+    }
+  }
+
+  return { body, contextFiles, scope };
+}
+
+export function readBlueprintRouterDoc(blueprintDir: string): string {
+  const p = join(blueprintDir, "ROUTER.md");
+  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")).body : "";
+}
+
+export function readBlueprintBrief(blueprintDir: string): string {
+  const doc = readBlueprintRouterDoc(blueprintDir);
+  if (!doc) return "";
+  return doc.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+}
+
+export function readBlueprintSuperSpec(blueprintDir: string): BlueprintDoc {
+  const p = join(blueprintDir, "SUPER.md");
+  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : { body: "", contextFiles: [] };
+}
+
+export function readBlueprintSuperDoc(blueprintDir: string): string {
+  return readBlueprintSuperSpec(blueprintDir).body;
+}
+
+/** Read declared relative files from $BOBBER_CONFIG_DIR safely within configDir and budget. */
+export function readConfigContextFiles(
+  configDir: string | null | undefined,
+  files: string[],
+  maxChars = 24_000,
+): string {
+  if (!configDir || !files.length || !existsSync(configDir)) return "";
+  const base = resolve(configDir);
+  const parts: string[] = [];
+  let total = 0;
+  for (const rel of files) {
+    const clean = rel.trim();
+    if (!clean || isAbsolute(clean)) continue;
+    const p = resolve(base, clean);
+    if (p !== base && !p.startsWith(base + sep)) continue;
+    if (!existsSync(p) || statSync(p).isDirectory()) continue;
+    const text = readFileSync(p, "utf8").trim();
+    if (!text) continue;
+    const remaining = maxChars - total;
+    if (remaining <= 0) break;
+    const clipped = text.length > remaining ? text.slice(0, remaining) + "\n…(truncated)" : text;
+    parts.push(`## ${clean}\n${clipped}`);
+    total += clipped.length;
+  }
+  return parts.join("\n\n");
+}
+
 export function createInstance(
   name: string,
   blueprint: string,
@@ -97,7 +206,9 @@ export function createInstance(
   const p = paths(name);
   if (existsSync(p.config)) throw new Error(`instance already exists: ${name}`);
   const blueprintDir = resolve(blueprint);
-  if (!existsSync(join(blueprintDir, "sop.md"))) throw new Error(`no sop.md in ${blueprintDir}`);
+  if (!existsSync(join(blueprintDir, "ROUTER.md"))) {
+    throw new Error(`no ROUTER.md in ${blueprintDir}`);
+  }
   mkdirSync(p.files, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
   mkdirSync(p.configDir, { recursive: true });

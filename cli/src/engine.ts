@@ -5,12 +5,29 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentManager } from "./agents.ts";
-import { normalizeGroupId, now, recordTokenUsage, setGroupTitle, type MessageRow } from "./db.ts";
+import {
+  archiveGroup,
+  createGroup,
+  createOrMergeBubble,
+  getBubble,
+  listBubbles,
+  listDefinedGroups,
+  listFolders,
+  listRollingTriageDecisions,
+  normalizeGroupId,
+  now,
+  recordTokenUsage,
+  recordTriageDecision,
+  setGroupTitle,
+  type BubbleCandidate,
+  type BubbleRow,
+  type MessageRow,
+} from "./db.ts";
+import { readBlueprintRouterDoc, readBlueprintSuperSpec, readConfigContextFiles } from "./instance.ts";
 import { chat, chatWithUsage, decideChoice, estimateTokens, modelConfig, parseJsonObject, type ChoiceResult, type TokenUsage } from "./llm.ts";
 import {
   extractExplicitSummary,
   ROUTER_DECISION_INSTRUCTIONS,
-  ROUTER_SYSTEM,
   routerDispatchPrompt,
   routerInput,
   splitSummaryAndContent,
@@ -23,7 +40,7 @@ import type { TriggerRunner } from "./triggers.ts";
 
 export const MAX_HOPS = 20; // router/super decisions per run
 export const MAX_ESCALATIONS = 3; // escalations to super per run
-export const HISTORY_LIMIT = 100;
+export const GROUP_CONTEXT_LIMIT = 20;
 export const LINE_LIMIT = 200;
 export const ROUTER_DISPATCH_PROMPT =
   'It is your turn. Check recent messages via `bobber sql \'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10\'` and handle what your role is responsible for.';
@@ -32,6 +49,10 @@ export interface Decision {
   to: string;
   message: string;
   reason: string;
+  bubble_title?: string;
+  candidates?: BubbleCandidate[];
+  suggested_profile?: string;
+  merge_bubble?: number;
   group?: string;
   group_title?: string;
   retire?: string[];
@@ -57,6 +78,8 @@ export const defaultModel: ModelFn = async (role, system, input) => {
 };
 
 export class Engine {
+  private configDir?: () => string | null;
+
   constructor(
     private db: Database,
     private agents: AgentManager,
@@ -67,6 +90,10 @@ export class Engine {
     private model: ModelFn = defaultModel,
     private decisionModel?: DecisionModelFn,
   ) {}
+
+  setConfigDir(fn: () => string | null) {
+    this.configDir = fn;
+  }
 
   // ---------- messages ----------
   record(m: {
@@ -151,30 +178,58 @@ export class Engine {
     return truncate(row.summary || row.content, 100);
   }
 
-  private groupContext(groupId: string, excludeRunId: number, limit = 10): HistoryLine[] {
+  private groupContext(groupId: string, excludeRunId: number, limit = GROUP_CONTEXT_LIMIT): HistoryLine[] {
     const rows = this.db
       .query(`SELECT * FROM messages WHERE group_id = ? AND run_id != ? ORDER BY id DESC LIMIT ?`)
       .all(groupId, excludeRunId, limit) as MessageRow[];
     return this.history(rows.reverse());
   }
 
-  private activeGroups(): { id: string; agents: string[]; summary: string }[] {
+  private activeGroups(): { id: string; title?: string; folder?: string | null; agents: string[]; summary: string }[] {
     const byGroup = new Map<string, string[]>();
-    for (const a of this.agents.list()) {
+    const allAgents = this.agents.list(true);
+    const activeCountByGroup = new Map<string, number>();
+    const retiredCountByGroup = new Map<string, number>();
+    for (const a of allAgents) {
       if (!a.group_id) continue;
-      const list = byGroup.get(a.group_id) ?? [];
-      list.push(a.name);
-      byGroup.set(a.group_id, list);
+      if (a.status === "active") {
+        activeCountByGroup.set(a.group_id, (activeCountByGroup.get(a.group_id) ?? 0) + 1);
+        const list = byGroup.get(a.group_id) ?? [];
+        list.push(a.name);
+        byGroup.set(a.group_id, list);
+      } else {
+        retiredCountByGroup.set(a.group_id, (retiredCountByGroup.get(a.group_id) ?? 0) + 1);
+      }
     }
     for (const t of this.triggers.list()) {
       if (t.enabled && t.group_id && !byGroup.has(t.group_id)) byGroup.set(t.group_id, []);
     }
-    return [...byGroup.entries()].map(([id, agents]) => ({ id, agents, summary: this.groupSummary(id) }));
-  }
 
-  private recentMessages(limit = HISTORY_LIMIT): MessageRow[] {
-    const rows = this.db.query(`SELECT * FROM messages ORDER BY id DESC LIMIT ?`).all(limit) as MessageRow[];
-    return rows.reverse();
+    const folderMap = new Map(listFolders(this.db).map((f) => [f.id, f.name]));
+    const defined = listDefinedGroups(this.db);
+    const definedMap = new Map(defined.map((g) => [g.id, g]));
+
+    for (const g of defined) {
+      if (g.archived) {
+        byGroup.delete(g.id);
+        continue;
+      }
+      const hasRetiredOnly = (activeCountByGroup.get(g.id) ?? 0) === 0 && (retiredCountByGroup.get(g.id) ?? 0) > 0;
+      if (!hasRetiredOnly && !byGroup.has(g.id)) {
+        byGroup.set(g.id, []);
+      }
+    }
+
+    return [...byGroup.entries()].map(([id, agents]) => {
+      const def = definedMap.get(id);
+      return {
+        id,
+        title: def?.title || id,
+        folder: def?.folder_id ? (folderMap.get(def.folder_id) ?? null) : null,
+        agents,
+        summary: this.groupSummary(id),
+      };
+    });
   }
 
   private runMessages(runId: number): MessageRow[] {
@@ -208,9 +263,45 @@ export class Engine {
     });
   }
 
-  private sopText(): string {
-    const p = join(this.blueprintDir(), "sop.md");
-    return existsSync(p) ? readFileSync(p, "utf8").trim() : "(sop.md missing)";
+  private routerDocText(): string {
+    return readBlueprintRouterDoc(this.blueprintDir()) || "(ROUTER.md missing)";
+  }
+
+  private superSpec() {
+    return readBlueprintSuperSpec(this.blueprintDir());
+  }
+
+  /**
+   * Close any runs whose latest message did not reach "stop" or "bubble" (e.g. left open when a previous daemon exited).
+   * Safe and idempotent: appends a synthetic system -> stop record for each orphaned run_id.
+   */
+  closeOrphanedRuns(reason = "daemon restarted"): number[] {
+    const rows = this.db
+      .query(
+        `SELECT m.run_id, m.group_id
+         FROM messages m
+         JOIN (
+           SELECT run_id, MAX(id) AS max_id
+           FROM messages
+           WHERE run_id IS NOT NULL
+           GROUP BY run_id
+         ) latest ON m.id = latest.max_id
+         WHERE m."to" NOT IN ('stop', 'bubble')
+         ORDER BY m.run_id ASC`,
+      )
+      .all() as { run_id: number; group_id: string | null }[];
+    for (const r of rows) {
+      this.record({
+        from: "system",
+        to: "stop",
+        content: "",
+        summary: "",
+        reason,
+        run_id: r.run_id,
+        group_id: r.group_id,
+      });
+    }
+    return rows.map((r) => r.run_id);
   }
 
   // ---------- entry ----------
@@ -248,18 +339,26 @@ export class Engine {
       const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
       let d: Decision;
       let by: "router" | "super" = "router";
+      // Without a decision router configured, every hop goes straight to super (no router→super record, no escalation count).
+      const routerless = hop <= MAX_HOPS && !this.hasRouter();
       if (hop > MAX_HOPS) {
         d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
+      } else if (routerless) {
+        d = { to: "super", message: "", reason: "no decision router configured" };
       } else {
         d = await this.callRouter(hop, runId, groupId);
       }
       if (d.to === "super") {
-        escalations++;
-        this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId, group_id: groupId });
-        if (escalations > MAX_ESCALATIONS) {
-          d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
+        if (routerless) {
+          d = await this.callSuper(hop, d.reason, escalations, runId, groupId);
         } else {
-          d = await this.callSuper(this.recentMessages(), hop, d.reason, escalations, runId, groupId);
+          escalations++;
+          this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId, group_id: groupId });
+          if (escalations > MAX_ESCALATIONS) {
+            d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
+          } else {
+            d = await this.callSuper(hop, d.reason, escalations, runId, groupId);
+          }
         }
         by = "super";
       }
@@ -274,6 +373,12 @@ export class Engine {
   }
 
   // ---------- model calls ----------
+  /** The router only supports decision models (jev / google); without one, everything goes to super. */
+  private hasRouter(): boolean {
+    if (this.decisionModel) return true;
+    return this.model === defaultModel && !!modelConfig("router");
+  }
+
   private async callRouter(hop: number, runId: number, groupId: string | null): Promise<Decision> {
     const allRunning = this.agents.list();
     const visible = groupId
@@ -288,7 +393,7 @@ export class Engine {
     };
 
     const input = routerInput({
-      sop: this.sopText(),
+      routerDoc: this.routerDocText(),
       running: visible.map((a) => ({
         name: a.name,
         profile: a.profile,
@@ -305,8 +410,7 @@ export class Engine {
     });
 
     const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
-    const useDecision = !!this.decisionModel || (routerCfg?.protocol && routerCfg.protocol !== "openai");
-    if (useDecision) {
+    {
       const criteria: Record<string, string> = {};
       for (const a of visible) {
         const gLabel = a.group_id ? ` [group: ${a.group_id}${getGroupSummary(a.group_id) ? ` | last: ${getGroupSummary(a.group_id)}` : ""}]` : "";
@@ -315,7 +419,7 @@ export class Engine {
       for (const p of profiles) {
         criteria[`new:${p.name}`] = `Create a new agent from profile "${p.name}" and dispatch to it: ${p.brief}`;
       }
-      criteria.stop = "This round is done (agent already replied in # Current run and SOP requires no further step), or nothing to do.";
+      criteria.stop = "This round is done (agent already replied in # Current run and router rules require no further step), or nothing to do.";
       criteria.super = "Unsure, ambiguous, or new group / agent retirement / trigger changes / complex custom instructions are needed.";
       const t0 = Date.now();
       try {
@@ -352,63 +456,53 @@ export class Engine {
         return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
       }
     }
-
-    const t0 = Date.now();
-    try {
-      if (this.model === defaultModel && routerCfg) {
-        const res = await chatWithUsage(routerCfg, ROUTER_SYSTEM, input);
-        this.recordUsage({
-          runId,
-          hop,
-          groupId,
-          actor: "router",
-          model: res.model,
-          usage: res.usage,
-          fallbackInput: `${ROUTER_SYSTEM}\n${input}`,
-          fallbackOutput: res.content,
-          latencyMs: res.latencyMs,
-        });
-        return normalize(parseJsonObject(res.content));
-      }
-      const rawReply = await this.model("router", ROUTER_SYSTEM, input);
-      this.recordUsage({
-        runId,
-        hop,
-        groupId,
-        actor: "router",
-        model: routerCfg?.model ?? null,
-        usage: null,
-        fallbackInput: `${ROUTER_SYSTEM}\n${input}`,
-        fallbackOutput: rawReply,
-        latencyMs: Date.now() - t0,
-      });
-      return normalize(parseJsonObject(rawReply));
-    } catch (e) {
-      this.log(`router failed: ${(e as Error).message}`);
-      return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
-    }
   }
 
   private async callSuper(
-    msgs: MessageRow[],
     hop: number,
     why: string,
     escalation: number,
     runId: number,
     groupId: string | null,
   ): Promise<Decision> {
+    const superSpec = this.superSpec();
+    const superDoc = superSpec.body;
+    const instanceContext = readConfigContextFiles(this.configDir?.(), superSpec.contextFiles);
+    const activeGroups = this.activeGroups();
+    const activeGroupIds = new Set(activeGroups.map((g) => g.id));
+    const pendingBubbles = !groupId
+      ? listBubbles(this.db, "pending")
+          .slice(0, 20)
+          .map((b) => ({ id: b.id, title: b.title, summary: b.summary, source: b.source, ts: b.updated_at }))
+      : [];
+    const recentDecisions = !groupId
+      ? listRollingTriageDecisions(this.db, activeGroupIds, 25).map((d) => ({
+          source: d.source,
+          bubbleTitle: d.bubble_title,
+          eventExcerpt: d.event_excerpt,
+          action: d.action,
+          chosenGroupId: d.chosen_group_id,
+          chosenGroupTitle: d.chosen_group_title,
+          aiTopGroup: d.ai_top_group,
+        }))
+      : [];
+
     const input = superInput({
-      sop: this.sopText(),
+      routerDoc: this.routerDocText(),
+      superDoc: superDoc || undefined,
+      instanceContext: instanceContext || undefined,
       profiles: this.agents.profiles(),
       agents: this.agents.list(true),
       triggers: this.triggers.list(),
-      activeGroups: this.activeGroups(),
+      activeGroups,
+      pendingBubbles,
+      recentDecisions,
       hop,
       escalation,
       runId,
       groupId,
       currentRun: this.runHistory(this.runMessages(runId)),
-      history: this.history(msgs),
+      history: groupId ? this.groupContext(groupId, runId) : [],
       why,
     });
     const superCfg = this.model === defaultModel ? modelConfig("super") : null;
@@ -498,6 +592,8 @@ export class Engine {
         try {
           const retired = this.agents.retireGroup(gid);
           const removed = this.triggers.removeGroup(gid);
+          archiveGroup(this.db, gid, true);
+          this.onChange("groups");
           notes.push(`retired group ${gid} (agents: ${retired.length}, triggers: ${removed.length})`);
         } catch (e) {
           notes.push(`retire group ${gid} failed: ${(e as Error).message}`);
@@ -525,6 +621,32 @@ export class Engine {
 
     if (d.to === "stop") {
       this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason, run_id: runId, group_id: groupId });
+      return { agent: null, by, message: "", escalations, groupId };
+    }
+
+    if (by === "super" && d.to === "bubble") {
+      const inbound = this.inboundMessage(runId);
+      const title = d.bubble_title || truncate(inbound?.summary || inbound?.content || d.reason || "待归类事项", 24);
+      const summary = truncate(d.message || d.reason || inbound?.summary || inbound?.content || "", 200);
+      const bubble = createOrMergeBubble(this.db, {
+        mergeBubbleId: d.merge_bubble ?? null,
+        title,
+        summary,
+        source: inbound?.from ?? "",
+        candidates: d.candidates ?? [],
+        suggestedProfile: d.suggested_profile ?? null,
+        runId,
+      });
+      this.onChange("bubbles");
+      this.record({
+        from: "super",
+        to: "bubble",
+        content: d.message,
+        summary: `气泡 #${bubble.id}: ${bubble.title}`,
+        reason,
+        run_id: runId,
+        group_id: groupId,
+      });
       return { agent: null, by, message: "", escalations, groupId };
     }
 
@@ -578,7 +700,7 @@ export class Engine {
         const sd =
           escalations > MAX_ESCALATIONS
             ? { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` }
-            : await this.callSuper(this.recentMessages(), hop, problem, escalations, runId, groupId);
+            : await this.callSuper(hop, problem, escalations, runId, groupId);
         return this.execute("super", sd, hop, escalations, runId, superSawKeys, groupId);
       }
       this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}`, run_id: runId, group_id: groupId });
@@ -632,6 +754,125 @@ export class Engine {
       latencyMs: meta?.latencyMs ?? Date.now() - t0,
     });
   }
+
+  resolveBubble(
+    bubbleId: number,
+    opts: {
+      action: "assign" | "new_group" | "ignore";
+      groupId?: string;
+      title?: string;
+      folderId?: string | null;
+      profile?: string | null;
+      wake?: boolean;
+    },
+  ): { bubble: BubbleRow; groupId: string | null; wokenRunId: number | null } {
+    const bubble = getBubble(this.db, bubbleId);
+    if (!bubble) throw new Error(`unknown bubble: ${bubbleId}`);
+
+    let candidates: BubbleCandidate[] = [];
+    try {
+      const parsed = JSON.parse(bubble.candidates || "[]");
+      if (Array.isArray(parsed)) candidates = parsed;
+    } catch {}
+    const aiTopGroup = candidates[0]?.group ?? null;
+
+    let runIds: number[] = [];
+    try {
+      const parsed = JSON.parse(bubble.run_ids || "[]");
+      if (Array.isArray(parsed)) runIds = parsed.map(Number).filter(Number.isFinite);
+    } catch {}
+    const latestRunId = runIds[runIds.length - 1] ?? null;
+    const latestInbound = latestRunId ? this.inboundMessage(latestRunId) : null;
+    const eventExcerpt = truncate(latestInbound?.summary || latestInbound?.content || bubble.summary, 240);
+
+    if (opts.action === "ignore") {
+      this.db.run(`UPDATE bubbles SET status = 'ignored', updated_at = ? WHERE id = ?`, [now(), bubble.id]);
+      recordTriageDecision(this.db, {
+        source: bubble.source,
+        bubbleTitle: bubble.title,
+        eventExcerpt,
+        aiTopGroup,
+        action: "ignore",
+      });
+      this.onChange("bubbles");
+      this.onChange("triage_decisions");
+      return { bubble: getBubble(this.db, bubble.id)!, groupId: null, wokenRunId: null };
+    }
+
+    let targetGroupId: string;
+    let targetGroupTitle: string;
+    if (opts.action === "new_group") {
+      const created = createGroup(this.db, {
+        id: opts.groupId,
+        title: opts.title?.trim() || bubble.title,
+        folderId: opts.folderId ?? null,
+      });
+      targetGroupId = created.id;
+      targetGroupTitle = created.title;
+      this.onChange("groups");
+    } else {
+      const gid = normalizeGroupId(opts.groupId, { stripNewPrefix: true });
+      if (!gid) throw new Error("missing groupId for assign");
+      archiveGroup(this.db, gid, false);
+      const row = this.db.query(`SELECT title FROM groups WHERE id = ?`).get(gid) as { title: string } | null;
+      targetGroupId = gid;
+      targetGroupTitle = row?.title || gid;
+      this.onChange("groups");
+    }
+
+    for (const rid of runIds) {
+      this.db.run(`UPDATE messages SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
+      this.db.run(`UPDATE token_usage SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
+    }
+    this.db.run(
+      `UPDATE bubbles SET status = 'assigned', assigned_group_id = ?, updated_at = ? WHERE id = ?`,
+      [targetGroupId, now(), bubble.id],
+    );
+    recordTriageDecision(this.db, {
+      source: bubble.source,
+      bubbleTitle: bubble.title,
+      eventExcerpt,
+      aiTopGroup,
+      action: opts.action,
+      chosenGroupId: targetGroupId,
+      chosenGroupTitle: targetGroupTitle,
+    });
+    this.onChange("bubbles");
+    this.onChange("messages");
+    this.onChange("triage_decisions");
+
+    let wokenRunId: number | null = null;
+    if (opts.wake !== false && latestRunId) {
+      const chosenProfile = (opts.profile ?? bubble.suggested_profile ?? "").trim();
+      const extraMsgs = runIds
+        .slice(0, -1)
+        .map((rid) => this.inboundMessage(rid))
+        .filter((m): m is MessageRow => !!m)
+        .map((m) => `[合并消息 #${m.id} from ${m.from}] ${m.content || m.summary}`);
+      const hintLine = chosenProfile ? `[suggested_profile=${chosenProfile}]` : "";
+      const triageContent = [
+        `人工已将待归类气泡 #${bubble.id}「${bubble.title}」关联到需求组「${targetGroupTitle}」(${targetGroupId})。`,
+        hintLine,
+        ...extraMsgs,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      this.record({
+        from: "user:triage",
+        to: "router",
+        content: triageContent,
+        summary: `已关联到「${targetGroupTitle}」${chosenProfile ? ` (建议 ${chosenProfile})` : ""}`,
+        run_id: latestRunId,
+        group_id: targetGroupId,
+      });
+      wokenRunId = latestRunId;
+      this.run(latestRunId, targetGroupId).catch((e) =>
+        this.log(`bubble resume crashed (bubble ${bubble.id}, run ${latestRunId}): ${(e as Error).stack ?? e}`),
+      );
+    }
+
+    return { bubble: getBubble(this.db, bubble.id)!, groupId: targetGroupId, wokenRunId };
+  }
 }
 
 function harnessFromCmd(cmd?: string | null): string | null {
@@ -655,6 +896,23 @@ function normalize(o: any): Decision {
     to,
     message: typeof o.message === "string" ? o.message : "",
     reason: typeof o.reason === "string" ? o.reason : "",
+    bubble_title: typeof o.bubble_title === "string" && o.bubble_title.trim() ? o.bubble_title.trim() : undefined,
+    candidates: Array.isArray(o.candidates)
+      ? o.candidates
+          .filter((c: any) => c && typeof c.group === "string" && c.group.trim())
+          .map((c: any) => ({
+            group: String(c.group).trim(),
+            ...(typeof c.score === "number" && Number.isFinite(c.score) ? { score: c.score } : {}),
+            ...(typeof c.reason === "string" && c.reason.trim() ? { reason: c.reason.trim() } : {}),
+          }))
+          .slice(0, 5)
+      : undefined,
+    suggested_profile:
+      typeof o.suggested_profile === "string" && o.suggested_profile.trim() ? o.suggested_profile.trim() : undefined,
+    merge_bubble:
+      typeof o.merge_bubble === "number" && Number.isFinite(o.merge_bubble) && o.merge_bubble > 0
+        ? Math.floor(o.merge_bubble)
+        : undefined,
     group: typeof o.group === "string" && o.group.trim() ? o.group.trim() : undefined,
     group_title: typeof o.group_title === "string" && o.group_title.trim() ? o.group_title.trim() : undefined,
     retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,
