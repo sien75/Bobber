@@ -166,6 +166,8 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 示例：
 - 长连接监听：`--type stream`
+- 优先复用已有外部适配器（避免重复写脚本）：
+  - **钉钉（`dws`）**：`bobber-dws`（`https://github.com/sien75/bobber-dws-adapter`，可用 `which bobber-dws` 检查）提供 `bobber-dws stream --kind group|direct`、`bobber-dws minutes` 与 `bobber-dws notify`，自动读取 `$BOBBER_CONFIG_DIR` / `$BOBBER_STATE_DIR`。
 - 周期或事件：`interval` / `cron` / `webhook` / `watch`
 - 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`
 

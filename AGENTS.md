@@ -39,4 +39,8 @@ Keep Bobber core platform-agnostic. When an external source requires a long-live
 1. **Create repository**: Create `bobber-<platform>-adapter` on GitHub (e.g. via `ego-browser`), exposing a global CLI named `bobber-<platform>`.
 2. **Set up `my-server` & `AGENTS.md`**: Add an `AGENTS.md` to the adaptor repository following the same `my-server` commit/push workflow and pre-commit sensitive information check (`~/GithubCode/bobber-<platform>-adapter`).
 3. **Implement**: Keep zero blueprint-specific logic or secrets; isolate per-instance configuration and state via `$BOBBER_CONFIG_DIR` and `$BOBBER_STATE_DIR` (with `--config-dir` / `--state-dir` overrides), emit `{"content": "...", "summary": "..."}` JSON lines to `stdout` (logs to `stderr`), and include unit tests.
-4. **Update Bobber skill**: Register the new adaptor's CLI and repo URL in `skills/bobber/SKILL.md` (and sync installed skill copies) so future blueprints discover and reuse it automatically.
+4. **Update Bobber skill**: Register the new adaptor's CLI and repo URL in both `skills/bobber/SKILL.md` and `skills/bobber-zh/SKILL.md` (and sync installed skill copies) so future blueprints discover and reuse it automatically.
+
+## Bilingual Documentation Sync
+
+Whenever modifying documentation or skill text (`README.md` / `README-zh.md`, `skills/bobber/SKILL.md` / `skills/bobber-zh/SKILL.md`, etc.), **always update both English and Chinese versions together** so they stay in sync.
