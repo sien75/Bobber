@@ -1,0 +1,16 @@
+AGENTS.md
+  h_6a55b6299d0549 42-46
+skills/bobber-zh/SKILL.md
+  h_6a55b6299d0549 169-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "987ea1a41af48de2216c6b513ced1d3d0cb5b565",
+  "prompts": {},
+  "humans": {
+    "h_6a55b6299d0549": {
+      "author": "shaoning.shao <shaoning.shao@antgroup.com>"
+    }
+  }
+}
