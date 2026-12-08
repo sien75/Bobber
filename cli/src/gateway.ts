@@ -598,7 +598,7 @@ const LIGHT_THEME_CSS = `
     background: var(--bg);
     display: flex;
     gap: 8px;
-    align-items: flex-end;
+    align-items: stretch;
     flex-shrink: 0;
   }
   .chat-compose input,
@@ -613,6 +613,32 @@ const LIGHT_THEME_CSS = `
     font-family: inherit;
     resize: none;
   }
+  .chat-compose textarea:disabled {
+    background: var(--surface);
+    color: var(--muted);
+    cursor: not-allowed;
+    opacity: 0.72;
+  }
+  .chat-compose-side {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .chat-compose-side .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .detail-toggle-btn {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 11.5px;
+    padding: 4px 8px;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+  }
+  .detail-toggle-btn:hover { background: #eef2f7; }
   .token-brief { margin-top: 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mon-tabs { display: inline-flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
   .mon-tab { border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 500; padding: 4px 10px; cursor: pointer; font-family: inherit; transition: background .12s, color .12s; }
@@ -1288,8 +1314,7 @@ export function renderMonitor(name: string, gwPort: number): string {
           <div class="inspector-sub" id="inspector-sub"></div>
         </div>
         <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
-          <button type="button" class="mon-tab active" data-pane="flow">缩略流程</button>
-          <button type="button" class="mon-tab" data-pane="chat">详细对话</button>
+          <button type="button" class="mon-tab active" data-pane="detail">流程详情</button>
           <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
         </div>
       </div>
@@ -1304,7 +1329,10 @@ export function renderMonitor(name: string, gwPort: number): string {
       </div>
       <form class="chat-compose" id="chat-compose" hidden>
         <textarea id="chat-compose-input" rows="3" placeholder="直接向当前分组发送指令…（Enter 发送，Shift+Enter 换行）"></textarea>
-        <button type="submit" class="btn primary btn-sm">发送</button>
+        <div class="chat-compose-side">
+          <button type="button" class="detail-toggle-btn" id="detail-view-toggle">展示详情</button>
+          <button type="submit" class="btn primary btn-sm" id="chat-compose-submit">发送</button>
+        </div>
       </form>
     </section>
   </main>
@@ -1320,6 +1348,8 @@ export function renderMonitor(name: string, gwPort: number): string {
     const feedEl = document.getElementById("chat-feed");
     const composeFormEl = document.getElementById("chat-compose");
     const composeInputEl = document.getElementById("chat-compose-input");
+    const composeSubmitEl = document.getElementById("chat-compose-submit");
+    const detailToggleBtn = document.getElementById("detail-view-toggle");
     const wsStatusEl = document.getElementById("ws-status");
     const refreshBtn = document.getElementById("seq-refresh");
     const monBodyEl = document.getElementById("mon-body");
@@ -1330,7 +1360,8 @@ export function renderMonitor(name: string, gwPort: number): string {
 
     let liveState = data.live || { groups: [], folders: [], bubbles: [], profiles: [], decisionCount: 0, usageSummary: null };
     const initTab = new URLSearchParams(location.search).get("tab");
-    let inspectorMode = initTab === "usage" ? "usage" : initTab === "chat" ? "chat" : "flow";
+    let inspectorMode = initTab === "usage" ? "usage" : "detail";
+    let detailView = initTab === "chat" ? "chat" : "flow";
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
     let selectedBubbleId = null;
     let showArchived = false;
@@ -1350,8 +1381,8 @@ export function renderMonitor(name: string, gwPort: number): string {
 
     function applyPanes() {
       if (sidebarEl) sidebarEl.hidden = false;
-      if (flowPaneEl) flowPaneEl.hidden = inspectorMode !== "flow";
-      if (chatMainEl) chatMainEl.hidden = inspectorMode !== "chat";
+      if (flowPaneEl) flowPaneEl.hidden = !(inspectorMode === "detail" && detailView === "flow");
+      if (chatMainEl) chatMainEl.hidden = !(inspectorMode === "detail" && detailView === "chat");
       if (usagePaneEl) usagePaneEl.hidden = inspectorMode !== "usage";
       if (tabsEl) {
         tabsEl.querySelectorAll(".mon-tab").forEach((b) => {
@@ -1359,11 +1390,14 @@ export function renderMonitor(name: string, gwPort: number): string {
           b.classList.toggle("active", k === inspectorMode);
         });
       }
+      if (detailToggleBtn) {
+        detailToggleBtn.textContent = detailView === "flow" ? "展示详情" : "展示缩略";
+      }
       if (inspectorMode === "usage") renderUsagePane();
       updateComposeVisibility();
-      if (inspectorMode === "flow" && flowBodyEl) {
+      if (inspectorMode === "detail" && detailView === "flow" && flowBodyEl) {
         flowBodyEl.scrollTop = flowBodyEl.scrollHeight;
-      } else if (inspectorMode === "chat" && feedEl && !highlightRunId) {
+      } else if (inspectorMode === "detail" && detailView === "chat" && feedEl && !highlightRunId) {
         feedEl.scrollTop = feedEl.scrollHeight;
       }
     }
@@ -1372,22 +1406,36 @@ export function renderMonitor(name: string, gwPort: number): string {
       tabsEl.addEventListener("click", (e) => {
         const btn = e.target.closest(".mon-tab");
         const key = btn && btn.dataset.pane;
-        if (!key || !["flow", "chat", "usage"].includes(key)) return;
+        if (!key || !["detail", "usage"].includes(key)) return;
         inspectorMode = key;
+        applyPanes();
+      });
+    }
+    if (detailToggleBtn) {
+      detailToggleBtn.addEventListener("click", () => {
+        detailView = detailView === "flow" ? "chat" : "flow";
+        inspectorMode = "detail";
         applyPanes();
       });
     }
     let currentGroup = null;
     function updateComposeVisibility() {
       if (!composeFormEl) return;
+      const showBar = inspectorMode !== "usage" && !!currentGroup;
+      composeFormEl.hidden = !showBar;
       const canSend =
-        inspectorMode !== "usage" &&
-        !!currentGroup &&
+        showBar &&
         !String(currentGroup.id || "").startsWith("__bubble_") &&
         !currentGroup.isUngrouped &&
         !currentGroup.archived &&
         !currentGroup.retired;
-      composeFormEl.hidden = !canSend;
+      if (composeInputEl) {
+        composeInputEl.disabled = !canSend;
+        composeInputEl.placeholder = canSend
+          ? "直接向当前分组发送指令…（Enter 发送，Shift+Enter 换行）"
+          : "当前选中项不可直接发送指令";
+      }
+      if (composeSubmitEl) composeSubmitEl.disabled = !canSend;
     }
     const FLOW_PAGE_SIZE = 10;
     let flowPage = 1;
@@ -1971,7 +2019,8 @@ ${MONITOR_MD_JS}
         nameEl.title = "点击查看对应对话";
         nameEl.addEventListener("click", () => {
           highlightRunId = lane.runId;
-          inspectorMode = "chat";
+          inspectorMode = "detail";
+          detailView = "chat";
           applyPanes();
           renderSelectedGroup();
           let target = s.msgId ? feedEl && feedEl.querySelector('[data-msg-id="' + s.msgId + '"]') : null;
@@ -3229,7 +3278,7 @@ ${MONITOR_MD_JS}
     if (composeFormEl) {
       composeFormEl.addEventListener("submit", async (ev) => {
         ev.preventDefault();
-        if (!composeInputEl || !selectedGroupId || selectedBubbleId) return;
+        if (!composeInputEl || composeInputEl.disabled || !selectedGroupId || selectedBubbleId) return;
         const text = composeInputEl.value.trim();
         if (!text) return;
         composeInputEl.value = "";
