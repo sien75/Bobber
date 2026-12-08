@@ -1,0 +1,14 @@
+cli/src/gateway.ts
+  h_6a55b6299d0549 601,616-641,1317,1332-1335,1351-1352,1363-1364,1384-1385,1393-1395,1398,1400,1409,1414-1420,1424-1425,1427,1432-1438,2022-2023,3281
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "66a250bba2e09fb5861cdfb6c8a7fa6259e64c51",
+  "prompts": {},
+  "humans": {
+    "h_6a55b6299d0549": {
+      "author": "shaoning.shao <shaoning.shao@antgroup.com>"
+    }
+  }
+}
