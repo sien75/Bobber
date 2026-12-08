@@ -60,9 +60,16 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber trigger rm <name>
   bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>] [--group <id>]
   bobber agent retire <name>
-  bobber group retire <group_id>            retire all active agents and triggers in a group
+  bobber group create "<title>" [--id <id>] [--folder <folder>]   create a group
   bobber group title <group_id> "<title>"   set a display title for an execution group
+  bobber group tag <group_id> <star|circle|triangle|square|diamond|none>   set or clear a shape tag on a group
+  bobber group archive <group_id>           archive a group (retires active agents & triggers)
+  bobber group restore <group_id>           restore an archived group
+  bobber group rm <group_id>                delete a group
+  bobber group retire <group_id>            retire all active agents and triggers in a group
   bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>
+  bobber bubble ls [--ignored] | assign <id> <group_id> | new <id> [--title "<t>"] [--folder <f>] [--profile <p>] [--id <gid>]
+  bobber bubble mv <id> <folder|none> | ignore <id> | restore <id>
   bobber log [--agent <name> | --trigger <name>] [-f]
   bobber --version
 `;
@@ -72,7 +79,7 @@ interface Args {
   _: string[];
   flags: Record<string, string | boolean | string[]>;
 }
-const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground"]);
+const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground", "ignored"]);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -537,6 +544,26 @@ async function main(argv: string[]) {
     case "group": {
       const inst = resolveInstance(str(a, "instance"));
       const sub = rest[0];
+      if (sub === "create") {
+        const r = await call(inst, "group/create", {
+          title: need(rest[1], "<title>"),
+          id: str(a, "id"),
+          folderId: str(a, "folder"),
+        });
+        return print(r);
+      }
+      if (sub === "archive") {
+        const r = await call(inst, "group/archive", { group: need(rest[1], "<group_id>"), archived: true });
+        return print(r);
+      }
+      if (sub === "restore") {
+        const r = await call(inst, "group/archive", { group: need(rest[1], "<group_id>"), archived: false });
+        return print(r);
+      }
+      if (sub === "rm" || sub === "delete") {
+        const r = await call(inst, "group/delete", { group: need(rest[1], "<group_id>") });
+        return print(r);
+      }
       if (sub === "retire") {
         if (inAgent()) throw new Error(`"group retire" is not available inside an agent`);
         const r = await call(inst, "group/retire", { group: need(rest[1], "<group_id>") });
@@ -549,7 +576,66 @@ async function main(argv: string[]) {
         });
         return print(r);
       }
-      throw new Error('usage: bobber group retire <group_id> | bobber group title <group_id> "<title>"');
+      if (sub === "tag") {
+        const r = await call(inst, "group/tag", {
+          group: need(rest[1], "<group_id>"),
+          tag: need(rest[2], "<star|circle|triangle|square|diamond|none>"),
+        });
+        return print(r);
+      }
+      throw new Error('usage: bobber group create|title|tag|archive|restore|rm|retire ...');
+    }
+    case "bubble": {
+      const inst = resolveInstance(str(a, "instance"));
+      const sub = rest[0] ?? "ls";
+      if (sub === "ls") {
+        return print(await call(inst, "bubble/ls", { status: a.flags.ignored ? "ignored" : "pending" }));
+      }
+      if (sub === "assign") {
+        return print(
+          await call(inst, "bubble/resolve", {
+            bubbleId: Number(need(rest[1], "<bubble_id>")),
+            action: "assign",
+            groupId: need(rest[2], "<group_id>"),
+          }),
+        );
+      }
+      if (sub === "new") {
+        return print(
+          await call(inst, "bubble/resolve", {
+            bubbleId: Number(need(rest[1], "<bubble_id>")),
+            action: "new_group",
+            title: str(a, "title"),
+            folderId: str(a, "folder"),
+            profile: str(a, "profile"),
+            groupId: str(a, "id"),
+          }),
+        );
+      }
+      if (sub === "mv") {
+        return print(
+          await call(inst, "bubble/move_folder", {
+            bubbleId: Number(need(rest[1], "<bubble_id>")),
+            folder: need(rest[2], "<folder|none>"),
+          }),
+        );
+      }
+      if (sub === "ignore") {
+        return print(
+          await call(inst, "bubble/resolve", {
+            bubbleId: Number(need(rest[1], "<bubble_id>")),
+            action: "ignore",
+          }),
+        );
+      }
+      if (sub === "restore") {
+        return print(
+          await call(inst, "bubble/restore", {
+            bubbleId: Number(need(rest[1], "<bubble_id>")),
+          }),
+        );
+      }
+      throw new Error("usage: bobber bubble ls|assign|new|mv|ignore|restore");
     }
     case "folder": {
       const inst = resolveInstance(str(a, "instance"));

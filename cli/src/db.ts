@@ -74,6 +74,7 @@ export interface BubbleRow {
   suggested_profile: string | null;
   run_ids: string; // JSON array of number
   assigned_group_id: string | null;
+  folder_id?: string | null;
 }
 
 export interface TriageDecisionRow {
@@ -279,6 +280,17 @@ export function archiveGroup(db: Database, groupId: string, archived = true): vo
     `INSERT INTO groups (id, title, archived, updated_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET archived = excluded.archived, updated_at = excluded.updated_at`,
     [id, id, flag, now()],
+  );
+}
+
+export function setGroupTag(db: Database, groupId: string, tag: string | null): void {
+  const id = normalizeGroupId(groupId, { stripNewPrefix: true });
+  if (!id) throw new Error("missing group_id");
+  const clean = tag ? tag.trim() : null;
+  db.run(
+    `INSERT INTO groups (id, title, tag, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, updated_at = excluded.updated_at`,
+    [id, id, clean, now()],
   );
 }
 
@@ -549,9 +561,16 @@ export function openDb(path: string): Database {
   if (!groupCols.some((c) => c.name === "archived")) {
     db.exec(`ALTER TABLE groups ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`);
   }
+  if (!groupCols.some((c) => c.name === "tag")) {
+    db.exec(`ALTER TABLE groups ADD COLUMN tag TEXT`);
+  }
   const usageCols = db.query(`PRAGMA table_info(token_usage)`).all() as { name: string }[];
   if (!usageCols.some((c) => c.name === "harness")) {
     db.exec(`ALTER TABLE token_usage ADD COLUMN harness TEXT`);
+  }
+  const bubbleCols = db.query(`PRAGMA table_info(bubbles)`).all() as { name: string }[];
+  if (!bubbleCols.some((c) => c.name === "folder_id")) {
+    db.exec(`ALTER TABLE bubbles ADD COLUMN folder_id TEXT`);
   }
   return db;
 }

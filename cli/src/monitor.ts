@@ -57,6 +57,7 @@ export interface MonitorBubble {
   summary: string;
   source: string;
   candidates: BubbleCandidate[];
+  folderId: string | null;
   suggestedProfile: string | null;
   runIds: number[];
   messages: MonitorChatMessage[];
@@ -66,6 +67,7 @@ export interface MonitorGroupSequence {
   id: string;
   label: string;
   folderId: string | null;
+  tag: string | null;
   isUngrouped: boolean;
   archived: boolean;
   retired: boolean;
@@ -154,6 +156,7 @@ export interface MonitorLiveSequences {
   folders: MonitorFolder[];
   groups: MonitorGroupSequence[];
   bubbles: MonitorBubble[];
+  ignoredBubbles?: MonitorBubble[];
   profiles: string[];
   decisionCount: number;
   usageSummary: UsageSummary;
@@ -218,6 +221,7 @@ export function buildLiveSequences(
   const groups: MonitorGroupSequence[] = [];
   const folders: MonitorFolder[] = [];
   const bubbles: MonitorBubble[] = [];
+  const ignoredBubbles: MonitorBubble[] = [];
   let decisionCount = 0;
   const emptyUsageSummary = (): UsageSummary => ({
     totalTokens: 0,
@@ -504,24 +508,32 @@ export function buildLiveSequences(
 
       const titleMap = new Map<string, string>();
       const groupFolderMap = new Map<string, string>();
+      const groupTagMap = new Map<string, string>();
       const groupArchivedSet = new Set<string>();
-      const definedGroups: { id: string; title: string; folder_id: string | null; archived: number; updated_at: string }[] = [];
+      const groupDefinedSet = new Set<string>();
+      const groupOrderMap = new Map<string, number>();
+      let hasArchivedCol = false;
+      const definedGroups: { id: string; title: string; folder_id: string | null; tag: string | null; archived: number; updated_at: string }[] = [];
       const hasGroupsTable = db
         .query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups'`)
         .get();
       if (hasGroupsTable) {
         const gCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
         const hasFolderCol = gCols.some((c) => c.name === "folder_id");
-        const hasArchivedCol = gCols.some((c) => c.name === "archived");
+        const hasTagCol = gCols.some((c) => c.name === "tag");
+        hasArchivedCol = gCols.some((c) => c.name === "archived");
         const titleRows = db
           .query(
-            `SELECT id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups`,
+            `SELECT rowid, id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasTagCol ? "tag" : "NULL AS tag"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups ORDER BY rowid ASC`,
           )
-          .all() as { id: string; title: string; folder_id: string | null; archived: number; updated_at: string }[];
+          .all() as { rowid: number; id: string; title: string; folder_id: string | null; tag: string | null; archived: number; updated_at: string }[];
         for (const t of titleRows) {
           definedGroups.push(t);
+          if (t.id) groupDefinedSet.add(t.id);
+          if (t.id) groupOrderMap.set(t.id, t.rowid);
           if (t.id && t.title) titleMap.set(t.id, t.title);
           if (t.id && t.folder_id) groupFolderMap.set(t.id, t.folder_id);
+          if (t.id && t.tag) groupTagMap.set(t.id, t.tag);
           if (t.id && t.archived) groupArchivedSet.add(t.id);
         }
       }
@@ -542,10 +554,7 @@ export function buildLiveSequences(
 
       const pendingBubbleRunIds = new Set<number>();
       if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bubbles'`).get()) {
-        const bRows = db
-          .query(`SELECT * FROM bubbles WHERE status = 'pending' ORDER BY updated_at DESC, id DESC LIMIT 100`)
-          .all() as BubbleRow[];
-        for (const b of bRows) {
+        const mapBubbleRow = (b: BubbleRow, trackPending: boolean): MonitorBubble => {
           let candidates: BubbleCandidate[] = [];
           try {
             const p = JSON.parse(b.candidates || "[]");
@@ -556,7 +565,9 @@ export function buildLiveSequences(
             const p = JSON.parse(b.run_ids || "[]");
             if (Array.isArray(p)) bRunIds = p.map(Number).filter(Number.isFinite);
           } catch {}
-          for (const rid of bRunIds) pendingBubbleRunIds.add(rid);
+          if (trackPending) {
+            for (const rid of bRunIds) pendingBubbleRunIds.add(rid);
+          }
           const bMsgs: MonitorChatMessage[] = [];
           for (const rid of bRunIds) {
             const rows = stmt.all(rid) as MsgRow[];
@@ -573,7 +584,7 @@ export function buildLiveSequences(
               });
             }
           }
-          bubbles.push({
+          return {
             id: b.id,
             ts: b.ts,
             updatedAt: b.updated_at,
@@ -581,11 +592,20 @@ export function buildLiveSequences(
             summary: b.summary,
             source: b.source,
             candidates,
+            folderId: b.folder_id ?? null,
             suggestedProfile: b.suggested_profile ?? null,
             runIds: bRunIds,
             messages: bMsgs,
-          });
-        }
+          };
+        };
+        const bRows = db
+          .query(`SELECT * FROM bubbles WHERE status = 'pending' ORDER BY updated_at ASC, id ASC LIMIT 100`)
+          .all() as BubbleRow[];
+        for (const b of bRows) bubbles.push(mapBubbleRow(b, true));
+        const ignRows = db
+          .query(`SELECT * FROM bubbles WHERE status = 'ignored' ORDER BY updated_at DESC, id DESC LIMIT 20`)
+          .all() as BubbleRow[];
+        for (const b of ignRows) ignoredBubbles.push(mapBubbleRow(b, false));
       }
       if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_decisions'`).get()) {
         const cntRow = db.query(`SELECT COUNT(*) AS cnt FROM triage_decisions`).get() as { cnt: number } | null;
@@ -655,11 +675,13 @@ export function buildLiveSequences(
         }
       }
 
+      const firstTsMap = new Map<string, string>();
       for (const [gid, groupRuns] of byGroup.entries()) {
         const allRows = groupRuns.flatMap((r) => r.rows).sort((a, b) => a.id - b.id);
         const sliced = allRows.length > maxMessages ? allRows.slice(-maxMessages) : allRows;
         const firstTs = allRows[0]!.ts;
         const lastTs = allRows[allRows.length - 1]!.ts;
+        firstTsMap.set(gid, firstTs);
 
         const agentSet = new Set<string>();
         for (const r of allRows) {
@@ -682,13 +704,20 @@ export function buildLiveSequences(
         const folderIds = new Set(folders.map((f) => f.id));
         const rawFid = gid === "__ungrouped__" ? null : (groupFolderMap.get(gid) ?? null);
         const isArchived = gid !== "__ungrouped__" && groupArchivedSet.has(gid);
+        const isRetired =
+          gid === "__ungrouped__"
+            ? false
+            : hasArchivedCol && groupDefinedSet.has(gid)
+              ? isArchived
+              : isArchived || retiredSet.has(gid);
         groups.push({
           id: gid,
           label: gid === "__ungrouped__" ? "未分组" : (titleMap.get(gid) || gid),
           folderId: rawFid && folderIds.has(rawFid) ? rawFid : null,
+          tag: gid === "__ungrouped__" ? null : (groupTagMap.get(gid) ?? null),
           isUngrouped: gid === "__ungrouped__",
           archived: isArchived,
-          retired: isArchived || (gid !== "__ungrouped__" && retiredSet.has(gid)),
+          retired: isRetired,
           runCount: groupRuns.length,
           hopCount: allRows.length,
           lastTs,
@@ -731,9 +760,10 @@ export function buildLiveSequences(
           id: dg.id,
           label: dg.title || dg.id,
           folderId: dg.folder_id && folderIds.has(dg.folder_id) ? dg.folder_id : null,
+          tag: dg.tag ?? null,
           isUngrouped: false,
           archived: isArchived,
-          retired: isArchived || retiredSet.has(dg.id),
+          retired: hasArchivedCol ? isArchived : isArchived || retiredSet.has(dg.id),
           runCount: 0,
           hopCount: 0,
           lastTs: dg.updated_at,
@@ -746,11 +776,21 @@ export function buildLiveSequences(
         });
       }
 
-      groups.sort((a, b) => b.lastTs.localeCompare(a.lastTs));
+      groups.sort((a, b) => {
+        if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+        const oa = groupOrderMap.get(a.id);
+        const ob = groupOrderMap.get(b.id);
+        if (oa !== undefined && ob !== undefined) return oa - ob;
+        if (oa !== undefined) return -1;
+        if (ob !== undefined) return 1;
+        const fa = firstTsMap.get(a.id) ?? a.lastTs;
+        const fb = firstTsMap.get(b.id) ?? b.lastTs;
+        return fa.localeCompare(fb);
+      });
     } finally {
       db.close();
     }
   }
 
-  return { updatedAt: new Date().toISOString(), folders, groups, bubbles, profiles, decisionCount, usageSummary };
+  return { updatedAt: new Date().toISOString(), folders, groups, bubbles, ignoredBubbles, profiles, decisionCount, usageSummary };
 }

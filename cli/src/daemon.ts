@@ -10,13 +10,16 @@ import {
   deleteFolder,
   deleteGroup,
   execExternalSql,
+  listBubbles,
   listFolders,
   moveGroupToFolder,
   normalizeGroupId,
+  now,
   openDb,
   renameFolder,
   reorderFolders,
   resolveFolderId,
+  setGroupTag,
   setGroupTitle,
 } from "./db.ts";
 import { defaultModel, Engine, type ModelFn } from "./engine.ts";
@@ -156,11 +159,26 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         broadcast(["groups"]);
         return json(saved);
       }
+      case "group/tag": {
+        const gid = normalizeGroupId(body.group, { stripNewPrefix: true });
+        if (!gid) throw new Error("missing group");
+        const rawTag = body.tag === null || body.tag === undefined ? "" : String(body.tag).trim();
+        const tag = !rawTag || rawTag === "none" ? null : rawTag;
+        const allowed = new Set(["star", "circle", "triangle", "square", "diamond"]);
+        if (tag !== null && !allowed.has(tag)) {
+          throw new Error(`invalid tag "${tag}" (expected: star|circle|triangle|square|diamond|none)`);
+        }
+        setGroupTag(db, gid, tag);
+        broadcast(["groups"]);
+        return json({ ok: true, group: gid, tag });
+      }
       case "group/create": {
+        const rawFolder = body.folderId ? String(body.folderId).trim() : "";
+        const folderId = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
         const created = createGroup(db, {
           id: body.id ? String(body.id) : undefined,
           title: String(body.title ?? ""),
-          folderId: body.folderId ? String(body.folderId) : null,
+          folderId,
         });
         broadcast(["groups"]);
         return json(created);
@@ -186,17 +204,40 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         broadcast(["groups", "messages", "agents", "triggers", "bubbles"]);
         return json({ ok: true, group: gid });
       }
+      case "bubble/ls": {
+        const status = body.status === "ignored" ? "ignored" : "pending";
+        const rows = listBubbles(db, status);
+        return json(status === "ignored" ? rows.slice(0, 20) : rows);
+      }
+      case "bubble/move_folder": {
+        const bubbleId = Number(body.bubbleId ?? body.id);
+        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
+        const rawFolder = body.folder ? String(body.folder).trim() : "";
+        const fid = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
+        db.run(`UPDATE bubbles SET folder_id = ?, candidates = '[]', updated_at = ? WHERE id = ?`, [fid, now(), bubbleId]);
+        broadcast(["bubbles"]);
+        return json({ ok: true, bubbleId, folderId: fid });
+      }
+      case "bubble/restore": {
+        const bubbleId = Number(body.bubbleId ?? body.id);
+        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
+        db.run(`UPDATE bubbles SET status = 'pending', updated_at = ? WHERE id = ?`, [now(), bubbleId]);
+        broadcast(["bubbles"]);
+        return json({ ok: true, bubbleId, status: "pending" });
+      }
       case "bubble/resolve": {
         const bubbleId = Number(body.bubbleId ?? body.id);
         if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
         const action = String(body.action ?? "") as "assign" | "new_group" | "ignore";
         if (!["assign", "new_group", "ignore"].includes(action)) throw new Error(`invalid action: ${action}`);
+        const rawFolder = body.folderId ? String(body.folderId).trim() : "";
+        const folderId = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
         return json(
           engine.resolveBubble(bubbleId, {
             action,
             groupId: body.groupId ? String(body.groupId) : undefined,
             title: body.title ? String(body.title) : undefined,
-            folderId: body.folderId ? String(body.folderId) : null,
+            folderId,
             profile: body.profile ? String(body.profile) : null,
             wake: body.wake !== false,
           }),

@@ -10,7 +10,7 @@ export const SUPER_SYSTEM = `You are the supervisor. The dispatcher could not de
 Based on the state below, decide ONE target:
 - <agent name>: hand the task to an existing active agent.
 - new:<profile>: create a new agent from a profile and hand the task to it.
-- bubble: stage an ambiguous/unassigned inbound event as a pending human-triage bubble with a concise short title and up to 3 candidate existing groups (or merge into an existing pending bubble via "merge_bubble").
+- bubble: stage an ambiguous/unassigned inbound event as a pending human-triage bubble with a concise short title ("bubble_title" <= 12 chars), a clear <= 40-char human-readable card summary in "message" (what happened + what needs human attention; no routing boilerplate or raw chat/trigger prefixes), and at most 1 candidate existing group in "candidates" (leave "candidates" empty [] when suggesting a new group, or merge into an existing pending bubble via "merge_bubble").
 - stop: nothing more to do, noise/irrelevant, or cannot proceed further.
 You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>", plus an optional short human-readable "group_title" when creating or updating a group), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
 Do not do the work yourself. Output JSON only:

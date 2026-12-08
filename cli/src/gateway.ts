@@ -15,6 +15,7 @@ import {
   recordTriageDecision,
   renameFolder,
   reorderFolders,
+  setGroupTag,
   setGroupTitle,
   type BubbleCandidate,
 } from "./db.ts";
@@ -217,7 +218,19 @@ const LIGHT_THEME_CSS = `
   }
   .mon-top-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex-shrink: 0; }
   .mon-top-left .name { font-size: 16px; font-weight: 600; }
-  .mon-top-right { display: flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: nowrap; }
+  .mon-top-right { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: nowrap; }
+  .mon-top .btn {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
+    padding: 4px 8px;
+  }
+  .mon-top .btn:hover { background: #e2e8f0; color: var(--text); }
+  .mon-top .btn.primary { background: transparent; color: var(--accent); }
+  .mon-top .btn.primary:hover { background: #eff6ff; color: var(--accent-hover); }
+  .mon-top #ws-status { border: none; background: transparent; padding: 0 4px; border-radius: 0; }
   .mon-brief {
     color: var(--muted);
     font-size: 12.5px;
@@ -233,7 +246,7 @@ const LIGHT_THEME_CSS = `
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: minmax(420px, 1.618fr) minmax(360px, 1fr);
+    grid-template-columns: minmax(0, 1fr) 500px;
     grid-template-rows: minmax(0, 1fr);
     width: 100vw;
   }
@@ -241,13 +254,14 @@ const LIGHT_THEME_CSS = `
     height: 100%;
     min-height: 0;
     max-height: none;
-    overflow-y: auto;
+    overflow: hidden;
+    position: relative;
     border-right: 1px solid var(--line);
     background: #f8fafc;
     padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 14px;
   }
   .inspector-pane {
     display: flex;
@@ -257,7 +271,9 @@ const LIGHT_THEME_CSS = `
     min-height: 0;
     overflow: hidden;
     background: #ffffff;
+    position: relative;
   }
+  .inspector-pane, .inspector-pane * { border-radius: 0 !important; }
   .inspector-head {
     padding: 10px 16px;
     border-bottom: 1px solid var(--line);
@@ -273,64 +289,162 @@ const LIGHT_THEME_CSS = `
   .inspector-title { font-size: 14.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .inspector-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .inspector-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .board-section .mini-btn {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 8px;
+  }
+  .board-section .mini-btn:hover:not(:disabled) { background: #e2e8f0; color: var(--text); }
+  .board-section .mini-btn.danger { background: transparent; color: #dc2626; }
+  .board-section .mini-btn.danger:hover:not(:disabled) { background: #fee2e2; color: #b91c1c; }
+  .board-section .mini-btn.ok { background: transparent; color: var(--ok, #15803d); }
+  .board-section .mini-btn.ok:hover:not(:disabled) { background: var(--ok-bg, #dcfce7); color: var(--ok, #15803d); }
+  .confirm-popover {
+    position: fixed; z-index: 2000; width: 240px;
+    background: #fff; border: 1px solid var(--line); border-radius: 0;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .confirm-popover, .confirm-popover * { border-radius: 0 !important; }
+  .confirm-popover-text { font-size: 12px; color: var(--text); line-height: 1.45; }
+  .confirm-popover-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  .tag-shape-row { display: flex; align-items: center; gap: 6px; }
+  .tag-shape-btn {
+    appearance: none; border: 1px solid var(--line); background: #fff;
+    width: 28px; height: 28px; padding: 0; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .tag-shape-btn:hover { background: #f1f5f9; }
+  .tag-shape-btn.active { background: #dbeafe; border-color: rgba(37, 99, 235, 0.45); }
+  .group-tag-shape { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .sidebar-modal-backdrop {
+    position: absolute; inset: 0; z-index: 1800;
+    background: rgba(15, 23, 42, 0.22);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .sidebar-modal {
+    width: 100%; max-width: 340px;
+    background: #ffffff; border: 1px solid var(--line); border-radius: 0;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .sidebar-modal, .sidebar-modal * { border-radius: 0 !important; }
+  .sidebar-modal-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .sidebar-modal-text { font-size: 12.5px; color: #334155; line-height: 1.5; word-break: break-word; }
+  .sidebar-modal-input {
+    width: 100%; border: 1px solid var(--line); padding: 6px 9px;
+    font-size: 12.5px; font-family: inherit; color: var(--text); background: #fff;
+  }
+  .sidebar-modal-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; }
+  .board-section .mini-btn:disabled { opacity: 0.38; cursor: not-allowed; color: var(--muted); }
+  .board-section .mini-btn.primary { background: var(--accent); color: #ffffff; }
+  .board-section .mini-btn.primary:hover { background: var(--accent-hover); color: #ffffff; }
+  .toolbar-sep { color: #cbd5e1; font-size: 12px; user-select: none; margin: 0 2px; }
   .triage-section, .board-section { display: flex; flex-direction: column; gap: 10px; }
+  .triage-section { flex: 1; min-height: 0; overflow: hidden; }
+  .triage-section *:not(.bubble-cnt-badge) { border-radius: 0 !important; }
+  .triage-section .mini-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 8px;
+  }
+  .triage-section .mini-btn:hover { background: #e2e8f0; color: var(--text); }
+  .bubble-trash-row {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-rows: repeat(auto-fill, 118px);
+    grid-auto-columns: 270px;
+    gap: 8px 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    align-content: start;
+    padding-bottom: 4px;
+  }
+  .bubble-card.ignored {
+    width: 270px;
+    height: 118px;
+    opacity: 0.72;
+  }
+  .bubble-card.ignored .bubble-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .board-section { flex-shrink: 0; height: min(500px, 55vh); padding-top: 12px; border-top: 1px solid rgba(15, 23, 42, 0.1); }
   .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .sec-head-left { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .sec-title { font-size: 14px; font-weight: 600; color: var(--text); margin: 0; }
   .sec-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .search-input {
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    padding: 4px 10px;
-    font-size: 12px;
-    font-family: inherit;
-    background: #ffffff;
-    color: var(--text);
-    width: 150px;
-  }
-  .bubble-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  .bubble-columns {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: stretch;
     gap: 10px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-bottom: 4px;
   }
+  .bubble-col {
+    flex: 0 0 auto;
+    width: 270px;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .bubble-col + .bubble-col {
+    width: 281px;
+    border-left: 1px solid rgba(15, 23, 42, 0.08);
+    padding-left: 10px;
+  }
+  .bubble-col.drop-over { background: rgba(37, 99, 235, 0.06); }
   .bubble-card {
+    flex-shrink: 0;
     background: #ffffff;
-    border: 1px solid #dbeafe;
-    border-left: 3px solid var(--accent);
-    border-radius: 10px;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    border-radius: 0;
     padding: 11px 12px;
     display: flex;
     flex-direction: column;
     gap: 7px;
     cursor: pointer;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    transition: border-color .12s, box-shadow .12s, transform .12s;
+    box-shadow: none;
+    transition: background .12s, border-color .12s;
   }
-  .bubble-card:hover { border-color: #93c5fd; box-shadow: 0 3px 10px rgba(37, 99, 235, 0.08); }
-  .bubble-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
+  .bubble-card:hover { background: #f1f5f9; border-color: rgba(15, 23, 42, 0.14); }
+  .bubble-card.active { background: #dbeafe; border-color: rgba(37, 99, 235, 0.35); box-shadow: none; }
   .bubble-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-  .bubble-title { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
-  .bubble-meta { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .bubble-sum { font-size: 12px; color: #334155; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .bubble-cands { display: flex; flex-wrap: wrap; gap: 5px; }
-  .cand-pill {
-    appearance: none;
-    border: 1px solid #bfdbfe;
-    background: #eff6ff;
-    color: #1d4ed8;
-    border-radius: 999px;
-    padding: 3px 9px;
-    font-size: 11.5px;
-    font-weight: 500;
-    font-family: inherit;
-    cursor: pointer;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .bubble-title { font-size: 13px; font-weight: 550; color: var(--text); line-height: 1.35; min-width: 0; }
+  .bubble-cnt-badge {
+    width: 18px; height: 18px; padding: 0; border-radius: 50% !important;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10.5px; font-weight: 600; line-height: 1; flex-shrink: 0;
+    background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0;
   }
-  .cand-pill:hover { background: #dbeafe; border-color: #93c5fd; }
-  .bubble-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 2px; border-top: 1px dashed var(--line); }
+  .bubble-sum { font-size: 12px; color: #475569; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .bubble-actions { display: flex; align-items: center; gap: 4px; padding-top: 4px; border-top: 1px dashed var(--line); }
+  .bubble-suggest-btn {
+    appearance: none; border: none; background: transparent; padding: 2px 4px;
+    font-size: 11.5px; font-family: inherit; color: var(--text); cursor: pointer;
+    text-align: left; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .bubble-suggest-btn:hover { background: #eef2f7; }
+  .bubble-suggest-btn.is-new { color: var(--accent, #2563eb); font-weight: 600; }
+  .bubble-suggest-btn.is-new:hover { background: #eff6ff; }
+  .bubble-ignore-btn {
+    appearance: none; border: none; background: transparent; padding: 2px 6px;
+    font-size: 11.5px; font-family: inherit; color: var(--muted); cursor: pointer; flex-shrink: 0;
+  }
+  .bubble-ignore-btn:hover { background: #fee2e2; color: #dc2626; }
   .mini-select, .mini-input {
     border: 1px solid var(--line);
     border-radius: 6px;
@@ -355,6 +469,8 @@ const LIGHT_THEME_CSS = `
   .mini-btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
   .mini-btn.danger { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
   .mini-btn.danger:hover { background: #fee2e2; }
+  .mini-btn.ok { color: var(--ok, #15803d); border-color: var(--ok-line, #bbf7d0); background: var(--ok-bg, #dcfce7); }
+  .mini-btn.ok:hover { background: #bbf7d0; }
   .inline-form {
     background: #ffffff;
     border: 1px solid var(--line);
@@ -377,12 +493,51 @@ const LIGHT_THEME_CSS = `
   }
   .folder-block.drop-over { border-color: var(--accent); background: #eff6ff; }
   .folder-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0; }
-  .folder-actions { display: inline-flex; align-items: center; gap: 4px; opacity: 0.78; }
+  .folder-actions { display: inline-flex; align-items: center; gap: 4px; opacity: 0; transition: opacity .12s; }
   .folder-block:hover .folder-actions { opacity: 1; }
+  .folders-row { flex: 1; min-height: 0; display: flex; align-items: stretch; gap: 10px; overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; }
+  .folders-row .folder-block { flex: 0 0 auto; width: 270px; height: 100%; min-height: 0; background: transparent; border: none; padding: 0; border-radius: 0; display: flex; flex-direction: column; gap: 8px; }
+  .folders-row .folder-block + .folder-block { width: 281px; border-left: 1px solid rgba(15, 23, 42, 0.08); padding-left: 10px; }
+  .folders-row .folder-block.drop-over { background: rgba(37, 99, 235, 0.06); }
   .group-grid {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 270px;
+  }
+  .group-grid.archived-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-    gap: 8px;
+    grid-auto-flow: column;
+    grid-template-rows: repeat(auto-fill, 38px);
+    grid-auto-columns: 270px;
+    gap: 6px 10px;
+    width: 100%;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    align-content: start;
+  }
+  .group-grid .group-card { flex-shrink: 0; border-radius: 0; border: 1px solid rgba(15, 23, 42, 0.08); background: #ffffff; box-shadow: none; padding: 0 16px; justify-content: center; }
+  .group-grid .group-card:hover { background: #f1f5f9; border-color: rgba(15, 23, 42, 0.14); }
+  .group-grid .group-card.active { background: #dbeafe; border-color: rgba(37, 99, 235, 0.35); box-shadow: none; }
+  .group-grid .group-card.bubble-linked-hover {
+    background: #dbeafe;
+    border-color: rgba(37, 99, 235, 0.45);
+    animation: linked-pulse 1.5s ease-in-out infinite;
+  }
+  @keyframes linked-pulse {
+    0%, 100% { background: #dbeafe; border-color: rgba(37, 99, 235, 0.45); }
+    50% { background: #eff6ff; border-color: rgba(37, 99, 235, 0.18); }
+  }
+  .group-grid .group-card { height: 38px; box-sizing: border-box; overflow: hidden; }
+  .group-grid .group-item-name { font-size: 12.5px; font-weight: 450; }
+  .group-grid .group-card.active .group-item-name { font-weight: 550; }
+  .group-grid .group-item-name > span:first-child {
+    display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35;
   }
   .group-card {
     text-align: left;
@@ -406,23 +561,57 @@ const LIGHT_THEME_CSS = `
   .group-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); }
   .group-card-ops { display: inline-flex; gap: 4px; opacity: 0; transition: opacity .12s; }
   .group-card:hover .group-card-ops, .group-card.active .group-card-ops { opacity: 1; }
+  .group-card { position: relative; }
+  .group-card-ops { display: none; }
+  .card-menu-btn {
+    position: absolute; top: 50%; transform: translateY(-50%); right: 2px;
+    appearance: none; border: none; background: transparent;
+    font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 0;
+    color: var(--muted); cursor: pointer; opacity: 0; transition: opacity .12s;
+  }
+  .group-card:hover .card-menu-btn { opacity: 1; background: var(--surface); color: var(--text); }
+  .card-menu-btn:hover { background: #e2e8f0; }
+  .card-menu {
+    position: fixed; z-index: 2000; min-width: 200px;
+    background: #fff; border: 1px solid var(--line); border-radius: 0;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.15); padding: 6px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .card-menu, .card-menu * { border-radius: 0 !important; }
+  .card-menu-input-row { display: flex; align-items: center; gap: 4px; }
+  .card-menu-input {
+    flex: 1; min-width: 0; border: 1px solid var(--line); padding: 4px 7px;
+    font-size: 12px; font-family: inherit; color: var(--text); background: #fff;
+  }
+  .card-menu-sep { border-top: 1px solid var(--line); margin: 2px 0; }
+  .card-menu-item {
+    appearance: none; border: none; background: none; text-align: left;
+    padding: 6px 10px; font-size: 12.5px; border-radius: 0; cursor: pointer; font-family: inherit; color: var(--text);
+  }
+  .card-menu-item:hover { background: var(--surface); }
+  .card-menu-item.danger { color: #dc2626; }
+  .card-menu-item.danger:hover { background: #fee2e2; }
+  .card-menu-item.ok { color: var(--ok, #15803d); }
+  .card-menu-item.ok:hover { background: var(--ok-bg, #dcfce7); }
   .chat-compose {
     padding: 10px 14px;
     border-top: 1px solid var(--line);
     background: var(--bg);
     display: flex;
     gap: 8px;
-    align-items: center;
+    align-items: flex-end;
     flex-shrink: 0;
   }
-  .chat-compose input {
+  .chat-compose input,
+  .chat-compose textarea {
     flex: 1;
     min-width: 0;
     border: 1px solid var(--line);
     border-radius: 8px;
-    padding: 7px 10px;
+    padding: 8px 10px;
     font-size: 13px;
+    line-height: 1.45;
     font-family: inherit;
+    resize: none;
   }
   .token-brief { margin-top: 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mon-tabs { display: inline-flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
@@ -433,7 +622,7 @@ const LIGHT_THEME_CSS = `
   .tok-pill.est { border-style: dashed; color: #64748b; }
   .usage-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px; width: 100%; box-sizing: border-box; background: var(--bg); }
   .usage-pane[hidden] { display: none; }
-  .flow-pane[hidden], .chat-main[hidden], .chat-sidebar[hidden] { display: none; }
+  .flow-pane[hidden], .chat-main[hidden], .chat-sidebar[hidden], .chat-compose[hidden] { display: none; }
   .usage-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
   .usage-kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   .usage-kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
@@ -447,8 +636,8 @@ const LIGHT_THEME_CSS = `
   .usage-group-title { font-weight: 600; font-size: 13.5px; color: var(--ink); }
   .usage-group-meta { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .folder-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 6px 8px 4px; }
-  .folder-toggle { border: 0; background: transparent; padding: 0; font-size: 11px; font-weight: 600; color: var(--accent, #2563eb); cursor: pointer; display: flex; align-items: center; gap: 4px; font-family: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .folder-toggle.muted { color: var(--muted); }
+  .folder-title { font-size: 11px; font-weight: 600; color: var(--accent, #2563eb); display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folder-title.muted { color: var(--muted); }
   .usage-card h3 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--ink); }
   .usage-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   .usage-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); }
@@ -538,9 +727,9 @@ const LIGHT_THEME_CSS = `
     text-overflow: ellipsis;
   }
   .flow-lane-id { font-size: 12.5px; font-weight: 600; color: var(--text); }
-  .flow-item.running .flow-lane-id { color: #15803d; }
+  .flow-item.running .flow-lane-id { color: #1d4ed8; }
   .flow-status { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px; }
-  .flow-status.running { background: #dcfce7; color: #15803d; }
+  .flow-status.running { background: #dbeafe; color: #1d4ed8; }
   .flow-status.done { background: #f1f5f9; color: #64748b; }
   .flow-status.interrupted { background: #fef3c7; color: #b45309; }
   .flow-status.stale { background: #f1f5f9; color: #64748b; }
@@ -699,23 +888,23 @@ const LIGHT_THEME_CSS = `
   .group-item.retired { opacity: 0.72; }
   .group-item-name { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
   .group-item-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .group-item-badges .badge {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+  }
   .group-item-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-  .badge.running-cnt { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+  .badge.running-cnt { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
   .badge.done-unread-cnt { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
   .badge.idle-cnt { background: #f1f5f9; color: #94a3b8; }
   .chat-main { display: flex; flex-direction: column; min-width: 0; background: #ffffff; }
-  .chat-head {
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--line);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    background: var(--bg);
-  }
-  .chat-head-title { font-size: 14px; font-weight: 600; }
-  .chat-head-agents { display: flex; gap: 6px; flex-wrap: wrap; }
   .chat-feed {
     padding: 16px;
     overflow-y: auto;
@@ -748,8 +937,9 @@ const LIGHT_THEME_CSS = `
     font-size: 12px;
   }
   .msg-row { display: flex; flex-direction: column; max-width: 88%; min-width: 0; }
-  .msg-row.inbound { align-self: flex-end; align-items: flex-end; }
+  .msg-row.inbound { align-self: flex-start; align-items: flex-start; }
   .msg-row.agent { align-self: flex-start; align-items: flex-start; }
+  .msg-row.inbound.left { align-self: flex-start; align-items: flex-start; }
   .msg-meta {
     display: flex;
     align-items: center;
@@ -847,6 +1037,41 @@ const LIGHT_THEME_CSS = `
     cursor: pointer;
     font-family: inherit;
   }
+  .decision-text {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    color: var(--text);
+  }
+  .decision-row .msg-bubble { background: #f8fafc; border-color: #e2e8f0; box-shadow: none; font-size: 12px; }
+  .decision-row .decision-text { color: var(--muted); }
+  .decision-row .role-pill { background: #f1f5f9 !important; color: #64748b !important; border-color: #e2e8f0 !important; }
+  .anchor-flash { animation: anchorFlash 0.7s ease-out; }
+  @keyframes anchorFlash {
+    0%, 40% { background: #fefce8; border-color: #fde68a; }
+  }
+  .msg-summary .msg-toggle { display: inline; padding: 0; }
+  .detail-modal {
+    position: absolute; inset: 0; z-index: 1000;
+    background: rgba(15, 23, 42, 0.45);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .detail-modal[hidden] { display: none; }
+  .detail-card {
+    width: min(720px, 92vw); max-height: 80vh;
+    background: #fff; border-radius: 12px;
+    display: flex; flex-direction: column;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+  }
+  .detail-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 600;
+  }
+  .detail-close { appearance: none; border: none; background: none; font-size: 20px; cursor: pointer; color: var(--muted); }
+  .detail-body { padding: 14px 16px; overflow-y: auto; font-size: 13px; line-height: 1.6; }
+  .detail-label { font-size: 11.5px; color: var(--muted); margin: 8px 0 4px; }
+  .detail-label:first-child { margin-top: 0; }
 `;
 
 export function renderIndex(gwPort: number): string {
@@ -1059,7 +1284,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     <section class="inspector-pane" id="inspector-pane">
       <div class="inspector-head">
         <div class="inspector-title-wrap">
-          <div class="inspector-title" id="inspector-title">选择左侧气泡或需求</div>
+          <div class="inspector-title" id="inspector-title">选择左侧气泡或分组</div>
           <div class="inspector-sub" id="inspector-sub"></div>
         </div>
         <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
@@ -1070,19 +1295,17 @@ export function renderMonitor(name: string, gwPort: number): string {
       </div>
       <div class="inspector-body">
         <section class="flow-pane" id="flow-pane">
-          <div class="flow-head" id="flow-head"></div>
           <div class="flow-body" id="flow-body"></div>
         </section>
         <div class="chat-main" id="chat-main" hidden>
-          <div class="chat-head" id="chat-head"></div>
           <div class="chat-feed" id="chat-feed"></div>
-          <form class="chat-compose" id="chat-compose" hidden>
-            <input type="text" id="chat-compose-input" placeholder="直接向当前需求组发送指令…" />
-            <button type="submit" class="btn primary btn-sm">发送</button>
-          </form>
         </div>
         <section class="usage-pane" id="usage-pane" hidden></section>
       </div>
+      <form class="chat-compose" id="chat-compose" hidden>
+        <textarea id="chat-compose-input" rows="3" placeholder="直接向当前分组发送指令…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button type="submit" class="btn primary btn-sm">发送</button>
+      </form>
     </section>
   </main>
 
@@ -1093,9 +1316,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     const sidebarEl = document.getElementById("chat-sidebar");
     const inspectorTitleEl = document.getElementById("inspector-title");
     const inspectorSubEl = document.getElementById("inspector-sub");
-    const flowHeadEl = document.getElementById("flow-head");
     const flowBodyEl = document.getElementById("flow-body");
-    const headEl = document.getElementById("chat-head");
     const feedEl = document.getElementById("chat-feed");
     const composeFormEl = document.getElementById("chat-compose");
     const composeInputEl = document.getElementById("chat-compose-input");
@@ -1112,12 +1333,13 @@ export function renderMonitor(name: string, gwPort: number): string {
     let inspectorMode = initTab === "usage" ? "usage" : initTab === "chat" ? "chat" : "flow";
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
     let selectedBubbleId = null;
-    let searchQuery = "";
     let showArchived = false;
+    let showBubbleTrash = false;
     let showNewFolderForm = false;
     let showNewGroupForm = false;
     let inlineNewGroupForBubble = null;
     let highlightRunId = null;
+    let draggingBubbleColKey = null;
 
     function fmtTok(n) {
       const v = Number(n || 0);
@@ -1138,6 +1360,12 @@ export function renderMonitor(name: string, gwPort: number): string {
         });
       }
       if (inspectorMode === "usage") renderUsagePane();
+      updateComposeVisibility();
+      if (inspectorMode === "flow" && flowBodyEl) {
+        flowBodyEl.scrollTop = flowBodyEl.scrollHeight;
+      } else if (inspectorMode === "chat" && feedEl && !highlightRunId) {
+        feedEl.scrollTop = feedEl.scrollHeight;
+      }
     }
 
     if (tabsEl) {
@@ -1150,6 +1378,17 @@ export function renderMonitor(name: string, gwPort: number): string {
       });
     }
     let currentGroup = null;
+    function updateComposeVisibility() {
+      if (!composeFormEl) return;
+      const canSend =
+        inspectorMode !== "usage" &&
+        !!currentGroup &&
+        !String(currentGroup.id || "").startsWith("__bubble_") &&
+        !currentGroup.isUngrouped &&
+        !currentGroup.archived &&
+        !currentGroup.retired;
+      composeFormEl.hidden = !canSend;
+    }
     const FLOW_PAGE_SIZE = 10;
     let flowPage = 1;
     const expandedMsgs = new Set();
@@ -1173,7 +1412,8 @@ export function renderMonitor(name: string, gwPort: number): string {
       if (!ts) return "";
       const d = new Date(ts);
       if (Number.isNaN(d.getTime())) return ts;
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const pad = (n) => String(n).padStart(2, "0");
+      return pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
     }
 
     function setGroupUrl(gid) {
@@ -1183,6 +1423,87 @@ export function renderMonitor(name: string, gwPort: number): string {
         else u.searchParams.delete("group");
         history.replaceState(null, "", u);
       } catch {}
+    }
+
+    function openDetailModal(info) {
+      let ov = document.getElementById("detail-modal");
+      if (!ov) {
+        ov = document.createElement("div");
+        ov.id = "detail-modal";
+        ov.className = "detail-modal";
+        ov.hidden = true;
+        ov.innerHTML = '<div class="detail-card"><div class="detail-head"><span class="detail-title"></span><button type="button" class="detail-close">×</button></div><div class="detail-body md-body"></div></div>';
+        (document.getElementById("inspector-pane") || document.body).appendChild(ov);
+        const close = () => { ov.hidden = true; };
+        ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
+        ov.querySelector(".detail-close").addEventListener("click", close);
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+      }
+      ov.querySelector(".detail-title").textContent = info.title || "";
+      const body = ov.querySelector(".detail-body");
+      body.innerHTML = "";
+      for (const sec of info.sections || []) {
+        if (!sec.text) continue;
+        if (sec.label) {
+          const lb = document.createElement("div");
+          lb.className = "detail-label";
+          lb.textContent = sec.label;
+          body.appendChild(lb);
+        }
+        const box = document.createElement("div");
+        box.innerHTML = renderMarkdown(sec.text);
+        body.appendChild(box);
+      }
+      ov.hidden = false;
+    }
+
+    function makeExpandBtn(onClick) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "msg-toggle";
+      btn.textContent = "...展开";
+      btn.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+      return btn;
+    }
+
+    function renderDecisionRow(m) {
+      const row = document.createElement("div");
+      row.className = "msg-row agent decision-row";
+      row.setAttribute("data-msg-id", String(m.id));
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      const pill = document.createElement("span");
+      pill.className = "role-pill";
+      pill.style.background = "#f1f5f9";
+      pill.style.color = "#334155";
+      pill.style.borderColor = "#cbd5e1";
+      pill.textContent = m.from;
+      meta.appendChild(pill);
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      let action = "";
+      if (m.to === "stop") action = "结束本轮";
+      else if (m.to === "super") action = "升级给 super";
+      else if (m.to.startsWith("agent:")) action = "交付给 " + m.to.slice(6);
+      else action = "→ " + m.to;
+      const reason = (m.reason || "").trim();
+      const instr = m.from === "super" ? (m.content || "").trim() : "";
+      const text = document.createElement("div");
+      text.className = "decision-text";
+      text.textContent = action + (reason ? " · " + reason : "") + (instr ? " · 指令: " + instr : "");
+      bubble.appendChild(text);
+      const btnWrap = document.createElement("div");
+      btnWrap.hidden = true;
+      btnWrap.appendChild(makeExpandBtn(() => openDetailModal({
+        title: m.from + " · " + action,
+        sections: [{ label: "判断依据", text: reason }, { label: "指令", text: instr }],
+      })));
+      bubble.appendChild(btnWrap);
+      requestAnimationFrame(() => {
+        if (text.scrollHeight > text.clientHeight + 1) btnWrap.hidden = false;
+      });
+      row.append(meta, bubble);
+      return row;
     }
 
     function renderSystemLine(m) {
@@ -1200,14 +1521,7 @@ export function renderMonitor(name: string, gwPort: number): string {
       } else {
         actionText = m.from + " → " + m.to;
       }
-      div.textContent = actionText + " (" + fmtTime(m.ts) + ")";
-      if (m.reason) div.title = m.reason;
-      if (m.from === "super" && m.content) {
-        const note = document.createElement("span");
-        note.className = "sys-note";
-        note.textContent = "指令: " + m.content;
-        div.appendChild(note);
-      }
+      div.textContent = actionText;
       return div;
     }
 
@@ -1215,7 +1529,8 @@ ${MONITOR_MD_JS}
 
     function renderBubble(m, isInbound) {
       const row = document.createElement("div");
-      row.className = "msg-row " + (isInbound ? "inbound" : "agent");
+      row.className = "msg-row " + (isInbound ? "inbound" : "agent") + (isInbound && String(m.from).startsWith("trigger:") ? " left" : "");
+      row.setAttribute("data-msg-id", String(m.id));
 
       const meta = document.createElement("div");
       meta.className = "msg-meta";
@@ -1263,37 +1578,18 @@ ${MONITOR_MD_JS}
         }
       }
 
-      if (summary) {
-        const sumEl = document.createElement("div");
-        sumEl.className = "msg-summary";
-        sumEl.textContent = summary;
-        bubble.appendChild(sumEl);
+      const shown = summary || clipText(firstLine(cleanedContent), 160) || "(empty)";
+      const sumEl = document.createElement("div");
+      sumEl.className = "msg-summary";
+      sumEl.appendChild(document.createTextNode(shown));
+      if (cleanedContent && cleanedContent !== shown) {
+        sumEl.appendChild(document.createTextNode(" "));
+        sumEl.appendChild(makeExpandBtn(() => openDetailModal({
+          title: (m.from.startsWith("agent:") ? m.from.slice(6) : m.from) + " · 详情",
+          sections: [{ label: summary ? "Summary" : "", text: summary }, { label: summary ? "内容" : "", text: cleanedContent }],
+        })));
       }
-
-      const showBody = summary ? Boolean(cleanedContent && cleanedContent !== summary) : true;
-      const bodyText = showBody ? (cleanedContent || "(empty)") : "";
-      if (showBody) {
-        const bodyEl = document.createElement("div");
-        bodyEl.className = "msg-body md-body" + (summary ? " is-secondary" : "");
-        const isLong = bodyText.length > 800;
-        const expanded = expandedMsgs.has(m.id);
-        const visibleText = isLong && !expanded ? bodyText.slice(0, 800) + "…" : bodyText;
-        bodyEl.innerHTML = renderMarkdown(visibleText);
-        bubble.appendChild(bodyEl);
-
-        if (isLong) {
-          const toggle = document.createElement("button");
-          toggle.type = "button";
-          toggle.className = "msg-toggle";
-          toggle.textContent = expanded ? "收起" : "展开全部 (" + bodyText.length + " 字)";
-          toggle.addEventListener("click", () => {
-            if (expandedMsgs.has(m.id)) expandedMsgs.delete(m.id);
-            else expandedMsgs.add(m.id);
-            renderSelectedGroup();
-          });
-          bubble.appendChild(toggle);
-        }
-      }
+      bubble.appendChild(sumEl);
 
       row.append(meta, bubble);
       return row;
@@ -1307,7 +1603,7 @@ ${MONITOR_MD_JS}
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.error) {
-        alert(json.error || "操作失败 (HTTP " + res.status + ")");
+        await showSidebarModal({ title: "提示", message: json.error || "操作失败 (HTTP " + res.status + ")", showCancel: false });
         return null;
       }
       if (json.live) {
@@ -1322,7 +1618,8 @@ ${MONITOR_MD_JS}
     function renderSelectedGroup() {
       const groups = liveState.groups || [];
       const bubbles = liveState.bubbles || [];
-      const b = selectedBubbleId ? bubbles.find((x) => x.id === selectedBubbleId) : null;
+      const ignoredBubbles = liveState.ignoredBubbles || [];
+      const b = selectedBubbleId ? (bubbles.find((x) => x.id === selectedBubbleId) || ignoredBubbles.find((x) => x.id === selectedBubbleId)) : null;
       const g = b
         ? {
             id: "__bubble_" + b.id,
@@ -1341,14 +1638,13 @@ ${MONITOR_MD_JS}
           }
         : groups.find((x) => x.id === selectedGroupId) || groups[0];
 
-      if (!headEl || !feedEl) return;
+      if (!feedEl) return;
 
       if (!g) {
         currentGroup = null;
-        if (inspectorTitleEl) inspectorTitleEl.textContent = "选择左侧气泡或需求";
+        if (inspectorTitleEl) inspectorTitleEl.textContent = "选择左侧气泡或分组";
         if (inspectorSubEl) inspectorSubEl.textContent = "";
-        if (composeFormEl) composeFormEl.hidden = true;
-        headEl.replaceChildren();
+        updateComposeVisibility();
         const empty = document.createElement("div");
         empty.className = "placeholder";
         empty.textContent = "暂无运行消息记录 · 发送请求或触发事件后将实时展示";
@@ -1367,66 +1663,58 @@ ${MONITOR_MD_JS}
       if (inspectorSubEl) {
         inspectorSubEl.textContent = (!b && !g.isUngrouped && g.label !== g.id ? g.id + " · " : "") + subMeta;
       }
-      if (composeFormEl) {
-        composeFormEl.hidden = Boolean(b || g.isUngrouped || g.archived || g.retired);
-      }
-
-      const titleWrap = document.createElement("div");
-      const title = document.createElement("span");
-      title.className = "chat-head-title";
-      title.textContent = b
-        ? "待归类预览 · " + b.title
-        : g.isUngrouped
-          ? "其他 · 未分组消息"
-          : "执行组 · " + g.label + (g.label !== g.id ? " (" + g.id + ")" : "");
-      const meta = document.createElement("span");
-      meta.className = "meta";
-      meta.style.marginLeft = "10px";
-      meta.textContent = subMeta;
-      titleWrap.append(title, meta);
-
-      const agentsWrap = document.createElement("div");
-      agentsWrap.className = "chat-head-agents";
-      (g.agents || []).forEach((a) => {
-        const [bg, fg, bd] = roleStyle(a);
-        const badge = document.createElement("span");
-        badge.className = "role-pill";
-        badge.style.background = bg;
-        badge.style.color = fg;
-        badge.style.borderColor = bd;
-        badge.textContent = a;
-        agentsWrap.appendChild(badge);
+      if (composeInputEl && composeFormEl) {
+      composeInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          composeFormEl.requestSubmit();
+        }
       });
-      headEl.replaceChildren(titleWrap, agentsWrap);
+    }
+    updateComposeVisibility();
 
-      const wasNearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
-      const nodes = [];
-      let lastRunId = null;
-      for (const m of g.messages || []) {
-        if (m.runId !== null && m.runId !== lastRunId) {
-          lastRunId = m.runId;
-          const div = document.createElement("div");
-          div.className = "run-divider" + (highlightRunId === m.runId ? " highlight" : "");
-          div.setAttribute("data-run-id", String(m.runId));
-          div.textContent = "Run #" + m.runId + " · " + fmtTime(m.ts);
-          nodes.push(div);
+      const prevChatGroup = feedEl.getAttribute("data-group");
+      const chatGroupChanged = prevChatGroup !== String(g.id);
+      const feedSig = String(g.id) + ":" + (g.messages ? g.messages.length : 0) + ":" + (g.lastTs || "") + ":" + expandedMsgs.size + ":" + (highlightRunId || "");
+      if (feedEl.getAttribute("data-sig") !== feedSig) {
+        const prevFeedScrollTop = feedEl.scrollTop;
+        const wasNearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
+        const nodes = [];
+        let lastRunId = null;
+        for (const m of g.messages || []) {
+          if (m.runId !== null && m.runId !== lastRunId) {
+            lastRunId = m.runId;
+            const div = document.createElement("div");
+            div.className = "run-divider" + (highlightRunId === m.runId ? " highlight" : "");
+            div.setAttribute("data-run-id", String(m.runId));
+            div.textContent = "Run #" + m.runId + " · " + fmtTime(m.ts);
+            nodes.push(div);
+          }
+          if (m.from === "system") {
+            nodes.push(renderSystemLine(m));
+          } else if (m.from === "router" || m.from === "super") {
+            nodes.push(renderDecisionRow(m));
+          } else if (m.from.startsWith("agent:")) {
+            nodes.push(renderBubble(m, false));
+          } else {
+            nodes.push(renderBubble(m, true));
+          }
         }
-        if (m.from === "router" || m.from === "super" || m.from === "system") {
-          nodes.push(renderSystemLine(m));
-        } else if (m.from.startsWith("agent:")) {
-          nodes.push(renderBubble(m, false));
-        } else {
-          nodes.push(renderBubble(m, true));
+        if (!nodes.length) {
+          const empty = document.createElement("div");
+          empty.className = "placeholder";
+          empty.textContent = "该分组暂无消息记录 · 可在下方输入框直接发送指令启动";
+          nodes.push(empty);
+        }
+        feedEl.setAttribute("data-group", String(g.id));
+        feedEl.setAttribute("data-sig", feedSig);
+        feedEl.replaceChildren(...nodes);
+        if ((chatGroupChanged || wasNearBottom) && !highlightRunId) {
+          feedEl.scrollTop = feedEl.scrollHeight;
+        } else if (!chatGroupChanged) {
+          feedEl.scrollTop = prevFeedScrollTop;
         }
       }
-      if (!nodes.length) {
-        const empty = document.createElement("div");
-        empty.className = "placeholder";
-        empty.textContent = "该需求暂无消息记录 · 可在下方输入框直接发送指令启动";
-        nodes.push(empty);
-      }
-      feedEl.replaceChildren(...nodes);
-      if (wasNearBottom && !highlightRunId) feedEl.scrollTop = feedEl.scrollHeight;
       renderFlow(g);
     }
 
@@ -1455,10 +1743,6 @@ ${MONITOR_MD_JS}
     function edgeReason(m, prevSummary) {
       const parts = [];
       if (prevSummary) parts.push(prevSummary);
-      if (m.from === "super") {
-        const sText = (m.content || "").trim() || (m.reason || "").trim();
-        if (sText) parts.push("[super] " + sText);
-      }
       return parts.join("\\n");
     }
 
@@ -1496,6 +1780,7 @@ ${MONITOR_MD_JS}
             actor: first.from,
             ts: first.ts,
             summary: sum,
+            msgId: first.id,
             waiting: false,
             current: false,
             ghost: false,
@@ -1553,6 +1838,7 @@ ${MONITOR_MD_JS}
             if (target) {
               target.waiting = false;
               target.summary = sum;
+              target.msgId = m.id;
               target.doneTs = m.ts;
             } else {
               steps.push({
@@ -1561,6 +1847,7 @@ ${MONITOR_MD_JS}
                 actor,
                 ts: m.ts,
                 summary: sum,
+                msgId: m.id,
                 waiting: false,
                 current: false,
                 ghost: false,
@@ -1638,26 +1925,10 @@ ${MONITOR_MD_JS}
       lanes.sort((a, b) => {
         const ar = a.status === "running" ? 0 : 1;
         const br = b.status === "running" ? 0 : 1;
-        if (ar !== br) return ar - br;
-        return b.lastMs - a.lastMs;
+        if (typeof a.runId === "number" && typeof b.runId === "number") return a.runId - b.runId;
+        return a.lastMs - b.lastMs;
       });
       return { total: lanes.length, runningCount, lanes };
-    }
-
-    function renderFlowListHead(runningCount, totalCount) {
-      if (!flowHeadEl) return;
-      const left = document.createElement("div");
-      left.className = "flow-head-left";
-      const title = document.createElement("span");
-      title.className = "flow-head-title";
-      title.textContent = "执行进展";
-      const meta = document.createElement("span");
-      meta.className = "meta";
-      if (totalCount) {
-        meta.textContent = (runningCount > 0 ? "进行中 " + runningCount + " 轮 · " : "") + "共 " + totalCount + " 轮";
-      }
-      left.append(title, meta);
-      flowHeadEl.replaceChildren(left);
     }
 
     function buildFlowStepsEl(lane) {
@@ -1696,12 +1967,32 @@ ${MONITOR_MD_JS}
         nameEl.style.color = fg;
         nameEl.style.borderColor = bd;
         nameEl.textContent = s.actor;
+        nameEl.style.cursor = "pointer";
+        nameEl.title = "点击查看对应对话";
+        nameEl.addEventListener("click", () => {
+          highlightRunId = lane.runId;
+          inspectorMode = "chat";
+          applyPanes();
+          renderSelectedGroup();
+          let target = s.msgId ? feedEl && feedEl.querySelector('[data-msg-id="' + s.msgId + '"]') : null;
+          if (!target) target = feedEl && feedEl.querySelector('[data-run-id="' + lane.runId + '"]');
+          if (target) {
+            target.scrollIntoView({ block: "center" });
+            const hl = target.querySelector(".msg-bubble") || target;
+            hl.classList.remove("anchor-flash");
+            void hl.offsetWidth;
+            hl.classList.add("anchor-flash");
+          }
+        });
 
-        const tsEl = document.createElement("span");
-        tsEl.className = "flow-time";
-        tsEl.textContent = fmtTime(s.doneTs || s.ts);
-
-        nodeRow.append(nameEl, tsEl);
+        nodeRow.append(nameEl);
+        const nodeTime = s.doneTs || s.ts;
+        if (nodeTime) {
+          const timeEl = document.createElement("span");
+          timeEl.className = "flow-time";
+          timeEl.textContent = fmtTime(nodeTime);
+          nodeRow.append(timeEl);
+        }
         detail.appendChild(nodeRow);
       }
 
@@ -1710,9 +2001,9 @@ ${MONITOR_MD_JS}
 
     function renderFlow(g) {
       if (!flowBodyEl) return;
+      const flowSig = g ? String(g.id) + ":" + (g.messages ? g.messages.length : 0) + ":" + (g.lastTs || "") + ":" + (g.retired ? 1 : 0) : "empty";
+      if (flowBodyEl.getAttribute("data-sig") === flowSig) return;
       const res = buildLanes(g);
-
-      renderFlowListHead(res.runningCount, res.lanes.length);
 
       const lanes = res.lanes;
       if (!lanes.length) {
@@ -1724,11 +2015,10 @@ ${MONITOR_MD_JS}
         return;
       }
 
-      const totalPages = Math.max(1, Math.ceil(lanes.length / FLOW_PAGE_SIZE));
-      if (flowPage > totalPages) flowPage = totalPages;
-      if (flowPage < 1) flowPage = 1;
-      const startIdx = (flowPage - 1) * FLOW_PAGE_SIZE;
-      const pageItems = lanes.slice(startIdx, startIdx + FLOW_PAGE_SIZE);
+      const prevScrollGroup = flowBodyEl.getAttribute("data-group");
+      const flowNearBottom = flowBodyEl.scrollHeight - flowBodyEl.scrollTop - flowBodyEl.clientHeight < 80;
+      const flowGroupChanged = prevScrollGroup !== String(g.id);
+      const pageItems = lanes;
 
       const list = document.createElement("div");
       list.className = "flow-list";
@@ -1767,71 +2057,19 @@ ${MONITOR_MD_JS}
           tokBadge.title = rt.hops.map((h) => "#" + (h.hop ?? "-") + " " + h.actor + ": " + fmtTok(h.totalTokens) + (h.model ? " (" + h.model + ")" : "")).join("\\n");
           right.appendChild(tokBadge);
         }
-        const timeSpan = document.createElement("span");
-        timeSpan.textContent = fmtTime(lane.startTs);
-        right.append(timeSpan);
 
         top.append(left, right);
         item.append(top, buildFlowStepsEl(lane));
-        item.style.cursor = "pointer";
-        item.title = "点击查看 Run #" + lane.runId + " 详细对话";
-        item.addEventListener("click", () => {
-          highlightRunId = lane.runId;
-          inspectorMode = "chat";
-          applyPanes();
-          renderSelectedGroup();
-          const target = feedEl && feedEl.querySelector('[data-run-id="' + lane.runId + '"]');
-          if (target) {
-            target.classList.add("highlight");
-            target.scrollIntoView({ behavior: "smooth", block: "start" });
-          }
-        });
 
         list.appendChild(item);
       }
 
-      if (totalPages > 1) {
-        const pager = document.createElement("div");
-        pager.className = "flow-pagination";
-
-        const prevBtn = document.createElement("button");
-        prevBtn.type = "button";
-        prevBtn.className = "flow-page-btn";
-        prevBtn.textContent = "上一页";
-        prevBtn.disabled = flowPage <= 1;
-        prevBtn.addEventListener("click", () => {
-          if (flowPage > 1) {
-            flowPage -= 1;
-            renderFlow(currentGroup);
-            flowBodyEl.scrollTop = 0;
-          }
-        });
-
-        const info = document.createElement("span");
-        info.className = "flow-page-info";
-        info.textContent = "第 " + flowPage + " / " + totalPages + " 页 · 共 " + lanes.length + " 轮";
-
-        const nextBtn = document.createElement("button");
-        nextBtn.type = "button";
-        nextBtn.className = "flow-page-btn";
-        nextBtn.textContent = "下一页";
-        nextBtn.disabled = flowPage >= totalPages;
-        nextBtn.addEventListener("click", () => {
-          if (flowPage < totalPages) {
-            flowPage += 1;
-            renderFlow(currentGroup);
-            flowBodyEl.scrollTop = 0;
-          }
-        });
-
-        pager.append(prevBtn, info, nextBtn);
-        flowBodyEl.replaceChildren(list, pager);
-      } else {
-        flowBodyEl.replaceChildren(list);
-      }
+      flowBodyEl.setAttribute("data-group", String(g.id));
+      flowBodyEl.setAttribute("data-sig", flowSig);
+      flowBodyEl.replaceChildren(list);
+      if (flowGroupChanged || flowNearBottom) flowBodyEl.scrollTop = flowBodyEl.scrollHeight;
     }
 
-    const collapsedFolders = new Set();
     const SEEN_DONE_KEY = "bobber:seen-done:" + (data.encodedName || data.name || "default");
     let seenDoneMap = {};
     let hasSeenStore = false;
@@ -1877,10 +2115,354 @@ ${MONITOR_MD_JS}
       saveSeenDoneMap();
     }
 
+    function fitFolderRows() {}
+    window.addEventListener("resize", fitFolderRows);
+
+    function showSidebarModal(opts) {
+      return new Promise((resolve) => {
+        const host = sidebarEl || document.body;
+        const old = document.getElementById("sidebar-modal-backdrop");
+        if (old) old.remove();
+        const backdrop = document.createElement("div");
+        backdrop.id = "sidebar-modal-backdrop";
+        backdrop.className = "sidebar-modal-backdrop";
+        if (host === document.body) backdrop.style.position = "fixed";
+
+        const box = document.createElement("div");
+        box.className = "sidebar-modal";
+
+        if (opts.title) {
+          const t = document.createElement("div");
+          t.className = "sidebar-modal-title";
+          t.textContent = opts.title;
+          box.appendChild(t);
+        }
+        if (opts.message) {
+          const m = document.createElement("div");
+          m.className = "sidebar-modal-text";
+          m.textContent = opts.message;
+          box.appendChild(m);
+        }
+
+        let inputEl = null;
+        if (opts.input !== undefined) {
+          inputEl = document.createElement("input");
+          inputEl.type = "text";
+          inputEl.className = "sidebar-modal-input";
+          inputEl.value = opts.input || "";
+          if (opts.placeholder) inputEl.placeholder = opts.placeholder;
+          box.appendChild(inputEl);
+        }
+
+        const fieldEls = {};
+        if (Array.isArray(opts.fields)) {
+          for (const f of opts.fields) {
+            if (f.type === "shape") {
+              const row = document.createElement("div");
+              row.className = "tag-shape-row";
+              const holder = { value: f.value || "" };
+              const btns = [];
+              const syncActive = () => {
+                btns.forEach(({ key, btn }) => btn.classList.toggle("active", holder.value === key));
+              };
+              for (const s of GROUP_TAG_SHAPES) {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "tag-shape-btn" + (holder.value === s.key ? " active" : "");
+                b.title = s.label;
+                b.appendChild(makeShapeIcon(s.key, 14));
+                b.addEventListener("click", () => {
+                  holder.value = holder.value === s.key ? "" : s.key;
+                  syncActive();
+                });
+                btns.push({ key: s.key, btn: b });
+                row.appendChild(b);
+              }
+              const clr = document.createElement("button");
+              clr.type = "button";
+              clr.className = "mini-btn";
+              clr.textContent = "无";
+              clr.addEventListener("click", () => {
+                holder.value = "";
+                syncActive();
+              });
+              row.appendChild(clr);
+              fieldEls[f.name] = holder;
+              box.appendChild(row);
+            } else if (f.type === "select") {
+              const sel = document.createElement("select");
+              sel.className = "sidebar-modal-input";
+              for (const o of f.options || []) {
+                const opt = document.createElement("option");
+                opt.value = o.value;
+                opt.textContent = o.label;
+                if (o.value === f.value) opt.selected = true;
+                sel.appendChild(opt);
+              }
+              fieldEls[f.name] = sel;
+              box.appendChild(sel);
+            } else {
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.className = "sidebar-modal-input";
+              inp.value = f.value || "";
+              if (f.placeholder) inp.placeholder = f.placeholder;
+              fieldEls[f.name] = inp;
+              if (!inputEl) inputEl = inp;
+              box.appendChild(inp);
+            }
+          }
+        }
+
+        const acts = document.createElement("div");
+        acts.className = "sidebar-modal-actions";
+        const hasFields = Array.isArray(opts.fields) && opts.fields.length > 0;
+        const readResult = () => {
+          if (hasFields) {
+            const out = {};
+            for (const [k, el] of Object.entries(fieldEls)) out[k] = el.value;
+            return out;
+          }
+          return inputEl ? inputEl.value : true;
+        };
+        const cancelResult = () => (hasFields || inputEl ? null : false);
+        const finish = (val) => {
+          backdrop.remove();
+          document.removeEventListener("keydown", onKey, true);
+          resolve(val);
+        };
+        const onKey = (ev) => {
+          if (ev.key === "Escape") {
+            ev.preventDefault();
+            finish(cancelResult());
+          } else if (ev.key === "Enter" && !ev.isComposing) {
+            ev.preventDefault();
+            finish(readResult());
+          }
+        };
+
+        if (opts.showCancel !== false) {
+          const cBtn = document.createElement("button");
+          cBtn.type = "button";
+          cBtn.className = "mini-btn";
+          cBtn.textContent = opts.cancelText || "取消";
+          cBtn.addEventListener("click", () => finish(cancelResult()));
+          acts.appendChild(cBtn);
+        }
+
+        const okBtn = document.createElement("button");
+        okBtn.type = "button";
+        okBtn.className = "mini-btn " + (opts.danger ? "danger" : "primary");
+        okBtn.textContent = opts.confirmText || "确定";
+        okBtn.addEventListener("click", () => finish(readResult()));
+        acts.appendChild(okBtn);
+        box.appendChild(acts);
+        backdrop.appendChild(box);
+        backdrop.addEventListener("click", (ev) => {
+          if (ev.target === backdrop) finish(cancelResult());
+        });
+        document.addEventListener("keydown", onKey, true);
+        host.appendChild(backdrop);
+        if (inputEl) {
+          inputEl.focus();
+          inputEl.select();
+        } else {
+          okBtn.focus();
+        }
+      });
+    }
+
+    const GROUP_TAG_SHAPES = [
+      { key: "star", label: "星形", color: "#f59e0b", svg: '<polygon points="8,1.2 10.1,5.5 14.8,6.2 11.4,9.5 12.2,14.2 8,12 3.8,14.2 4.6,9.5 1.2,6.2 5.9,5.5"/>' },
+      { key: "circle", label: "圆形", color: "#ef4444", svg: '<circle cx="8" cy="8" r="5.5"/>' },
+      { key: "triangle", label: "三角形", color: "#10b981", svg: '<polygon points="8,2 14.5,13.5 1.5,13.5"/>' },
+      { key: "square", label: "方形", color: "#3b82f6", svg: '<rect x="2.5" y="2.5" width="11" height="11"/>' },
+      { key: "diamond", label: "菱形", color: "#8b5cf6", svg: '<polygon points="8,1.5 14.5,8 8,14.5 1.5,8"/>' },
+    ];
+    const GROUP_TAG_MAP = new Map(GROUP_TAG_SHAPES.map((s) => [s.key, s]));
+
+    function setBadgeCount(el, n) {
+      if (n > 9) {
+        el.innerHTML = '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="13" cy="8" r="1.6"/></svg>';
+      } else {
+        el.textContent = String(n);
+      }
+    }
+
+    function makeShapeIcon(key, size) {
+      const spec = GROUP_TAG_MAP.get(key);
+      if (!spec) return null;
+      const span = document.createElement("span");
+      span.className = "group-tag-shape";
+      span.title = spec.label;
+      span.innerHTML = '<svg width="' + (size || 12) + '" height="' + (size || 12) + '" viewBox="0 0 16 16" fill="' + spec.color + '" aria-hidden="true">' + spec.svg + "</svg>";
+      return span;
+    }
+
+    function openConfirmPopover(anchor, message, confirmLabel, onConfirm, confirmCls) {
+      const old = document.getElementById("confirm-popover");
+      if (old) old.remove();
+      const pop = document.createElement("div");
+      pop.id = "confirm-popover";
+      pop.className = "confirm-popover";
+      const txt = document.createElement("div");
+      txt.className = "confirm-popover-text";
+      txt.textContent = message;
+      const acts = document.createElement("div");
+      acts.className = "confirm-popover-actions";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "mini-btn";
+      cancelBtn.textContent = "取消";
+      cancelBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pop.remove();
+      });
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.className = "mini-btn " + (confirmCls || "danger");
+      okBtn.textContent = confirmLabel || "确认";
+      okBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        pop.remove();
+        await onConfirm();
+      });
+      acts.append(cancelBtn, okBtn);
+      pop.append(txt, acts);
+      document.body.appendChild(pop);
+      const r = anchor.getBoundingClientRect();
+      const topPos = r.bottom + 6 + pop.offsetHeight > window.innerHeight - 8 ? Math.max(8, r.top - pop.offsetHeight - 6) : r.bottom + 6;
+      pop.style.top = topPos + "px";
+      pop.style.left = Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.right - pop.offsetWidth)) + "px";
+      const close = (ev) => {
+        if (pop.contains(ev.target)) return;
+        pop.remove();
+        document.removeEventListener("click", close, true);
+      };
+      setTimeout(() => document.addEventListener("click", close, true), 0);
+    }
+
+    function openCardMenu(anchorOrEv, items) {
+      const old = document.getElementById("card-menu");
+      if (old) old.remove();
+      const menu = document.createElement("div");
+      menu.id = "card-menu";
+      menu.className = "card-menu";
+      let focusInput = null;
+      for (const it of items) {
+        if (it.type === "sep") {
+          const sep = document.createElement("div");
+          sep.className = "card-menu-sep";
+          menu.appendChild(sep);
+          continue;
+        }
+        if (it.type === "input") {
+          const row = document.createElement("div");
+          row.className = "card-menu-input-row";
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.className = "card-menu-input";
+          inp.value = it.value || "";
+          if (it.placeholder) inp.placeholder = it.placeholder;
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "button";
+          saveBtn.className = "mini-btn primary";
+          saveBtn.textContent = "保存";
+          const submitVal = async () => {
+            const v = inp.value.trim();
+            menu.remove();
+            if (v && v !== (it.value || "")) await it.onSave(v);
+          };
+          inp.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && !ev.isComposing) {
+              ev.preventDefault();
+              submitVal();
+            } else if (ev.key === "Escape") {
+              ev.preventDefault();
+              menu.remove();
+            }
+          });
+          saveBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            submitVal();
+          });
+          row.append(inp, saveBtn);
+          menu.appendChild(row);
+          if (!focusInput) focusInput = inp;
+          continue;
+        }
+        if (it.type === "shapes") {
+          const row = document.createElement("div");
+          row.className = "tag-shape-row";
+          for (const s of GROUP_TAG_SHAPES) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "tag-shape-btn" + (it.value === s.key ? " active" : "");
+            b.title = s.label;
+            b.appendChild(makeShapeIcon(s.key, 14));
+            b.addEventListener("click", async (e) => {
+              e.stopPropagation();
+              menu.remove();
+              await it.onSelect(it.value === s.key ? null : s.key);
+            });
+            row.appendChild(b);
+          }
+          const clr = document.createElement("button");
+          clr.type = "button";
+          clr.className = "mini-btn";
+          clr.textContent = "无";
+          clr.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            menu.remove();
+            if (it.value) await it.onSelect(null);
+          });
+          row.appendChild(clr);
+          menu.appendChild(row);
+          continue;
+        }
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "card-menu-item" + (it.danger ? " danger" : it.ok ? " ok" : "");
+        b.textContent = it.label;
+        b.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          menu.remove();
+          await it.fn();
+        });
+        menu.appendChild(b);
+      }
+      document.body.appendChild(menu);
+      if (anchorOrEv && typeof anchorOrEv.clientX === "number") {
+        const topPos = Math.min(window.innerHeight - menu.offsetHeight - 8, anchorOrEv.clientY);
+        const leftPos = Math.min(window.innerWidth - menu.offsetWidth - 8, anchorOrEv.clientX);
+        menu.style.top = Math.max(8, topPos) + "px";
+        menu.style.left = Math.max(8, leftPos) + "px";
+      } else {
+        const r = anchorOrEv.getBoundingClientRect();
+        menu.style.top = (r.bottom + 4) + "px";
+        menu.style.left = Math.max(8, r.right - menu.offsetWidth) + "px";
+      }
+      if (focusInput) {
+        focusInput.focus();
+        focusInput.select();
+      }
+      const close = (ev) => {
+        if (ev && menu.contains(ev.target)) return;
+        menu.remove();
+        document.removeEventListener("click", close, true);
+        document.removeEventListener("contextmenu", close, true);
+      };
+      setTimeout(() => {
+        document.addEventListener("click", close, true);
+        document.addEventListener("contextmenu", close, true);
+      }, 0);
+    }
+
     function renderSidebar() {
       const groups = liveState.groups || [];
       const folders = liveState.folders || [];
       const bubbles = liveState.bubbles || [];
+      const ignoredBubbles = liveState.ignoredBubbles || [];
       const profiles = liveState.profiles || [];
       const decisionCount = Number(liveState.decisionCount || 0);
 
@@ -1888,7 +2470,7 @@ ${MONITOR_MD_JS}
       const activeGroups = named.filter((g) => !g.retired && !g.archived);
       const retiredGroups = named.filter((g) => g.retired || g.archived);
       const ungrouped = groups.filter((g) => g.isUngrouped);
-      if (selectedBubbleId && !bubbles.some((b) => b.id === selectedBubbleId)) {
+      if (selectedBubbleId && !bubbles.some((b) => b.id === selectedBubbleId) && !ignoredBubbles.some((b) => b.id === selectedBubbleId)) {
         selectedBubbleId = null;
       }
       if (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) {
@@ -1897,6 +2479,22 @@ ${MONITOR_MD_JS}
       }
       if (selectedGroupId && !selectedBubbleId) {
         markGroupDoneSeen(groups.find((g) => g.id === selectedGroupId));
+      }
+
+      const prevFoldersRow = sidebarEl ? sidebarEl.querySelector(".folders-row") : null;
+      const prevFoldersScrollLeft = prevFoldersRow ? prevFoldersRow.scrollLeft : 0;
+      const prevBubbleGrid = sidebarEl ? sidebarEl.querySelector(".bubble-columns") : null;
+      const prevBubbleScrollLeft = prevBubbleGrid ? prevBubbleGrid.scrollLeft : 0;
+      const prevBubbleColScrollTop = new Map();
+      const prevFolderColScrollTop = new Map();
+      if (sidebarEl) {
+        sidebarEl.querySelectorAll(".bubble-col[data-col-key]").forEach((el) => {
+          prevBubbleColScrollTop.set(el.getAttribute("data-col-key"), el.scrollTop);
+        });
+        sidebarEl.querySelectorAll(".folder-block[data-col-key] .group-grid").forEach((el) => {
+          const k = el.parentElement && el.parentElement.getAttribute("data-col-key");
+          if (k) prevFolderColScrollTop.set(k, el.scrollTop);
+        });
       }
 
       const rootFrag = document.createDocumentFragment();
@@ -1910,31 +2508,104 @@ ${MONITOR_MD_JS}
       triageHeadLeft.className = "sec-head-left";
       const triageTitle = document.createElement("h3");
       triageTitle.className = "sec-title";
-      triageTitle.textContent = "待归类气泡 (" + bubbles.length + ")";
+      triageTitle.textContent = showBubbleTrash ? "待归类回收站 (" + ignoredBubbles.length + ")" : "待归类气泡 (" + bubbles.length + ")";
       const memMeta = document.createElement("span");
       memMeta.className = "meta";
-      memMeta.textContent = decisionCount > 0 ? "已记录 " + decisionCount + " 条归属参考" : "点击建议胶囊或拖拽到下方需求完成关联";
+      memMeta.textContent = showBubbleTrash
+        ? "最近忽略的 20 条气泡，点击恢复可重新归类"
+        : (decisionCount > 0 ? "已记录 " + decisionCount + " 条归属参考" : "点击建议或拖拽到下方分组完成关联");
       triageHeadLeft.append(triageTitle, memMeta);
       triageHead.append(triageHeadLeft);
+      const triageActs = document.createElement("div");
+      triageActs.className = "sec-actions";
+      const trashBtn = document.createElement("button");
+      trashBtn.type = "button";
+      trashBtn.className = "mini-btn";
+      trashBtn.textContent = (showBubbleTrash ? "隐藏回收站" : "展示回收站") + "(" + ignoredBubbles.length + ")";
+      trashBtn.addEventListener("click", () => {
+        showBubbleTrash = !showBubbleTrash;
+        renderSidebar();
+      });
+      triageActs.appendChild(trashBtn);
+      triageHead.append(triageActs);
       triageSec.append(triageHead);
 
-      if (!bubbles.length) {
+      if (showBubbleTrash) {
+        if (!ignoredBubbles.length) {
+          const emptyT = document.createElement("div");
+          emptyT.className = "meta";
+          emptyT.style.padding = "6px 2px";
+          emptyT.textContent = "回收站暂无已忽略气泡";
+          triageSec.append(emptyT);
+        } else {
+          const trashRow = document.createElement("div");
+          trashRow.className = "bubble-trash-row";
+          for (const b of ignoredBubbles) {
+            const card = document.createElement("div");
+            card.className = "bubble-card ignored" + (selectedBubbleId === b.id ? " active" : "");
+            card.addEventListener("click", (ev) => {
+              if (ev.target.closest("button")) return;
+              selectedBubbleId = b.id;
+              highlightRunId = null;
+              flowPage = 1;
+              renderSidebar();
+            });
+            const top = document.createElement("div");
+            top.className = "bubble-card-top";
+            const titleEl = document.createElement("div");
+            titleEl.className = "bubble-title";
+            titleEl.textContent = b.title;
+            const runCnt = (b.runIds || []).length;
+            const cntBadge = document.createElement("span");
+            cntBadge.className = "bubble-cnt-badge";
+            setBadgeCount(cntBadge, runCnt);
+            cntBadge.title = runCnt + " 条消息";
+            top.append(titleEl, cntBadge);
+
+            const sumEl = document.createElement("div");
+            sumEl.className = "bubble-sum";
+            sumEl.textContent = b.summary || "(无摘要)";
+
+            const actions = document.createElement("div");
+            actions.className = "bubble-actions";
+            const restBtn = document.createElement("button");
+            restBtn.type = "button";
+            restBtn.className = "bubble-suggest-btn is-new";
+            restBtn.style.textAlign = "right";
+            restBtn.textContent = "恢复";
+            restBtn.addEventListener("click", async () => {
+              if (selectedBubbleId === b.id) selectedBubbleId = null;
+              await postMonitorJson("bubbles", { bubbleId: b.id, action: "restore" });
+            });
+            actions.appendChild(restBtn);
+            card.append(top, sumEl, actions);
+            trashRow.appendChild(card);
+          }
+          triageSec.append(trashRow);
+        }
+      } else if (!bubbles.length) {
         const emptyB = document.createElement("div");
         emptyB.className = "meta";
         emptyB.style.padding = "6px 2px";
         emptyB.textContent = "暂无待归类气泡";
         triageSec.append(emptyB);
       } else {
-        const bGrid = document.createElement("div");
-        bGrid.className = "bubble-grid";
-        const groupLabelMap = new Map(activeGroups.map((g) => [g.id, g.label]));
+        const bColsWrap = document.createElement("div");
+        bColsWrap.className = "bubble-columns";
+        const activeGroupMap = new Map(activeGroups.map((g) => [g.id, g]));
+        const folderNameMap = new Map(folders.map((f) => [f.id, f.name]));
+        const folderIdsSet = new Set(folders.map((f) => f.id));
 
-        for (const b of bubbles) {
+        const makeBubbleCard = (b, colKey) => {
           const card = document.createElement("div");
           card.className = "bubble-card" + (selectedBubbleId === b.id ? " active" : "");
           card.draggable = true;
           card.addEventListener("dragstart", (ev) => {
+            draggingBubbleColKey = colKey;
             ev.dataTransfer && ev.dataTransfer.setData("text/bobber-bubble", String(b.id));
+          });
+          card.addEventListener("dragend", () => {
+            draggingBubbleColKey = null;
           });
           card.addEventListener("click", (ev) => {
             if (ev.target.closest("button, select, input, form")) return;
@@ -1949,211 +2620,215 @@ ${MONITOR_MD_JS}
           const titleEl = document.createElement("div");
           titleEl.className = "bubble-title";
           titleEl.textContent = b.title;
+          const runCnt = (b.runIds || []).length;
           const cntBadge = document.createElement("span");
-          cntBadge.className = "badge";
-          cntBadge.textContent = (b.runIds || []).length + " 条";
+          cntBadge.className = "bubble-cnt-badge";
+          setBadgeCount(cntBadge, runCnt);
+          cntBadge.title = runCnt + " 条消息";
           top.append(titleEl, cntBadge);
-
-          const meta = document.createElement("div");
-          meta.className = "bubble-meta";
-          meta.textContent = [b.source || "event", fmtTime(b.updatedAt || b.ts), b.suggestedProfile ? "建议 " + b.suggestedProfile : ""]
-            .filter(Boolean)
-            .join(" · ");
 
           const sumEl = document.createElement("div");
           sumEl.className = "bubble-sum";
           sumEl.textContent = b.summary || "(无摘要)";
 
-          card.append(top, meta, sumEl);
-
-          const cands = (b.candidates || []).filter((c) => groupLabelMap.has(c.group));
-          if (cands.length) {
-            const candsWrap = document.createElement("div");
-            candsWrap.className = "bubble-cands";
-            cands.slice(0, 3).forEach((c) => {
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "cand-pill";
-              const pct = typeof c.score === "number" ? " " + Math.round(c.score * 100) + "%" : "";
-              btn.textContent = "→ " + (groupLabelMap.get(c.group) || c.group) + pct;
-              btn.title = c.reason || "点击关联到「" + (groupLabelMap.get(c.group) || c.group) + "」";
-              btn.addEventListener("click", async () => {
-                selectedBubbleId = null;
-                selectedGroupId = c.group;
-                await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: c.group });
-              });
-              candsWrap.appendChild(btn);
-            });
-            card.appendChild(candsWrap);
-          }
+          card.append(top, sumEl);
 
           const actions = document.createElement("div");
           actions.className = "bubble-actions";
 
-          if (activeGroups.length) {
-            const sel = document.createElement("select");
-            sel.className = "mini-select";
-            sel.style.maxWidth = "130px";
-            const opt0 = document.createElement("option");
-            opt0.value = "";
-            opt0.textContent = "关联到…";
-            sel.appendChild(opt0);
-            activeGroups.forEach((ag) => {
-              const opt = document.createElement("option");
-              opt.value = ag.id;
-              opt.textContent = ag.label;
-              sel.appendChild(opt);
+          const topCand = (b.candidates || []).find((c) => activeGroupMap.has(c.group));
+          const linkedGroupId = topCand ? topCand.group : null;
+          if (linkedGroupId) {
+            card.addEventListener("mouseenter", () => {
+              const el = sidebarEl && sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(linkedGroupId) + '"]');
+              if (el) el.classList.add("bubble-linked-hover");
             });
-            sel.addEventListener("change", async () => {
-              if (!sel.value) return;
-              const gid = sel.value;
-              selectedBubbleId = null;
-              selectedGroupId = gid;
-              await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: gid });
+            card.addEventListener("mouseleave", () => {
+              if (selectedBubbleId === b.id) return;
+              const el = sidebarEl && sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(linkedGroupId) + '"]');
+              if (el) el.classList.remove("bubble-linked-hover");
             });
-            actions.appendChild(sel);
           }
-
-          const newBtn = document.createElement("button");
-          newBtn.type = "button";
-          newBtn.className = "mini-btn primary";
-          newBtn.textContent = "+ 新建需求";
-          newBtn.addEventListener("click", () => {
-            inlineNewGroupForBubble = inlineNewGroupForBubble === b.id ? null : b.id;
-            renderSidebar();
-          });
-
-          const ignBtn = document.createElement("button");
-          ignBtn.type = "button";
-          ignBtn.className = "mini-btn danger";
-          ignBtn.textContent = "忽略";
-          ignBtn.addEventListener("click", async () => {
-            if (selectedBubbleId === b.id) selectedBubbleId = null;
-            await postMonitorJson("bubbles", { bubbleId: b.id, action: "ignore" });
-          });
-
-          actions.append(newBtn, ignBtn);
-          card.appendChild(actions);
-
-          if (inlineNewGroupForBubble === b.id) {
-            const form = document.createElement("form");
-            form.className = "inline-form";
-            form.style.padding = "7px";
-            const tInput = document.createElement("input");
-            tInput.type = "text";
-            tInput.className = "mini-input";
-            tInput.style.flex = "1";
-            tInput.style.minWidth = "110px";
-            tInput.value = b.title;
-            tInput.placeholder = "新需求名称";
-            const fSel = document.createElement("select");
-            fSel.className = "mini-select";
-            const fOpt0 = document.createElement("option");
-            fOpt0.value = "";
-            fOpt0.textContent = "默认分类";
-            fSel.appendChild(fOpt0);
-            folders.forEach((f) => {
-              const o = document.createElement("option");
-              o.value = f.id;
-              o.textContent = f.name;
-              fSel.appendChild(o);
+          const sugBtn = document.createElement("button");
+          sugBtn.type = "button";
+          if (topCand) {
+            const targetGrp = activeGroupMap.get(topCand.group);
+            sugBtn.className = "bubble-suggest-btn";
+            sugBtn.textContent = "→ " + (targetGrp ? targetGrp.label : topCand.group);
+            sugBtn.title = (topCand.reason ? topCand.reason + "\\n" : "") + "点击并入「" + (targetGrp ? targetGrp.label : topCand.group) + "」";
+            sugBtn.addEventListener("click", async () => {
+              selectedBubbleId = null;
+              selectedGroupId = topCand.group;
+              await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: topCand.group });
             });
-            const pSel = document.createElement("select");
-            pSel.className = "mini-select";
-            const pOpt0 = document.createElement("option");
-            pOpt0.value = "";
-            pOpt0.textContent = "自动角色";
-            pSel.appendChild(pOpt0);
-            profiles.forEach((p) => {
-              const o = document.createElement("option");
-              o.value = p;
-              o.textContent = p;
-              if (b.suggestedProfile === p) o.selected = true;
-              pSel.appendChild(o);
-            });
-            const okBtn = document.createElement("button");
-            okBtn.type = "submit";
-            okBtn.className = "mini-btn primary";
-            okBtn.textContent = "确定";
-            form.append(tInput, fSel, pSel, okBtn);
-            form.addEventListener("submit", async (ev) => {
-              ev.preventDefault();
-              const titleVal = tInput.value.trim();
-              if (!titleVal) return;
-              inlineNewGroupForBubble = null;
+          } else {
+            sugBtn.className = "bubble-suggest-btn is-new";
+            sugBtn.textContent = "→ 新建";
+            sugBtn.title = "点击基于此气泡新建分组";
+            sugBtn.addEventListener("click", async () => {
               selectedBubbleId = null;
               const res = await postMonitorJson("bubbles", {
                 bubbleId: b.id,
                 action: "new_group",
-                title: titleVal,
-                folderId: fSel.value || null,
-                profile: pSel.value || null,
+                title: b.title,
+                folderId: b.folderId || null,
+                profile: b.suggestedProfile || null,
               });
               if (res && res.result && res.result.groupId) {
                 selectedGroupId = res.result.groupId;
                 setGroupUrl(selectedGroupId);
               }
             });
-            card.appendChild(form);
           }
 
-          bGrid.appendChild(card);
+          const sep = document.createElement("span");
+          sep.className = "toolbar-sep";
+          sep.textContent = "|";
+
+          const ignBtn = document.createElement("button");
+          ignBtn.type = "button";
+          ignBtn.className = "bubble-ignore-btn";
+          ignBtn.textContent = "忽略";
+          ignBtn.addEventListener("click", async () => {
+            if (selectedBubbleId === b.id) selectedBubbleId = null;
+            await postMonitorJson("bubbles", { bubbleId: b.id, action: "ignore" });
+          });
+
+          actions.append(sugBtn, sep, ignBtn);
+          card.appendChild(actions);
+          return card;
+        };
+
+        const colBuckets = new Map();
+        folders.forEach((f) => colBuckets.set(f.id, []));
+        const defaultBucket = [];
+        for (const b of bubbles) {
+          if (b.folderId && folderIdsSet.has(b.folderId)) {
+            colBuckets.get(b.folderId).push(b);
+            continue;
+          }
+          const topCand = (b.candidates || []).find((c) => activeGroupMap.has(c.group));
+          const grp = topCand ? activeGroupMap.get(topCand.group) : null;
+          if (grp && grp.folderId && folderIdsSet.has(grp.folderId)) {
+            colBuckets.get(grp.folderId).push(b);
+          } else {
+            defaultBucket.push(b);
+          }
         }
-        triageSec.append(bGrid);
+
+        const appendBubbleCol = (colKey, colItems) => {
+          const col = document.createElement("div");
+          col.className = "bubble-col";
+          col.setAttribute("data-col-key", colKey);
+          col.addEventListener("dragover", (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-bubble") && draggingBubbleColKey !== colKey) {
+              ev.preventDefault();
+              col.classList.add("drop-over");
+            }
+          });
+          col.addEventListener("dragleave", () => col.classList.remove("drop-over"));
+          col.addEventListener("drop", async (ev) => {
+            col.classList.remove("drop-over");
+            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
+            if (bid && draggingBubbleColKey !== colKey) {
+              ev.preventDefault();
+              draggingBubbleColKey = null;
+              await postMonitorJson("bubbles", {
+                bubbleId: Number(bid),
+                action: "move_folder",
+                folderId: colKey === "__default__" ? null : colKey,
+              });
+            }
+          });
+          colItems.forEach((b) => col.appendChild(makeBubbleCard(b, colKey)));
+          bColsWrap.appendChild(col);
+        };
+
+        folders.forEach((f) => {
+          appendBubbleCol(f.id, colBuckets.get(f.id) || []);
+        });
+
+        const hasDefaultColBelow = activeGroups.some((g) => !g.folderId || !folderIdsSet.has(g.folderId)) || ungrouped.length > 0 || !folders.length;
+        if (hasDefaultColBelow || defaultBucket.length) {
+          appendBubbleCol("__default__", defaultBucket);
+        }
+
+        triageSec.append(bColsWrap);
       }
       rootFrag.appendChild(triageSec);
 
       // ---- 2. Lower Section: Confirmed Folders & Requirements ----
       const boardSec = document.createElement("section");
       boardSec.className = "board-section";
+      const foldersRow = document.createElement("div");
+      foldersRow.className = "folders-row";
       const boardHead = document.createElement("div");
       boardHead.className = "sec-head";
       const boardLeft = document.createElement("div");
       boardLeft.className = "sec-head-left";
       const boardTitle = document.createElement("h3");
       boardTitle.className = "sec-title";
-      boardTitle.textContent = "已确定的分类与需求 (" + activeGroups.length + ")";
+      boardTitle.textContent = showArchived
+        ? "已归档的分组 (" + retiredGroups.length + ")"
+        : "已确定的分类与分组 (" + activeGroups.length + ")";
       boardLeft.appendChild(boardTitle);
 
       const boardActions = document.createElement("div");
       boardActions.className = "sec-actions";
-
-      const searchEl = document.createElement("input");
-      searchEl.type = "search";
-      searchEl.className = "search-input";
-      searchEl.placeholder = "过滤需求…";
-      searchEl.value = searchQuery;
-      searchEl.addEventListener("input", () => {
-        searchQuery = searchEl.value;
-        renderSidebar();
-      });
+      const selGroup = selectedGroupId ? groups.find((g) => g.id === selectedGroupId && !g.isUngrouped) : null;
 
       const addFolderBtn = document.createElement("button");
       addFolderBtn.type = "button";
       addFolderBtn.className = "mini-btn";
       addFolderBtn.textContent = "+ 分类";
-      addFolderBtn.addEventListener("click", () => {
-        showNewFolderForm = !showNewFolderForm;
-        showNewGroupForm = false;
-        renderSidebar();
+      addFolderBtn.addEventListener("click", async () => {
+        const nameVal = await showSidebarModal({
+          title: "新建分类",
+          input: "",
+          placeholder: "输入新分类名称（如：websdk / portal）",
+          confirmText: "创建分类",
+        });
+        if (nameVal && nameVal.trim()) {
+          await postMonitorJson("folders", { action: "create", name: nameVal.trim() });
+        }
       });
 
       const addGroupBtn = document.createElement("button");
       addGroupBtn.type = "button";
-      addGroupBtn.className = "mini-btn primary";
-      addGroupBtn.textContent = "+ 需求";
-      addGroupBtn.addEventListener("click", () => {
-        showNewGroupForm = !showNewGroupForm;
-        showNewFolderForm = false;
-        renderSidebar();
+      addGroupBtn.className = "mini-btn";
+      addGroupBtn.textContent = "+ 分组";
+      addGroupBtn.addEventListener("click", async () => {
+        const defaultFolderId = selGroup && selGroup.folderId ? selGroup.folderId : "";
+        const res = await showSidebarModal({
+          title: "新建分组",
+          confirmText: "创建分组",
+          fields: [
+            { name: "title", placeholder: "分组标题（必填）", value: "" },
+            { name: "id", placeholder: "英文短名（可选）", value: "" },
+            {
+              name: "folderId",
+              type: "select",
+              value: defaultFolderId,
+              options: [{ value: "", label: "默认分类" }, ...folders.map((f) => ({ value: f.id, label: f.name }))],
+            },
+          ],
+        });
+        if (res && res.title && res.title.trim()) {
+          await postMonitorJson("groups", {
+            action: "create",
+            title: res.title.trim(),
+            id: (res.id || "").trim() || undefined,
+            folderId: res.folderId || null,
+          });
+        }
       });
 
-      boardActions.append(searchEl, addFolderBtn, addGroupBtn);
+      boardActions.append(addFolderBtn, addGroupBtn);
       if (retiredGroups.length) {
         const archBtn = document.createElement("button");
         archBtn.type = "button";
         archBtn.className = "mini-btn";
-        archBtn.textContent = (showArchived ? "隐藏" : "已归档") + " (" + retiredGroups.length + ")";
+        archBtn.textContent = (showArchived ? "隐藏归档" : "展示归档") + "(" + retiredGroups.length + ")";
         archBtn.addEventListener("click", () => {
           showArchived = !showArchived;
           renderSidebar();
@@ -2163,96 +2838,13 @@ ${MONITOR_MD_JS}
       boardHead.append(boardLeft, boardActions);
       boardSec.appendChild(boardHead);
 
-      if (showNewFolderForm) {
-        const fForm = document.createElement("form");
-        fForm.className = "inline-form";
-        const fIn = document.createElement("input");
-        fIn.type = "text";
-        fIn.className = "mini-input";
-        fIn.style.flex = "1";
-        fIn.placeholder = "输入新分类名称（如：websdk / portal）";
-        const fOk = document.createElement("button");
-        fOk.type = "submit";
-        fOk.className = "mini-btn primary";
-        fOk.textContent = "创建分类";
-        const fCancel = document.createElement("button");
-        fCancel.type = "button";
-        fCancel.className = "mini-btn";
-        fCancel.textContent = "取消";
-        fCancel.addEventListener("click", () => { showNewFolderForm = false; renderSidebar(); });
-        fForm.append(fIn, fOk, fCancel);
-        fForm.addEventListener("submit", async (ev) => {
-          ev.preventDefault();
-          const nameVal = fIn.value.trim();
-          if (!nameVal) return;
-          showNewFolderForm = false;
-          await postMonitorJson("folders", { action: "create", name: nameVal });
-        });
-        boardSec.appendChild(fForm);
-      }
-
-      if (showNewGroupForm) {
-        const gForm = document.createElement("form");
-        gForm.className = "inline-form";
-        const gTitleIn = document.createElement("input");
-        gTitleIn.type = "text";
-        gTitleIn.className = "mini-input";
-        gTitleIn.style.flex = "1";
-        gTitleIn.placeholder = "需求标题（必填）";
-        const gIdIn = document.createElement("input");
-        gIdIn.type = "text";
-        gIdIn.className = "mini-input";
-        gIdIn.style.width = "130px";
-        gIdIn.placeholder = "英文短名 (可选)";
-        const gFolderSel = document.createElement("select");
-        gFolderSel.className = "mini-select";
-        const gOpt0 = document.createElement("option");
-        gOpt0.value = "";
-        gOpt0.textContent = "默认分类";
-        gFolderSel.appendChild(gOpt0);
-        folders.forEach((f) => {
-          const o = document.createElement("option");
-          o.value = f.id;
-          o.textContent = f.name;
-          gFolderSel.appendChild(o);
-        });
-        const gOk = document.createElement("button");
-        gOk.type = "submit";
-        gOk.className = "mini-btn primary";
-        gOk.textContent = "创建需求";
-        const gCancel = document.createElement("button");
-        gCancel.type = "button";
-        gCancel.className = "mini-btn";
-        gCancel.textContent = "取消";
-        gCancel.addEventListener("click", () => { showNewGroupForm = false; renderSidebar(); });
-        gForm.append(gTitleIn, gIdIn, gFolderSel, gOk, gCancel);
-        gForm.addEventListener("submit", async (ev) => {
-          ev.preventDefault();
-          const titleVal = gTitleIn.value.trim();
-          if (!titleVal) return;
-          showNewGroupForm = false;
-          await postMonitorJson("groups", {
-            action: "create",
-            title: titleVal,
-            id: gIdIn.value.trim() || undefined,
-            folderId: gFolderSel.value || null,
-          });
-        });
-        boardSec.appendChild(gForm);
-      }
-
-      const qLower = searchQuery.trim().toLowerCase();
-      const matchesFilter = (g) =>
-        !qLower ||
-        g.label.toLowerCase().includes(qLower) ||
-        g.id.toLowerCase().includes(qLower);
-
       const makeGroupBtn = (g) => {
         const card = document.createElement("div");
         card.className =
           "group-card group-item" +
           (!selectedBubbleId && g.id === selectedGroupId ? " active" : "") +
           (g.retired || g.archived ? " retired" : "");
+        card.setAttribute("data-group-id", g.id);
         card.draggable = !g.isUngrouped;
         if (!g.isUngrouped) {
           card.addEventListener("dragstart", (ev) => {
@@ -2282,7 +2874,7 @@ ${MONITOR_MD_JS}
         nameRow.className = "group-item-name";
         const nameSpan = document.createElement("span");
         nameSpan.textContent = g.label;
-        if (!g.isUngrouped && g.label !== g.id) card.title = g.id;
+        if (!g.isUngrouped) card.title = g.label !== g.id ? g.label + "\\n" + g.id : g.label;
         const lanesRes = buildLanes(g);
         const running = lanesRes.runningCount;
         const seenMs = seenDoneMap[g.id] || 0;
@@ -2290,20 +2882,22 @@ ${MONITOR_MD_JS}
           ? 0
           : lanesRes.lanes.filter((l) => l.status === "done" && l.lastMs > seenMs).length;
         nameRow.append(nameSpan);
-        if (running > 0 || unreadDone > 0) {
+        const tagIcon = g.tag ? makeShapeIcon(g.tag, 12) : null;
+        if (tagIcon || running > 0 || unreadDone > 0) {
           const badges = document.createElement("span");
           badges.className = "group-item-badges";
+          if (tagIcon) badges.append(tagIcon);
           if (running > 0) {
             const cntSpan = document.createElement("span");
             cntSpan.className = "badge running-cnt";
-            cntSpan.textContent = String(running);
+            setBadgeCount(cntSpan, running);
             cntSpan.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
             badges.append(cntSpan);
           }
           if (unreadDone > 0) {
             const doneSpan = document.createElement("span");
             doneSpan.className = "badge done-unread-cnt";
-            doneSpan.textContent = String(unreadDone);
+            setBadgeCount(doneSpan, unreadDone);
             doneSpan.title = "已完成未查看 " + unreadDone + " 轮";
             badges.append(doneSpan);
           }
@@ -2315,59 +2909,57 @@ ${MONITOR_MD_JS}
         snippet.className = "group-card-snippet";
         snippet.textContent = lastMsg ? clipText(lastMsg.summary || lastMsg.content, 60) : (g.agents && g.agents.length ? g.agents.join(", ") : "暂无进展");
 
-        const foot = document.createElement("div");
-        foot.className = "group-card-foot";
-        const metaSpan = document.createElement("span");
-        metaSpan.textContent = fmtTime(g.lastTs) + (g.tokenTotal > 0 ? " · " + fmtTok(g.tokenTotal) + " tok" : "");
-        foot.appendChild(metaSpan);
-
+        card.append(nameRow);
         if (!g.isUngrouped) {
-          const ops = document.createElement("span");
-          ops.className = "group-card-ops";
-
-          const renBtn = document.createElement("button");
-          renBtn.type = "button";
-          renBtn.className = "mini-btn";
-          renBtn.textContent = "改名";
-          renBtn.addEventListener("click", async (ev) => {
+          card.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
             ev.stopPropagation();
-            const nextTitle = prompt("输入新的需求标题", g.label);
-            if (nextTitle && nextTitle.trim() && nextTitle.trim() !== g.label) {
-              await postMonitorJson("groups", { action: "rename", groupId: g.id, title: nextTitle.trim() });
+            const isArch = !!(g.retired || g.archived);
+            const items = [
+              {
+                type: "input",
+                value: g.label,
+                placeholder: "分组标题",
+                onSave: async (nextTitle) => {
+                  await postMonitorJson("groups", { action: "rename", groupId: g.id, title: nextTitle });
+                },
+              },
+              {
+                type: "shapes",
+                value: g.tag || "",
+                onSelect: async (nextTag) => {
+                  await postMonitorJson("groups", { action: "tag", groupId: g.id, tag: nextTag });
+                },
+              },
+              { type: "sep" },
+              {
+                label: isArch ? "恢复" : "归档",
+                ok: !isArch,
+                fn: async () => {
+                  await postMonitorJson("groups", { action: "archive", groupId: g.id, archived: !isArch });
+                },
+              },
+            ];
+            if (!isArch && g.hopCount === 0) {
+              items.push({
+                label: "删除",
+                danger: true,
+                fn: async () => {
+                  const ok = await showSidebarModal({
+                    title: "删除分组",
+                    message: "确定删除分组「" + g.label + "」？",
+                    confirmText: "确认删除",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  if (selectedGroupId === g.id) selectedGroupId = null;
+                  await postMonitorJson("groups", { action: "delete", groupId: g.id });
+                },
+              });
             }
+            openCardMenu(ev, items);
           });
-
-          const archBtn = document.createElement("button");
-          archBtn.type = "button";
-          archBtn.className = "mini-btn";
-          archBtn.textContent = g.retired || g.archived ? "恢复" : "归档";
-          archBtn.addEventListener("click", async (ev) => {
-            ev.stopPropagation();
-            await postMonitorJson("groups", {
-              action: "archive",
-              groupId: g.id,
-              archived: !(g.retired || g.archived),
-            });
-          });
-
-          ops.append(renBtn, archBtn);
-          if (g.retired || g.archived || g.hopCount === 0) {
-            const delBtn = document.createElement("button");
-            delBtn.type = "button";
-            delBtn.className = "mini-btn danger";
-            delBtn.textContent = "删";
-            delBtn.addEventListener("click", async (ev) => {
-              ev.stopPropagation();
-              if (!confirm("确定删除需求「" + g.label + "」？")) return;
-              if (selectedGroupId === g.id) selectedGroupId = null;
-              await postMonitorJson("groups", { action: "delete", groupId: g.id });
-            });
-            ops.appendChild(delBtn);
-          }
-          foot.appendChild(ops);
         }
-
-        card.append(nameRow, snippet, foot);
         card.addEventListener("click", (ev) => {
           if (ev.target.closest("button, select, input")) return;
           selectedBubbleId = null;
@@ -2383,13 +2975,13 @@ ${MONITOR_MD_JS}
       };
 
       const renderFolderBlock = (opts) => {
-        const items = opts.items.filter(matchesFilter);
-        if (qLower && !items.length) return null;
+        const items = opts.items;
         const sec = document.createElement("div");
         sec.className = "folder-block";
+        sec.setAttribute("data-col-key", opts.folderId || "__default__");
         if (opts.droppable) {
           sec.addEventListener("dragover", (ev) => {
-            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-group")) {
+            if (ev.dataTransfer && (ev.dataTransfer.types.includes("text/bobber-group") || ev.dataTransfer.types.includes("text/bobber-bubble"))) {
               ev.preventDefault();
               sec.classList.add("drop-over");
             }
@@ -2401,52 +2993,70 @@ ${MONITOR_MD_JS}
             if (gid) {
               ev.preventDefault();
               await postMonitorJson("groups", { action: "move", groupId: gid, folderId: opts.folderId });
+              return;
+            }
+            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
+            if (bid) {
+              ev.preventDefault();
+              const bObj = bubbles.find((x) => x.id === Number(bid));
+              if (!bObj) return;
+              selectedBubbleId = null;
+              const res = await postMonitorJson("bubbles", {
+                bubbleId: bObj.id,
+                action: "new_group",
+                title: bObj.title,
+                folderId: opts.folderId || null,
+                profile: bObj.suggestedProfile || null,
+              });
+              if (res && res.result && res.result.groupId) {
+                selectedGroupId = res.result.groupId;
+                setGroupUrl(selectedGroupId);
+              }
             }
           });
         }
 
         const head = document.createElement("div");
         head.className = "folder-head";
-        const isCollapsed = collapsedFolders.has(opts.collapseKey);
-        const tog = document.createElement("button");
-        tog.type = "button";
-        tog.className = "folder-toggle" + (opts.muted ? " muted" : "");
-        tog.textContent = (isCollapsed ? "▸ " : "▾ ") + opts.name + " (" + items.length + ")";
-        tog.addEventListener("click", () => {
-          if (collapsedFolders.has(opts.collapseKey)) collapsedFolders.delete(opts.collapseKey);
-          else collapsedFolders.add(opts.collapseKey);
-          renderSidebar();
-        });
-        head.appendChild(tog);
-
+        const titleEl = document.createElement("span");
+        titleEl.className = "folder-title" + (opts.muted ? " muted" : "");
+        titleEl.textContent = opts.name + " (" + items.length + ")";
+        head.appendChild(titleEl);
         if (opts.editableFolder) {
           const f = opts.editableFolder;
-          const fActs = document.createElement("div");
-          fActs.className = "folder-actions";
-          const renF = document.createElement("button");
-          renF.type = "button";
-          renF.className = "mini-btn";
-          renF.textContent = "改名";
-          renF.addEventListener("click", async () => {
-            const nn = prompt("输入新分类名称", f.name);
-            if (nn && nn.trim() && nn.trim() !== f.name) {
-              await postMonitorJson("folders", { action: "rename", id: f.id, name: nn.trim() });
-            }
+          head.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openCardMenu(ev, [
+              {
+                type: "input",
+                value: f.name,
+                placeholder: "分类名称",
+                onSave: async (nn) => {
+                  await postMonitorJson("folders", { action: "rename", id: f.id, name: nn });
+                },
+              },
+              { type: "sep" },
+              {
+                label: "删类",
+                danger: true,
+                fn: async () => {
+                  const ok = await showSidebarModal({
+                    title: "删除分类",
+                    message: "确定删除分类「" + f.name + "」？其中的分组会移回默认分类。",
+                    confirmText: "确认删除",
+                    danger: true,
+                  });
+                  if (!ok) return;
+                  await postMonitorJson("folders", { action: "delete", id: f.id });
+                },
+              },
+            ]);
           });
-          const delF = document.createElement("button");
-          delF.type = "button";
-          delF.className = "mini-btn danger";
-          delF.textContent = "删";
-          delF.addEventListener("click", async () => {
-            if (!confirm("删除分类「" + f.name + "」？其中的需求会移回默认分类。")) return;
-            await postMonitorJson("folders", { action: "delete", id: f.id });
-          });
-          fActs.append(renF, delF);
-          head.appendChild(fActs);
         }
 
         sec.appendChild(head);
-        if (!isCollapsed && items.length) {
+        if (items.length) {
           const grid = document.createElement("div");
           grid.className = "group-grid";
           items.forEach((g) => grid.appendChild(makeGroupBtn(g)));
@@ -2455,49 +3065,81 @@ ${MONITOR_MD_JS}
         return sec;
       };
 
-      const folderIds = new Set(folders.map((f) => f.id));
-      folders.forEach((f) => {
-        const blk = renderFolderBlock({
-          collapseKey: f.id,
-          folderId: f.id,
-          name: f.name,
-          items: activeGroups.filter((g) => g.folderId === f.id),
-          droppable: true,
-          editableFolder: f,
-          muted: false,
+      if (showArchived) {
+        const archGrid = document.createElement("div");
+        archGrid.className = "group-grid archived-grid";
+        retiredGroups.forEach((g) => archGrid.appendChild(makeGroupBtn(g)));
+        foldersRow.appendChild(archGrid);
+      } else {
+        const folderIds = new Set(folders.map((f) => f.id));
+        folders.forEach((f) => {
+          const items = activeGroups.filter((g) => g.folderId === f.id);
+          const blk = renderFolderBlock({
+            folderId: f.id,
+            name: f.name,
+            items,
+            droppable: true,
+            editableFolder: f,
+            muted: false,
+          });
+          if (blk) foldersRow.appendChild(blk);
         });
-        if (blk) boardSec.appendChild(blk);
-      });
 
-      const defaultItems = [...activeGroups.filter((g) => !g.folderId || !folderIds.has(g.folderId)), ...ungrouped];
-      if (defaultItems.length || !folders.length) {
-        const blk = renderFolderBlock({
-          collapseKey: "__default__",
-          folderId: null,
-          name: "默认分类",
-          items: defaultItems,
-          droppable: true,
-          editableFolder: null,
-          muted: true,
-        });
-        if (blk) boardSec.appendChild(blk);
+        const defaultItems = [...activeGroups.filter((g) => !g.folderId || !folderIds.has(g.folderId)), ...ungrouped];
+        if (defaultItems.length || !folders.length) {
+          const blk = renderFolderBlock({
+            folderId: null,
+            name: "默认分类",
+            items: defaultItems,
+            droppable: true,
+            editableFolder: null,
+            muted: true,
+          });
+          if (blk) foldersRow.appendChild(blk);
+        }
       }
 
-      if (showArchived && retiredGroups.length) {
-        const blk = renderFolderBlock({
-          collapseKey: "__retired__",
-          folderId: null,
-          name: "已归档 / 已退役",
-          items: retiredGroups,
-          droppable: false,
-          editableFolder: null,
-          muted: true,
-        });
-        if (blk) boardSec.appendChild(blk);
-      }
-
+      boardSec.appendChild(foldersRow);
       rootFrag.appendChild(boardSec);
-      if (sidebarEl) sidebarEl.replaceChildren(rootFrag);
+      if (sidebarEl) {
+        sidebarEl.replaceChildren(rootFrag);
+        if (selectedBubbleId) {
+          const selB = bubbles.find((x) => x.id === selectedBubbleId);
+          const selTop = selB && (selB.candidates || []).find((c) => activeGroups.some((ag) => ag.id === c.group));
+          if (selTop) {
+            const linkedEl = sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(selTop.group) + '"]');
+            if (linkedEl) linkedEl.classList.add("bubble-linked-hover");
+          }
+        }
+        foldersRow.scrollLeft = prevFoldersScrollLeft;
+        sidebarEl.querySelectorAll(".bubble-col[data-col-key]").forEach((el) => {
+          const st = prevBubbleColScrollTop.get(el.getAttribute("data-col-key"));
+          if (st) el.scrollTop = st;
+        });
+        sidebarEl.querySelectorAll(".folder-block[data-col-key] .group-grid").forEach((el) => {
+          const k = el.parentElement && el.parentElement.getAttribute("data-col-key");
+          const st = k ? prevFolderColScrollTop.get(k) : 0;
+          if (st) el.scrollTop = st;
+        });
+        const nextBubbleCols = sidebarEl.querySelector(".bubble-columns");
+        if (nextBubbleCols) {
+          nextBubbleCols.scrollLeft = prevBubbleScrollLeft;
+          let syncingScroll = false;
+          nextBubbleCols.addEventListener("scroll", () => {
+            if (syncingScroll) return;
+            syncingScroll = true;
+            foldersRow.scrollLeft = nextBubbleCols.scrollLeft;
+            syncingScroll = false;
+          });
+          foldersRow.addEventListener("scroll", () => {
+            if (syncingScroll) return;
+            syncingScroll = true;
+            nextBubbleCols.scrollLeft = foldersRow.scrollLeft;
+            syncingScroll = false;
+          });
+        }
+      }
+      fitFolderRows();
       renderSelectedGroup();
       if (inspectorMode === "usage") renderUsagePane();
     }
@@ -2552,10 +3194,8 @@ ${MONITOR_MD_JS}
           "<tr><td>" + esc(m.model) + '</td><td class="num">' + m.calls + '</td><td class="num">' + fmtTok(m.inputTokens) + '</td><td class="num">' + fmtTok(m.outputTokens) + '</td><td class="num"><strong>' + fmtTok(m.totalTokens) + "</strong></td></tr>"
         ).join("");
 
-      const subId = !curG.isUngrouped && curG.label !== curG.id ? " (" + esc(curG.id) + ")" : "";
       usagePaneEl.innerHTML =
-        '<div style="margin-bottom:14px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">' +
-          '<span style="font-size:15px;font-weight:600;color:var(--ink)">' + esc(curG.label) + subId + '</span>' +
+        '<div style="margin-bottom:12px">' +
           '<span class="meta">本组 Agent 消耗（不含 router / super）</span>' +
         '</div>' +
         '<div class="usage-kpis">' +
@@ -2578,6 +3218,14 @@ ${MONITOR_MD_JS}
       } catch {}
     }
 
+    if (composeInputEl && composeFormEl) {
+      composeInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          composeFormEl.requestSubmit();
+        }
+      });
+    }
     if (composeFormEl) {
       composeFormEl.addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -2634,9 +3282,9 @@ ${MONITOR_MD_JS}
       };
     }
 
+    applyPanes();
     renderSidebar();
     applyPanes();
-    if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
     connectWs();
     setInterval(() => { if (currentGroup) renderFlow(currentGroup); }, 30000);
   </script>
@@ -2810,6 +3458,16 @@ export async function runGateway(opts: { port?: number } = {}) {
                     archiveGroup(db, String(body.groupId ?? ""), archived);
                   },
                 );
+              } else if (act === "tag") {
+                const tagVal = body.tag ? String(body.tag) : null;
+                await callDaemonOrLocal(
+                  name,
+                  "group/tag",
+                  { group: String(body.groupId ?? ""), tag: tagVal ?? "none" },
+                  (db) => {
+                    setGroupTag(db, String(body.groupId ?? ""), tagVal);
+                  },
+                );
               } else if (act === "delete") {
                 await callDaemonOrLocal(name, "group/delete", { group: String(body.groupId ?? "") }, (db) => {
                   deleteGroup(db, String(body.groupId ?? ""));
@@ -2848,9 +3506,23 @@ export async function runGateway(opts: { port?: number } = {}) {
             try {
               const body: any = await req.json().catch(() => ({}));
               const bubbleId = Number(body.bubbleId ?? body.id);
-              const action = String(body.action ?? "") as "assign" | "new_group" | "ignore";
+              const action = String(body.action ?? "") as "assign" | "new_group" | "ignore" | "move_folder" | "restore";
               if (!Number.isFinite(bubbleId) || bubbleId <= 0) return json({ error: "invalid bubbleId" }, 400);
-              if (!["assign", "new_group", "ignore"].includes(action)) return json({ error: "invalid bubble action" }, 400);
+              if (!["assign", "new_group", "ignore", "move_folder", "restore"].includes(action)) return json({ error: "invalid bubble action" }, 400);
+              if (action === "move_folder" || action === "restore") {
+                const db = openDb(paths(name).db);
+                try {
+                  if (action === "move_folder") {
+                    const fid = body.folderId ? String(body.folderId) : null;
+                    db.run(`UPDATE bubbles SET folder_id = ?, candidates = '[]', updated_at = ? WHERE id = ?`, [fid, now(), bubbleId]);
+                  } else {
+                    db.run(`UPDATE bubbles SET status = 'pending', updated_at = ? WHERE id = ?`, [now(), bubbleId]);
+                  }
+                } finally {
+                  db.close();
+                }
+                return json({ ok: true, live: buildLiveSequences(name) });
+              }
               const result = await callDaemonOrLocal(
                 name,
                 "bubble/resolve",
