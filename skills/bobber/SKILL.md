@@ -138,6 +138,8 @@ Use `window.bobber` (`bobber.ready`, `bobber.sql(sql, params)`, `bobber.send(tex
 
 ### 5. Wire Triggers, Docs & Smoke Test
 - Use daemon-managed `--type stream` for long-lived listeners (never external `nohup`/`launchd` or `interval` keepalives), and `interval`/`cron`/`webhook`/`watch` for periodic/event triggers.
+- **Reuse existing external adapters before writing custom scripts**:
+  - **DingTalk (`dws`)**: `bobber-dws` (`https://github.com/sien75/bobber-dws-adapter`, check `which bobber-dws`) provides `bobber-dws stream --kind group|direct`, `bobber-dws minutes`, and `bobber-dws notify`, reading `$BOBBER_CONFIG_DIR` / `$BOBBER_STATE_DIR`.
 - Keep `README.md` prerequisites (`CLI`, auth, `$BOBBER_CONFIG_DIR` files) in sync on every change.
 - **Pre-flight smoke test**: verify `~/.bobber/.env` & prerequisites → `bobber up <name>` → check `bobber log` → run `bobber emit "..." --instance <name>` and confirm `messages` reaches `stop` and target tables are populated.
 
