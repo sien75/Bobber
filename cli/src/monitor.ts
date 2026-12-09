@@ -522,15 +522,17 @@ export function buildLiveSequences(
         const hasFolderCol = gCols.some((c) => c.name === "folder_id");
         const hasTagCol = gCols.some((c) => c.name === "tag");
         hasArchivedCol = gCols.some((c) => c.name === "archived");
+        const hasSortOrderCol = gCols.some((c) => c.name === "sort_order");
         const titleRows = db
           .query(
-            `SELECT rowid, id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasTagCol ? "tag" : "NULL AS tag"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups ORDER BY rowid ASC`,
+            `SELECT rowid, id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasTagCol ? "tag" : "NULL AS tag"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups ORDER BY ${hasSortOrderCol ? "COALESCE(sort_order, 0) ASC, rowid ASC" : "rowid ASC"}`,
           )
           .all() as { rowid: number; id: string; title: string; folder_id: string | null; tag: string | null; archived: number; updated_at: string }[];
+        let orderIdx = 0;
         for (const t of titleRows) {
           definedGroups.push(t);
           if (t.id) groupDefinedSet.add(t.id);
-          if (t.id) groupOrderMap.set(t.id, t.rowid);
+          if (t.id) groupOrderMap.set(t.id, orderIdx++);
           if (t.id && t.title) titleMap.set(t.id, t.title);
           if (t.id && t.folder_id) groupFolderMap.set(t.id, t.folder_id);
           if (t.id && t.tag) groupTagMap.set(t.id, t.tag);

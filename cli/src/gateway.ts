@@ -15,6 +15,7 @@ import {
   recordTriageDecision,
   renameFolder,
   reorderFolders,
+  reorderGroups,
   setGroupTag,
   setGroupTitle,
   type BubbleCandidate,
@@ -521,7 +522,7 @@ const LIGHT_THEME_CSS = `
     overflow-y: hidden;
     align-content: start;
   }
-  .group-grid .group-card { flex-shrink: 0; border-radius: 0; border: 1px solid rgba(15, 23, 42, 0.08); background: #ffffff; box-shadow: none; padding: 0 16px; justify-content: center; }
+  .group-grid .group-card { flex-shrink: 0; border-radius: 0; border: 1px solid rgba(15, 23, 42, 0.08); background: #ffffff; box-shadow: none; padding: 0 8px 0 16px; justify-content: center; }
   .group-grid .group-card:hover { background: #f1f5f9; border-color: rgba(15, 23, 42, 0.14); }
   .group-grid .group-card.active { background: #dbeafe; border-color: rgba(37, 99, 235, 0.35); box-shadow: none; }
   .group-grid .group-card.bubble-linked-hover {
@@ -557,6 +558,8 @@ const LIGHT_THEME_CSS = `
   .group-card.active { background: #ffffff; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
   .group-card.retired { opacity: 0.68; }
   .group-card.drop-over { border-color: var(--accent); background: #eff6ff; }
+  .group-card.drop-before { box-shadow: inset 0 2px 0 0 var(--accent) !important; }
+  .group-card.drop-after { box-shadow: inset 0 -2px 0 0 var(--accent) !important; }
   .group-card-snippet { font-size: 11.5px; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .group-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--muted); }
   .group-card-ops { display: inline-flex; gap: 4px; opacity: 0; transition: opacity .12s; }
@@ -809,6 +812,9 @@ const LIGHT_THEME_CSS = `
   }
   .flow-name.ghost { border-style: dashed; }
   .flow-name.pulse { animation: flow-pulse 1.4s ease-in-out infinite; }
+  .role-pill.ghost { border-style: dashed; }
+  .role-pill.pulse { animation: flow-pulse 1.4s ease-in-out infinite; }
+  .thinking-row .msg-bubble { background: #f8fafc; border-style: dashed; border-color: #cbd5e1; color: var(--muted); font-size: 12.5px; }
   @keyframes flow-pulse {
     0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45); opacity: 1; }
     50% { box-shadow: 0 0 0 5px rgba(37, 99, 235, 0); opacity: 0.78; }
@@ -913,7 +919,8 @@ const LIGHT_THEME_CSS = `
   .group-item.active { background: #ffffff; border-color: var(--line); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05); }
   .group-item.retired { opacity: 0.72; }
   .group-item-name { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-  .group-item-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .group-item-badges { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; min-width: 8px; }
+  .group-item-badges .group-tag-shape { width: 18px; height: 18px; }
   .group-item-badges .badge {
     width: 18px;
     height: 18px;
@@ -928,7 +935,35 @@ const LIGHT_THEME_CSS = `
   }
   .group-item-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .badge.running-cnt { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .group-item-badges .running-dot-slot {
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .group-item-badges .running-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #f87171;
+    display: inline-block;
+    flex-shrink: 0;
+    animation: running-dot-blink 2.4s ease-in-out infinite;
+  }
+  @keyframes running-dot-blink {
+    0%, 100% { opacity: 0.9; box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.35); }
+    50% { opacity: 0; box-shadow: 0 0 0 4px rgba(248, 113, 113, 0); }
+  }
   .badge.done-unread-cnt { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+  .badge.done-unread-cnt.running-pulse {
+    animation: running-badge-blink 2.4s ease-in-out infinite;
+  }
+  @keyframes running-badge-blink {
+    0%, 100% { background: #fee2e2; border-color: #fca5a5; color: #dc2626; box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.3); }
+    50% { background: #f1f5f9; border-color: #e2e8f0; color: #64748b; box-shadow: 0 0 0 4px rgba(248, 113, 113, 0); }
+  }
   .badge.idle-cnt { background: #f1f5f9; color: #94a3b8; }
   .chat-main { display: flex; flex-direction: column; min-width: 0; background: #ffffff; }
   .chat-feed {
@@ -966,6 +1001,7 @@ const LIGHT_THEME_CSS = `
   .msg-row.inbound { align-self: flex-start; align-items: flex-start; }
   .msg-row.agent { align-self: flex-start; align-items: flex-start; }
   .msg-row.inbound.left { align-self: flex-start; align-items: flex-start; }
+  .msg-row.user-right { align-self: flex-end; align-items: flex-end; }
   .msg-meta {
     display: flex;
     align-items: center;
@@ -1360,17 +1396,52 @@ export function renderMonitor(name: string, gwPort: number): string {
 
     let liveState = data.live || { groups: [], folders: [], bubbles: [], profiles: [], decisionCount: 0, usageSummary: null };
     const initTab = new URLSearchParams(location.search).get("tab");
+    const DETAIL_VIEW_KEY = "bobber:detail-view:" + (data.encodedName || data.name || "default");
+    let savedDetailView = null;
+    try {
+      const v = localStorage.getItem(DETAIL_VIEW_KEY);
+      if (v === "chat" || v === "flow") savedDetailView = v;
+    } catch {}
     let inspectorMode = initTab === "usage" ? "usage" : "detail";
-    let detailView = initTab === "chat" ? "chat" : "flow";
+    let detailView = initTab === "chat" ? "chat" : (initTab === "flow" ? "flow" : (savedDetailView || "flow"));
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
     let selectedBubbleId = null;
     let showArchived = false;
+    let draggingGroupId = null;
     let showBubbleTrash = false;
     let showNewFolderForm = false;
     let showNewGroupForm = false;
     let inlineNewGroupForBubble = null;
     let highlightRunId = null;
     let draggingBubbleColKey = null;
+    let feedPinnedToBottom = true;
+    let flowPinnedToBottom = true;
+    let programScrollingFeed = false;
+    let programScrollingFlow = false;
+
+    function scrollElToBottom(el, setProgramFlag) {
+      if (!el) return;
+      const run = () => {
+        setProgramFlag(true);
+        el.scrollTop = el.scrollHeight;
+        requestAnimationFrame(() => setProgramFlag(false));
+      };
+      run();
+      requestAnimationFrame(run);
+    }
+
+    if (feedEl) {
+      feedEl.addEventListener("scroll", () => {
+        if (programScrollingFeed) return;
+        feedPinnedToBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight <= 40;
+      }, { passive: true });
+    }
+    if (flowBodyEl) {
+      flowBodyEl.addEventListener("scroll", () => {
+        if (programScrollingFlow) return;
+        flowPinnedToBottom = flowBodyEl.scrollHeight - flowBodyEl.scrollTop - flowBodyEl.clientHeight <= 40;
+      }, { passive: true });
+    }
 
     function fmtTok(n) {
       const v = Number(n || 0);
@@ -1395,10 +1466,10 @@ export function renderMonitor(name: string, gwPort: number): string {
       }
       if (inspectorMode === "usage") renderUsagePane();
       updateComposeVisibility();
-      if (inspectorMode === "detail" && detailView === "flow" && flowBodyEl) {
-        flowBodyEl.scrollTop = flowBodyEl.scrollHeight;
-      } else if (inspectorMode === "detail" && detailView === "chat" && feedEl && !highlightRunId) {
-        feedEl.scrollTop = feedEl.scrollHeight;
+      if (inspectorMode === "detail" && detailView === "flow" && flowBodyEl && flowPinnedToBottom) {
+        scrollElToBottom(flowBodyEl, (v) => { programScrollingFlow = v; });
+      } else if (inspectorMode === "detail" && detailView === "chat" && feedEl && !highlightRunId && feedPinnedToBottom) {
+        scrollElToBottom(feedEl, (v) => { programScrollingFeed = v; });
       }
     }
 
@@ -1415,6 +1486,9 @@ export function renderMonitor(name: string, gwPort: number): string {
       detailToggleBtn.addEventListener("click", () => {
         detailView = detailView === "flow" ? "chat" : "flow";
         inspectorMode = "detail";
+        try {
+          localStorage.setItem(DETAIL_VIEW_KEY, detailView);
+        } catch {}
         applyPanes();
       });
     }
@@ -1554,6 +1628,36 @@ export function renderMonitor(name: string, gwPort: number): string {
       return row;
     }
 
+    function renderThinkingRow(lane) {
+      const step = lane && Array.isArray(lane.steps)
+        ? lane.steps.slice().reverse().find((s) => s.type === "node" && s.current)
+        : null;
+      if (!step) return null;
+      const row = document.createElement("div");
+      row.className = "msg-row agent thinking-row";
+      row.setAttribute("data-run-id", String(lane.runId));
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      const pill = document.createElement("span");
+      pill.className = "role-pill pulse" + (step.ghost ? " ghost" : "");
+      const [bg, fg, bd] = nodeColors(step.kind, step.actor);
+      pill.style.background = bg;
+      pill.style.color = fg;
+      pill.style.borderColor = bd;
+      pill.textContent = step.actor;
+      meta.appendChild(pill);
+      if (step.ts) {
+        const timeSpan = document.createElement("span");
+        timeSpan.textContent = fmtTime(step.ts);
+        meta.appendChild(timeSpan);
+      }
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      bubble.textContent = step.ghost ? "等待路由决策中…" : "思考处理中…";
+      row.append(meta, bubble);
+      return row;
+    }
+
     function renderSystemLine(m) {
       const div = document.createElement("div");
       div.className = "sys-line";
@@ -1576,8 +1680,9 @@ export function renderMonitor(name: string, gwPort: number): string {
 ${MONITOR_MD_JS}
 
     function renderBubble(m, isInbound) {
+      const isUser = String(m.from || "").startsWith("user:");
       const row = document.createElement("div");
-      row.className = "msg-row " + (isInbound ? "inbound" : "agent") + (isInbound && String(m.from).startsWith("trigger:") ? " left" : "");
+      row.className = "msg-row " + (isInbound ? "inbound" : "agent") + (isUser ? " user-right" : (isInbound ? " left" : ""));
       row.setAttribute("data-msg-id", String(m.id));
 
       const meta = document.createElement("div");
@@ -1721,16 +1826,30 @@ ${MONITOR_MD_JS}
     }
     updateComposeVisibility();
 
+      const lanesRes = buildLanes(g);
+      const laneByRun = new Map(lanesRes.lanes.map((l) => [l.runId, l]));
+      const runningRunKey = lanesRes.lanes.filter((l) => l.status === "running").map((l) => l.runId).join(",");
+
       const prevChatGroup = feedEl.getAttribute("data-group");
       const chatGroupChanged = prevChatGroup !== String(g.id);
-      const feedSig = String(g.id) + ":" + (g.messages ? g.messages.length : 0) + ":" + (g.lastTs || "") + ":" + expandedMsgs.size + ":" + (highlightRunId || "");
+      if (chatGroupChanged) feedPinnedToBottom = true;
+      const feedSig = String(g.id) + ":" + (g.messages ? g.messages.length : 0) + ":" + (g.lastTs || "") + ":" + expandedMsgs.size + ":" + (highlightRunId || "") + ":" + runningRunKey;
       if (feedEl.getAttribute("data-sig") !== feedSig) {
         const prevFeedScrollTop = feedEl.scrollTop;
-        const wasNearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 80;
+        const shouldPin = chatGroupChanged || feedPinnedToBottom;
         const nodes = [];
         let lastRunId = null;
+        const appendThinkingIfRunning = (rid) => {
+          if (rid === null || rid === undefined) return;
+          const lane = laneByRun.get(rid);
+          if (lane && lane.status === "running") {
+            const tr = renderThinkingRow(lane);
+            if (tr) nodes.push(tr);
+          }
+        };
         for (const m of g.messages || []) {
           if (m.runId !== null && m.runId !== lastRunId) {
+            appendThinkingIfRunning(lastRunId);
             lastRunId = m.runId;
             const div = document.createElement("div");
             div.className = "run-divider" + (highlightRunId === m.runId ? " highlight" : "");
@@ -1748,6 +1867,7 @@ ${MONITOR_MD_JS}
             nodes.push(renderBubble(m, true));
           }
         }
+        appendThinkingIfRunning(lastRunId);
         if (!nodes.length) {
           const empty = document.createElement("div");
           empty.className = "placeholder";
@@ -1757,8 +1877,8 @@ ${MONITOR_MD_JS}
         feedEl.setAttribute("data-group", String(g.id));
         feedEl.setAttribute("data-sig", feedSig);
         feedEl.replaceChildren(...nodes);
-        if ((chatGroupChanged || wasNearBottom) && !highlightRunId) {
-          feedEl.scrollTop = feedEl.scrollHeight;
+        if (shouldPin && !highlightRunId) {
+          scrollElToBottom(feedEl, (v) => { programScrollingFeed = v; });
         } else if (!chatGroupChanged) {
           feedEl.scrollTop = prevFeedScrollTop;
         }
@@ -2065,8 +2185,9 @@ ${MONITOR_MD_JS}
       }
 
       const prevScrollGroup = flowBodyEl.getAttribute("data-group");
-      const flowNearBottom = flowBodyEl.scrollHeight - flowBodyEl.scrollTop - flowBodyEl.clientHeight < 80;
       const flowGroupChanged = prevScrollGroup !== String(g.id);
+      if (flowGroupChanged) flowPinnedToBottom = true;
+      const shouldPinFlow = flowGroupChanged || flowPinnedToBottom;
       const pageItems = lanes;
 
       const list = document.createElement("div");
@@ -2116,7 +2237,7 @@ ${MONITOR_MD_JS}
       flowBodyEl.setAttribute("data-group", String(g.id));
       flowBodyEl.setAttribute("data-sig", flowSig);
       flowBodyEl.replaceChildren(list);
-      if (flowGroupChanged || flowNearBottom) flowBodyEl.scrollTop = flowBodyEl.scrollHeight;
+      if (shouldPinFlow) scrollElToBottom(flowBodyEl, (v) => { programScrollingFlow = v; });
     }
 
     const SEEN_DONE_KEY = "bobber:seen-done:" + (data.encodedName || data.name || "default");
@@ -2325,7 +2446,7 @@ ${MONITOR_MD_JS}
       { key: "star", label: "星形", color: "#f59e0b", svg: '<polygon points="8,1.2 10.1,5.5 14.8,6.2 11.4,9.5 12.2,14.2 8,12 3.8,14.2 4.6,9.5 1.2,6.2 5.9,5.5"/>' },
       { key: "circle", label: "圆形", color: "#ef4444", svg: '<circle cx="8" cy="8" r="5.5"/>' },
       { key: "triangle", label: "三角形", color: "#10b981", svg: '<polygon points="8,2 14.5,13.5 1.5,13.5"/>' },
-      { key: "square", label: "方形", color: "#3b82f6", svg: '<rect x="2.5" y="2.5" width="11" height="11"/>' },
+      { key: "square", label: "方形", color: "#6b7280", svg: '<rect x="2.5" y="2.5" width="11" height="11"/>' },
       { key: "diamond", label: "菱形", color: "#8b5cf6", svg: '<polygon points="8,1.5 14.5,8 8,14.5 1.5,8"/>' },
     ];
     const GROUP_TAG_MAP = new Map(GROUP_TAG_SHAPES.map((s) => [s.key, s]));
@@ -2887,7 +3008,8 @@ ${MONITOR_MD_JS}
       boardHead.append(boardLeft, boardActions);
       boardSec.appendChild(boardHead);
 
-      const makeGroupBtn = (g) => {
+      const folderIds = new Set(folders.map((f) => f.id));
+      const makeGroupBtn = (g, folderOpts) => {
         const card = document.createElement("div");
         card.className =
           "group-card group-item" +
@@ -2897,17 +3019,34 @@ ${MONITOR_MD_JS}
         card.draggable = !g.isUngrouped;
         if (!g.isUngrouped) {
           card.addEventListener("dragstart", (ev) => {
-            ev.dataTransfer && ev.dataTransfer.setData("text/bobber-group", g.id);
-          });
-          card.addEventListener("dragover", (ev) => {
-            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-bubble")) {
-              ev.preventDefault();
-              card.classList.add("drop-over");
+            draggingGroupId = g.id;
+            if (ev.dataTransfer) {
+              ev.dataTransfer.setData("text/bobber-group", g.id);
+              ev.dataTransfer.effectAllowed = "move";
             }
           });
-          card.addEventListener("dragleave", () => card.classList.remove("drop-over"));
+          card.addEventListener("dragend", () => {
+            draggingGroupId = null;
+            document.querySelectorAll(".group-card.drop-before, .group-card.drop-after").forEach((el) => {
+              el.classList.remove("drop-before", "drop-after");
+            });
+          });
+          card.addEventListener("dragover", (ev) => {
+            if (!ev.dataTransfer) return;
+            if (ev.dataTransfer.types.includes("text/bobber-bubble")) {
+              ev.preventDefault();
+              card.classList.add("drop-over");
+            } else if (folderOpts && !(g.retired || g.archived) && ev.dataTransfer.types.includes("text/bobber-group") && draggingGroupId !== g.id) {
+              ev.preventDefault();
+              const rect = card.getBoundingClientRect();
+              const before = ev.clientY < rect.top + rect.height / 2;
+              card.classList.toggle("drop-before", before);
+              card.classList.toggle("drop-after", !before);
+            }
+          });
+          card.addEventListener("dragleave", () => card.classList.remove("drop-over", "drop-before", "drop-after"));
           card.addEventListener("drop", async (ev) => {
-            card.classList.remove("drop-over");
+            card.classList.remove("drop-over", "drop-before", "drop-after");
             const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
             if (bid) {
               ev.preventDefault();
@@ -2915,6 +3054,25 @@ ${MONITOR_MD_JS}
               selectedBubbleId = null;
               selectedGroupId = g.id;
               await postMonitorJson("bubbles", { bubbleId: Number(bid), action: "assign", groupId: g.id });
+              return;
+            }
+            const gid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-group");
+            if (gid && gid !== g.id && folderOpts && !(g.retired || g.archived)) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const rect = card.getBoundingClientRect();
+              const before = ev.clientY < rect.top + rect.height / 2;
+              const baseIds = folderOpts.items.filter((x) => !x.isUngrouped && x.id !== gid).map((x) => x.id);
+              const targetIdx = baseIds.indexOf(g.id);
+              if (targetIdx === -1) return;
+              baseIds.splice(before ? targetIdx : targetIdx + 1, 0, gid);
+              const dragged = activeGroups.find((x) => x.id === gid);
+              const targetFid = folderOpts.folderId || null;
+              const currentFid = dragged && dragged.folderId && folderIds.has(dragged.folderId) ? dragged.folderId : null;
+              const payload = currentFid !== targetFid
+                ? { action: "reorder", ids: baseIds, groupId: gid, folderId: targetFid }
+                : { action: "reorder", ids: baseIds };
+              await postMonitorJson("groups", payload);
             }
           });
         }
@@ -2932,26 +3090,27 @@ ${MONITOR_MD_JS}
           : lanesRes.lanes.filter((l) => l.status === "done" && l.lastMs > seenMs).length;
         nameRow.append(nameSpan);
         const tagIcon = g.tag ? makeShapeIcon(g.tag, 12) : null;
-        if (tagIcon || running > 0 || unreadDone > 0) {
-          const badges = document.createElement("span");
-          badges.className = "group-item-badges";
-          if (tagIcon) badges.append(tagIcon);
-          if (running > 0) {
-            const cntSpan = document.createElement("span");
-            cntSpan.className = "badge running-cnt";
-            setBadgeCount(cntSpan, running);
-            cntSpan.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
-            badges.append(cntSpan);
-          }
-          if (unreadDone > 0) {
-            const doneSpan = document.createElement("span");
-            doneSpan.className = "badge done-unread-cnt";
-            setBadgeCount(doneSpan, unreadDone);
-            doneSpan.title = "已完成未查看 " + unreadDone + " 轮";
-            badges.append(doneSpan);
-          }
-          nameRow.append(badges);
+        const badges = document.createElement("span");
+        badges.className = "group-item-badges";
+        if (tagIcon) badges.append(tagIcon);
+        if (unreadDone > 0) {
+          const doneSpan = document.createElement("span");
+          doneSpan.className = "badge done-unread-cnt" + (running > 0 ? " running-pulse" : "");
+          setBadgeCount(doneSpan, unreadDone);
+          doneSpan.title = running > 0
+            ? "进行中 " + running + " 轮 · 已完成未查看 " + unreadDone + " 轮"
+            : "已完成未查看 " + unreadDone + " 轮";
+          badges.append(doneSpan);
+        } else if (running > 0) {
+          const slot = document.createElement("span");
+          slot.className = "running-dot-slot";
+          slot.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
+          const dotSpan = document.createElement("span");
+          dotSpan.className = "running-dot";
+          slot.append(dotSpan);
+          badges.append(slot);
         }
+        nameRow.append(badges);
 
         const lastMsg = (g.messages || []).slice().reverse().find((m) => (m.summary || m.content || "").trim());
         const snippet = document.createElement("div");
@@ -3014,11 +3173,13 @@ ${MONITOR_MD_JS}
           selectedBubbleId = null;
           selectedGroupId = g.id;
           highlightRunId = null;
+          feedPinnedToBottom = true;
+          flowPinnedToBottom = true;
           markGroupDoneSeen(g);
           flowPage = 1;
           setGroupUrl(g.id);
           renderSidebar();
-          if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+          scrollElToBottom(feedEl, (v) => { programScrollingFeed = v; });
         });
         return card;
       };
@@ -3108,7 +3269,7 @@ ${MONITOR_MD_JS}
         if (items.length) {
           const grid = document.createElement("div");
           grid.className = "group-grid";
-          items.forEach((g) => grid.appendChild(makeGroupBtn(g)));
+          items.forEach((g) => grid.appendChild(makeGroupBtn(g, opts)));
           sec.appendChild(grid);
         }
         return sec;
@@ -3117,10 +3278,9 @@ ${MONITOR_MD_JS}
       if (showArchived) {
         const archGrid = document.createElement("div");
         archGrid.className = "group-grid archived-grid";
-        retiredGroups.forEach((g) => archGrid.appendChild(makeGroupBtn(g)));
+        retiredGroups.forEach((g) => archGrid.appendChild(makeGroupBtn(g, null)));
         foldersRow.appendChild(archGrid);
       } else {
-        const folderIds = new Set(folders.map((f) => f.id));
         folders.forEach((f) => {
           const items = activeGroups.filter((g) => g.folderId === f.id);
           const blk = renderFolderBlock({
@@ -3282,6 +3442,8 @@ ${MONITOR_MD_JS}
         const text = composeInputEl.value.trim();
         if (!text) return;
         composeInputEl.value = "";
+        feedPinnedToBottom = true;
+        flowPinnedToBottom = true;
         await postMonitorJson("emit", { group: selectedGroupId, text });
       });
     }
@@ -3439,6 +3601,20 @@ export async function runGateway(opts: { port?: number } = {}) {
                   { folder: String(body.id ?? ""), name: String(body.name ?? "") },
                   (db) => renameFolder(db, String(body.id ?? ""), String(body.name ?? "")),
                 );
+              } else if (act === "reorder" && Array.isArray(body.ids)) {
+                const ids = body.ids.map(String);
+                const gid = body.groupId ? String(body.groupId) : "";
+                const hasFolder = Object.prototype.hasOwnProperty.call(body, "folderId");
+                const fid = body.folderId ? String(body.folderId) : null;
+                await callDaemonOrLocal(
+                  name,
+                  "group/order",
+                  gid && hasFolder ? { ids, group: gid, folder: fid ?? "none" } : { ids },
+                  (db) => {
+                    if (gid && hasFolder) moveGroupToFolder(db, gid, fid);
+                    reorderGroups(db, ids);
+                  },
+                );
               } else if (act === "delete") {
                 await callDaemonOrLocal(name, "folder/rm", { folder: String(body.id ?? "") }, (db) => {
                   deleteFolder(db, String(body.id ?? ""));
@@ -3515,6 +3691,20 @@ export async function runGateway(opts: { port?: number } = {}) {
                   { group: String(body.groupId ?? ""), tag: tagVal ?? "none" },
                   (db) => {
                     setGroupTag(db, String(body.groupId ?? ""), tagVal);
+                  },
+                );
+              } else if (act === "reorder" && Array.isArray(body.ids)) {
+                const ids = body.ids.map(String);
+                const gid = body.groupId ? String(body.groupId) : "";
+                const hasFolder = Object.prototype.hasOwnProperty.call(body, "folderId");
+                const fid = body.folderId ? String(body.folderId) : null;
+                await callDaemonOrLocal(
+                  name,
+                  "group/order",
+                  gid && hasFolder ? { ids, group: gid, folder: fid ?? "none" } : { ids },
+                  (db) => {
+                    if (gid && hasFolder) moveGroupToFolder(db, gid, fid);
+                    reorderGroups(db, ids);
                   },
                 );
               } else if (act === "delete") {

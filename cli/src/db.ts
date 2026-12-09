@@ -53,6 +53,7 @@ export interface GroupRow {
   title: string;
   folder_id?: string | null;
   archived?: number;
+  sort_order?: number;
   updated_at: string;
 }
 
@@ -149,11 +150,35 @@ export function moveGroupToFolder(db: Database, groupId: string, folderId: strin
     const exists = db.query(`SELECT 1 FROM folders WHERE id = ?`).get(fid);
     if (!exists) throw new Error(`unknown folder: ${fid}`);
   }
-  db.run(
-    `INSERT INTO groups (id, title, folder_id, updated_at) VALUES (?, '', ?, ?)
-     ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, updated_at = excluded.updated_at`,
-    [id, fid, now()],
+  const existing = db.query(`SELECT folder_id FROM groups WHERE id = ?`).get(id) as { folder_id: string | null } | null;
+  const changedFolder = !existing || (existing.folder_id ?? null) !== fid;
+  const maxRow = db.query(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM groups`).get() as { m: number } | null;
+  const nextOrder = (maxRow?.m ?? -1) + 1;
+  if (changedFolder) {
+    db.run(
+      `INSERT INTO groups (id, title, folder_id, sort_order, updated_at) VALUES (?, '', ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, sort_order = excluded.sort_order, updated_at = excluded.updated_at`,
+      [id, fid, nextOrder, now()],
+    );
+  } else {
+    db.run(
+      `INSERT INTO groups (id, title, folder_id, updated_at) VALUES (?, '', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET folder_id = excluded.folder_id, updated_at = excluded.updated_at`,
+      [id, fid, now()],
+    );
+  }
+}
+
+export function reorderGroups(db: Database, ids: string[]): void {
+  const ts = now();
+  const stmt = db.query(
+    `INSERT INTO groups (id, title, sort_order, updated_at) VALUES (?, '', ?, ?)
+     ON CONFLICT(id) DO UPDATE SET sort_order = excluded.sort_order, updated_at = excluded.updated_at`,
   );
+  ids.forEach((rawId, idx) => {
+    const id = normalizeGroupId(rawId, { stripNewPrefix: true });
+    if (id) stmt.run(id, idx, ts);
+  });
 }
 
 export interface TokenUsageRow {
@@ -264,12 +289,14 @@ export function createGroup(
     const exists = db.query(`SELECT 1 FROM folders WHERE id = ?`).get(fid);
     if (!exists) throw new Error(`unknown folder: ${fid}`);
   }
+  const maxRow = db.query(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM groups`).get() as { m: number } | null;
+  const sortOrder = (maxRow?.m ?? -1) + 1;
   const ts = now();
   db.run(
-    `INSERT INTO groups (id, title, folder_id, archived, updated_at) VALUES (?, ?, ?, 0, ?)`,
-    [id, title, fid, ts],
+    `INSERT INTO groups (id, title, folder_id, archived, sort_order, updated_at) VALUES (?, ?, ?, 0, ?, ?)`,
+    [id, title, fid, sortOrder, ts],
   );
-  return { id, title, folder_id: fid, archived: 0, updated_at: ts };
+  return { id, title, folder_id: fid, archived: 0, sort_order: sortOrder, updated_at: ts };
 }
 
 export function archiveGroup(db: Database, groupId: string, archived = true): void {
@@ -483,6 +510,7 @@ export function openDb(path: string): Database {
       title TEXT NOT NULL,
       folder_id TEXT,
       archived INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS folders (
@@ -563,6 +591,9 @@ export function openDb(path: string): Database {
   }
   if (!groupCols.some((c) => c.name === "tag")) {
     db.exec(`ALTER TABLE groups ADD COLUMN tag TEXT`);
+  }
+  if (!groupCols.some((c) => c.name === "sort_order")) {
+    db.exec(`ALTER TABLE groups ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`);
   }
   const usageCols = db.query(`PRAGMA table_info(token_usage)`).all() as { name: string }[];
   if (!usageCols.some((c) => c.name === "harness")) {

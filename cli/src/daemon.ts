@@ -18,6 +18,7 @@ import {
   openDb,
   renameFolder,
   reorderFolders,
+  reorderGroups,
   resolveFolderId,
   setGroupTag,
   setGroupTitle,
@@ -203,6 +204,17 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         deleteGroup(db, gid);
         broadcast(["groups", "messages", "agents", "triggers", "bubbles"]);
         return json({ ok: true, group: gid });
+      }
+      case "group/order": {
+        const ids: string[] = Array.isArray(body.ids) ? body.ids.map(String) : [];
+        if (body.group && body.folder !== undefined) {
+          const rawFolder = body.folder == null ? "" : String(body.folder).trim();
+          const fid = !rawFolder || rawFolder === "none" || rawFolder === "default" ? null : resolveFolderId(db, rawFolder);
+          moveGroupToFolder(db, String(body.group), fid);
+        }
+        reorderGroups(db, ids);
+        broadcast(["groups"]);
+        return json({ ok: true });
       }
       case "bubble/ls": {
         const status = body.status === "ignored" ? "ignored" : "pending";
