@@ -1,6 +1,6 @@
 // End-to-end: real CLI + real daemon process + mock model endpoint + mock ACP agent.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startMockLlm } from "./fixtures/mock-llm.ts";
@@ -59,7 +59,7 @@ const ended = (startId: string | number, to = "stop") => () => {
 
 beforeAll(async () => {
   ok("init", blueprintDir);
-  writeFileSync(join(blueprintDir, "agent-worker.md"), "Worker: handles requests.\nDo the task.");
+  mkdirSync(join(blueprintDir, "agents"), { recursive: true }); writeFileSync(join(blueprintDir, "agents", "worker.md"), "Worker: handles requests.\nDo the task.");
   ok("create", INST, "--blueprint", blueprintDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
   // port 0 is not usable for a fixed URL; pick a free one
   const cfgPath = join(home, "instances", INST, "config.json");
@@ -234,7 +234,7 @@ test("run_id stays consistent across hops and reload refreshes modified agent pr
   expect(msgs1.every((m: any) => m.run_id === Number(chain1))).toBe(true);
   expect(msgs1[2].summary).toContain("bootstrap=no");
 
-  writeFileSync(join(blueprintDir, "agent-worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
+  mkdirSync(join(blueprintDir, "agents"), { recursive: true }); writeFileSync(join(blueprintDir, "agents", "worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
   ok("reload", INST);
 
   const chain2 = ok("emit", "after reload", "--instance", INST);

@@ -1,7 +1,7 @@
 // The daemon: one per instance. Runs triggers, the dispatch engine, ACP agents, and hosts the user's index.html.
 import type { ServerWebSocket } from "bun";
-import { existsSync, readFileSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
-import { extname, join, normalize, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
+import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { AgentManager } from "./agents.ts";
 import {
   archiveGroup,
@@ -46,10 +46,25 @@ const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
 };
 
+const MAX_WORKSPACE_READ_BYTES = 2 * 1024 * 1024;
+
 function safeJoin(root: string, rel: string): string | null {
   const p = normalize(join(root, decodeURIComponent(rel)));
   const r = resolve(root);
   return p === r || p.startsWith(r + sep) ? p : null;
+}
+
+export function safeWorkspacePath(root: string, rel: string): string | null {
+  const candidate = safeJoin(root, rel);
+  if (!candidate) return null;
+  if (!existsSync(candidate)) return candidate;
+  try {
+    const realRoot = realpathSync(root);
+    const realTarget = realpathSync(candidate);
+    return realTarget === realRoot || realTarget.startsWith(realRoot + sep) ? realTarget : null;
+  } catch {
+    return null;
+  }
 }
 
 function json(data: unknown, status = 200) {
@@ -362,6 +377,16 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
               if (!f || !existsSync(f)) return new Response("not found", { status: 404 });
               return new Response(Bun.file(f));
             }
+            if (pathname.startsWith("/__bobber/workspace/")) {
+              const f = safeWorkspacePath(p.workspaceDir, pathname.slice("/__bobber/workspace/".length));
+              if (!f || !existsSync(f) || !statSync(f).isFile()) return new Response("not found", { status: 404 });
+              return new Response(Bun.file(f), {
+                headers: {
+                  "content-type": MIME[extname(f).toLowerCase()] ?? "application/octet-stream",
+                  "cache-control": "no-store",
+                },
+              });
+            }
             if (pathname.startsWith("/hooks/")) {
               const tname = triggers.webhookFor(pathname.slice("/hooks/".length));
               if (!tname) return new Response("no webhook trigger for this path", { status: 404 });
@@ -393,7 +418,51 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
             const reply = (result: unknown, error?: string) => ws.send(JSON.stringify({ id: msg.id, result, error }));
             try {
               if (msg.op === "sql") reply(sqlOp(String(msg.sql ?? ""), msg.params ?? []));
-              else if (msg.op === "send") {
+              else if (msg.op === "workspace.ls") {
+                const rel = String(msg.path ?? "").replace(/^\/+/, "");
+                if (!existsSync(p.workspaceDir) && rel === "") {
+                  reply([]);
+                  return;
+                }
+                const target = safeWorkspacePath(p.workspaceDir, rel);
+                if (!target) throw new Error("invalid workspace path");
+                if (!existsSync(target)) throw new Error("not found");
+                if (!statSync(target).isDirectory()) throw new Error("not a directory");
+                const realRoot = realpathSync(p.workspaceDir);
+                const entries = readdirSync(target, { withFileTypes: true })
+                  .map((ent) => {
+                    const full = join(target, ent.name);
+                    let realFull: string;
+                    try {
+                      realFull = realpathSync(full);
+                    } catch {
+                      return null;
+                    }
+                    if (realFull !== realRoot && !realFull.startsWith(realRoot + sep)) return null;
+                    const st = statSync(realFull);
+                    const isDir = st.isDirectory();
+                    return {
+                      name: ent.name,
+                      path: relative(realRoot, realFull).replace(/\\/g, "/"),
+                      kind: isDir ? "dir" : "file",
+                      size: st.size,
+                      mtimeMs: st.mtimeMs,
+                    };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => x !== null)
+                  .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
+                reply(entries);
+              } else if (msg.op === "workspace.read") {
+                const rel = String(msg.path ?? "").replace(/^\/+/, "");
+                if (!rel) throw new Error("empty path");
+                const target = safeWorkspacePath(p.workspaceDir, rel);
+                if (!target) throw new Error("invalid workspace path");
+                if (!existsSync(target)) throw new Error("not found");
+                const st = statSync(target);
+                if (!st.isFile()) throw new Error("not a file");
+                if (st.size > MAX_WORKSPACE_READ_BYTES) throw new Error("file too large");
+                reply(readFileSync(target, "utf8"));
+              } else if (msg.op === "send") {
                 const text = String(msg.text ?? "").trim();
                 if (!text) throw new Error("empty text");
                 const summary = typeof msg.summary === "string" ? msg.summary : undefined;

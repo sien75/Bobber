@@ -23,7 +23,7 @@ bobber create --blueprint .
 bobber up <instance-name>
 \`\`\`
 `,
-  "ROUTER.md": `Router dispatcher rules for this app: route inbound events to the worker and stop when done.
+  "router.md": `Router dispatcher rules for this app: route inbound events to the worker and stop when done.
 
 ## Who you are
 You are the router (dispatcher) for this instance. You only decide the next hop; you do not do the worker's job or write SQL.
@@ -43,13 +43,13 @@ Check \`# Current run\` first, then pick ONE target:
 - Inbound \`trigger:stream → router\` with no running worker → \`new:worker\`
 - \`agent:worker-1 → router\` replied with summary → \`stop\`
 `,
-  "SUPER.md": `# Supervisor Rules
+  "super.md": `# Supervisor Rules
 
 Use this file to define supervisor policies:
 - When \`router\` escalates an unhandled or ambiguous inbound event, decide whether to \`stop\` (ignore noise), \`bubble\` (stage a pending item with \`bubble_title\` and Top-3 \`candidates\` for human confirmation), or dispatch directly to an active agent/group.
 - When a group completes or should be cleaned up, use \`retire_group\`.
 `,
-  "agent-worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
+  "agents/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
 
 ## Who you are
 You are a worker agent in a Bobber app. Handle the inbound event passed in your turn prompt.

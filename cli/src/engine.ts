@@ -23,14 +23,17 @@ import {
   type BubbleRow,
   type MessageRow,
 } from "./db.ts";
-import { readBlueprintRouterDoc, readBlueprintSuperSpec, readConfigContextFiles } from "./instance.ts";
+import { readBlueprintGroupSpec, readBlueprintRouterDoc, readBlueprintSuperSpec, readConfigContextFiles, type BlueprintDoc } from "./instance.ts";
 import { chat, chatWithUsage, decideChoice, estimateTokens, modelConfig, parseJsonObject, type ChoiceResult, type TokenUsage } from "./llm.ts";
 import {
   extractExplicitSummary,
+  groupRouterDecisionInstructions,
+  groupRouterInput,
   ROUTER_DECISION_INSTRUCTIONS,
   routerDispatchPrompt,
   routerInput,
   splitSummaryAndContent,
+  stripAgentSuffix,
   SUPER_SYSTEM,
   superInput,
   truncate,
@@ -240,6 +243,59 @@ export class Engine {
     return (this.db.query(`SELECT * FROM messages WHERE id = ?`).get(runId) as MessageRow) ?? null;
   }
 
+  private latestTurnMessage(runId: number): MessageRow | null {
+    const row = this.db
+      .query(
+        `SELECT * FROM messages
+         WHERE run_id = ? AND "from" NOT IN ('router', 'super', 'system')
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(runId) as MessageRow | null;
+    return row ?? this.inboundMessage(runId);
+  }
+
+  private groupTitle(groupId: string): string {
+    const row = this.db.query(`SELECT title FROM groups WHERE id = ?`).get(groupId) as { title?: string } | null;
+    return row?.title || groupId;
+  }
+
+  private unreadGroupMessages(
+    groupId: string,
+    agentName: string,
+    excludeMsgId: number | null,
+    userRole: string,
+  ): HistoryLine[] {
+    const lastRow = this.db
+      .query(`SELECT COALESCE(MAX(id), 0) AS id FROM messages WHERE group_id = ? AND "from" = ?`)
+      .get(groupId, `agent:${agentName}`) as { id: number } | null;
+    const lastId = lastRow?.id ?? 0;
+    const rows = (
+      excludeMsgId !== null
+        ? this.db
+            .query(
+              `SELECT * FROM messages
+               WHERE group_id = ? AND id > ? AND id < ? AND "from" NOT IN ('router', 'super', 'system')
+               ORDER BY id ASC`,
+            )
+            .all(groupId, lastId, excludeMsgId)
+        : this.db
+            .query(
+              `SELECT * FROM messages
+               WHERE group_id = ? AND id > ? AND "from" NOT IN ('router', 'super', 'system')
+               ORDER BY id ASC`,
+            )
+            .all(groupId, lastId)
+    ) as MessageRow[];
+    return rows.map((m) => {
+      const from = m.from.startsWith("agent:")
+        ? `@${stripAgentSuffix(m.from)}`
+        : m.from === "user" || m.from.startsWith("user:")
+          ? `@${userRole}`
+          : m.from;
+      return { from, to: "group", text: truncate(m.summary || m.content, LINE_LIMIT) };
+    });
+  }
+
   private history(msgs: MessageRow[], limit?: number): HistoryLine[] {
     const sel = limit ? msgs.slice(-limit) : msgs;
     return sel.map((m) => ({
@@ -264,7 +320,7 @@ export class Engine {
   }
 
   private routerDocText(): string {
-    return readBlueprintRouterDoc(this.blueprintDir()) || "(ROUTER.md missing)";
+    return readBlueprintRouterDoc(this.blueprintDir()) || "(router.md missing)";
   }
 
   private superSpec() {
@@ -286,7 +342,7 @@ export class Engine {
            WHERE run_id IS NOT NULL
            GROUP BY run_id
          ) latest ON m.id = latest.max_id
-         WHERE m."to" NOT IN ('stop', 'bubble')
+         WHERE m."to" NOT IN ('stop', 'bubble', 'user')
          ORDER BY m.run_id ASC`,
       )
       .all() as { run_id: number; group_id: string | null }[];
@@ -337,14 +393,22 @@ export class Engine {
     let groupId = initialGroupId;
     for (let hop = 1; ; hop++) {
       const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
+      const groupSpec = groupId ? readBlueprintGroupSpec(this.blueprintDir()) : null;
+      const maxHops = groupSpec?.maxTurns ?? MAX_HOPS;
       let d: Decision;
       let by: "router" | "super" = "router";
       // Without a decision router configured, every hop goes straight to super (no router→super record, no escalation count).
-      const routerless = hop <= MAX_HOPS && !this.hasRouter();
-      if (hop > MAX_HOPS) {
-        d = { to: "stop", message: "Hit the hop limit.", reason: `hop limit ${MAX_HOPS}` };
+      const routerless = hop <= maxHops && !this.hasRouter();
+      if (hop > maxHops) {
+        d = {
+          to: "stop",
+          message: "Hit the hop limit.",
+          reason: groupSpec ? `group turn limit ${maxHops}` : `hop limit ${maxHops}`,
+        };
       } else if (routerless) {
         d = { to: "super", message: "", reason: "no decision router configured" };
+      } else if (groupSpec && groupId) {
+        d = await this.callGroupRouter(hop, runId, groupId, groupSpec);
       } else {
         d = await this.callRouter(hop, runId, groupId);
       }
@@ -366,8 +430,16 @@ export class Engine {
       escalations = res.escalations;
       groupId = res.groupId;
       if (!res.agent) return; // stop
+      const turnMsg = groupSpec ? this.latestTurnMessage(runId) : this.inboundMessage(runId);
+      const groupUserRole = groupSpec ? (groupSpec.userRole?.trim() || "user") : undefined;
+      const unread =
+        groupSpec && groupId
+          ? this.unreadGroupMessages(groupId, res.agent, turnMsg?.id ?? null, groupUserRole!)
+          : undefined;
       const promptText =
-        res.by === "super" && res.message ? res.message : routerDispatchPrompt(runId, this.inboundMessage(runId), groupId);
+        res.by === "super" && res.message
+          ? res.message
+          : routerDispatchPrompt(runId, turnMsg, groupId, groupUserRole, unread);
       await this.dispatch(res.agent, promptText, runId, groupId, hop);
     }
   }
@@ -455,6 +527,120 @@ export class Engine {
         this.log(`router failed: ${(e as Error).message}`);
         return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
       }
+    }
+  }
+
+  private async callGroupRouter(hop: number, runId: number, groupId: string, groupSpec: BlueprintDoc): Promise<Decision> {
+    const profiles = this.agents.profiles();
+    const userRole = groupSpec.userRole?.trim() || "user";
+    const activeInGroup = this.agents.list().filter((a) => a.group_id === groupId || a.group_id === null);
+    const activeByProfile = new Map<string, string>();
+    for (const a of activeInGroup) {
+      if (!activeByProfile.has(a.profile)) activeByProfile.set(a.profile, a.name);
+    }
+
+    const maskActor = (actor: string) => {
+      if (actor.startsWith("agent:")) return `@${stripAgentSuffix(actor)}`;
+      if (actor.startsWith("user:")) return `@${userRole}`;
+      if (actor === "user") return `@${userRole}`;
+      return actor;
+    };
+    const maskLines = (lines: HistoryLine[]): HistoryLine[] =>
+      lines.map((l) => ({ from: maskActor(l.from), to: maskActor(l.to), text: l.text }));
+
+    const rawRunMsgs = this.runMessages(runId);
+    const currentRun = maskLines(this.runHistory(rawRunMsgs));
+    const groupContext = maskLines(this.groupContext(groupId, runId));
+
+    const input = groupRouterInput({
+      groupDoc: groupSpec.body,
+      groupId,
+      groupTitle: this.groupTitle(groupId),
+      userRole,
+      profiles,
+      activeProfiles: new Set(activeByProfile.keys()),
+      hop,
+      runId,
+      groupContext,
+      currentRun,
+    });
+
+    const criteria: Record<string, string> = {};
+    for (const p of profiles) {
+      criteria[p.name] = `Reply as @${p.name}: ${p.brief}`;
+    }
+    criteria[userRole] = `Hand off to human @${userRole} (question answered, waiting for approval, or reporting completion).`;
+    criteria.stop = "Silently complete with no human attention needed (e.g. background note logged).";
+
+    const resolveRoleTarget = (roleName: string): string => {
+      const existing = activeByProfile.get(roleName);
+      return existing ?? `new:${roleName}`;
+    };
+
+    const latestNonSys = [...rawRunMsgs].reverse().find((m) => m.from !== "router" && m.from !== "super" && m.from !== "system");
+    const lastFromAgent = !!latestNonSys?.from.startsWith("agent:");
+    const lastFromTrigger = !!latestNonSys?.from.startsWith("trigger:");
+
+    const fallbackDecision = (why: string): Decision => {
+      if (lastFromAgent) {
+        return { to: "stop", message: "", reason: `${why}; after agent reply → stop` };
+      }
+      const tfb = lastFromTrigger ? groupSpec.triggerFallback?.trim() : "";
+      if (tfb && profiles.some((p) => p.name === tfb)) {
+        return { to: resolveRoleTarget(tfb), message: "", reason: `${why}; trigger fallback → @${tfb}` };
+      }
+      const fb = groupSpec.fallback?.trim();
+      if (fb && profiles.some((p) => p.name === fb)) {
+        return { to: resolveRoleTarget(fb), message: "", reason: `${why}; fallback → @${fb}` };
+      }
+      return { to: "stop", message: "", reason: why };
+    };
+
+    const instructions = groupRouterDecisionInstructions(userRole);
+    const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
+    const t0 = Date.now();
+    try {
+      const r = this.decisionModel
+        ? await this.decisionModel(input, instructions, criteria)
+        : await decideChoice(routerCfg!, input, instructions, criteria);
+      this.recordUsage({
+        runId,
+        hop,
+        groupId,
+        actor: "router",
+        model: routerCfg?.model ?? null,
+        usage: r.usage ?? null,
+        fallbackInput: input,
+        fallbackOutput: r.choice,
+        latencyMs: r.latencyMs ?? Date.now() - t0,
+      });
+      const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
+      const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
+      if (minConf > 0 && r.confidence < minConf) {
+        return fallbackDecision(`group-router low confidence: ${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)} < ${minConf})`);
+      }
+      if (r.choice === "stop") {
+        return {
+          to: "stop",
+          message: "",
+          reason: `group-router=stop (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+        };
+      }
+      if (r.choice === userRole) {
+        return {
+          to: "user",
+          message: "",
+          reason: `group-router=@${userRole} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+        };
+      }
+      return {
+        to: resolveRoleTarget(r.choice),
+        message: "",
+        reason: `group-router=@${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+      };
+    } catch (e) {
+      this.log(`group router failed: ${(e as Error).message}`);
+      return fallbackDecision(`group router failed: ${(e as Error).message}`);
     }
   }
 
@@ -619,8 +805,8 @@ export class Engine {
     }
     const reason = [d.reason, ...notes].filter(Boolean).join("; ");
 
-    if (d.to === "stop") {
-      this.record({ from: by, to: "stop", content: by === "super" ? d.message : "", reason, run_id: runId, group_id: groupId });
+    if (d.to === "stop" || d.to === "user") {
+      this.record({ from: by, to: d.to, content: by === "super" ? d.message : "", reason, run_id: runId, group_id: groupId });
       return { agent: null, by, message: "", escalations, groupId };
     }
 

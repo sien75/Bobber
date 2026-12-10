@@ -13,7 +13,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   bobberHome,
   createInstance,
@@ -41,7 +41,7 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint dir (README.md, ROUTER.md, SUPER.md, agent-worker.md, index.html)
+  bobber init <dir>                         scaffold a blueprint dir (README.md, router.md, super.md, agents/worker.md, index.html)
   bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
@@ -365,6 +365,7 @@ function init(dir: string) {
       console.log(`skip (exists): ${p}`);
       continue;
     }
+    mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, content);
     console.log(`created: ${p}`);
   }

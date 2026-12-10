@@ -20,7 +20,7 @@ import {
   setGroupTitle,
   type BubbleCandidate,
 } from "./db.ts";
-import { bobberHome, listInstances, paths, readBlueprintBrief, readConfig, readPid } from "./instance.ts";
+import { bobberHome, listInstances, paths, readBlueprintBrief, readBlueprintGroupSpec, readConfig, readPid } from "./instance.ts";
 import { truncate } from "./prompts.ts";
 import { buildLiveSequences, readInstanceTokenBrief } from "./monitor.ts";
 
@@ -109,14 +109,14 @@ const LIGHT_THEME_CSS = `
   main { max-width: 960px; margin: 0 auto; padding: 40px 24px; }
   h1 { margin: 0 0 6px; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
   .sub { color: var(--muted); margin: 0 0 24px; }
-  .sub code { background: var(--surface); border: 1px solid var(--line); padding: 1px 6px; border-radius: 6px; font-size: 12.5px; }
+  .sub code { background: var(--surface); border: 1px solid var(--line); padding: 1px 6px; border-radius: 0; font-size: 12.5px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
   .card {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: 0;
     padding: 18px;
     background: var(--panel);
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
@@ -130,7 +130,7 @@ const LIGHT_THEME_CSS = `
     font-size: 11.5px;
     font-weight: 500;
     padding: 2px 9px;
-    border-radius: 999px;
+    border-radius: 0;
     border: 1px solid var(--line);
     background: var(--down-bg);
     color: var(--muted);
@@ -139,7 +139,23 @@ const LIGHT_THEME_CSS = `
   .badge.up { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
   .brief { color: var(--muted); font-size: 13px; margin-bottom: 10px; min-height: 20px; }
   .path { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); margin-bottom: 14px; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions { display: flex; justify-content: flex-end; align-items: center; margin-top: 8px; }
+  .card-enter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 28px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    color: var(--text);
+    background: var(--bg);
+    text-decoration: none;
+    font-size: 15px;
+    line-height: 1;
+    transition: background .15s, border-color .15s, color .15s;
+  }
+  .card-enter:hover { background: var(--accent); border-color: var(--accent); color: #ffffff; }
   .btn {
     display: inline-flex;
     align-items: center;
@@ -148,7 +164,7 @@ const LIGHT_THEME_CSS = `
     font-size: 13px;
     font-weight: 500;
     padding: 7px 12px;
-    border-radius: 8px;
+    border-radius: 0;
     border: 1px solid var(--line);
     color: var(--text);
     background: var(--bg);
@@ -157,7 +173,7 @@ const LIGHT_THEME_CSS = `
   .btn:hover { background: var(--surface); border-color: #cbd5e1; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
   .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-  .empty { color: var(--muted); padding: 24px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface); }
+  .empty { color: var(--muted); padding: 24px; border: 1px dashed var(--line); border-radius: 0; background: var(--surface); }
   .topbar {
     display: flex;
     align-items: center;
@@ -276,19 +292,80 @@ const LIGHT_THEME_CSS = `
   }
   .inspector-pane, .inspector-pane * { border-radius: 0 !important; }
   .inspector-head {
-    padding: 10px 16px;
+    padding: 10px 18px;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 6px;
     flex-shrink: 0;
   }
-  .inspector-title-wrap { min-width: 0; flex: 1; }
-  .inspector-title { font-size: 14.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .inspector-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .inspector-head-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .inspector-head-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 22px;
+  }
+  .inspector-title-wrap { position: relative; min-width: 0; flex: 1; }
+  .inspector-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .title-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 1200;
+    min-width: 240px;
+    max-width: min(560px, 72vw);
+    padding: 8px 10px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .title-popover[hidden] { display: none; }
+  .title-popover-meta {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .inspector-sub { font-size: 11.5px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .enter-group-btn {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 8px;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.55;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background .15s, color .15s;
+  }
+  .enter-group-btn:hover { background: #eff6ff; color: var(--accent-hover); }
+  .enter-group-btn[hidden] { display: none; }
   .inspector-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .board-section .mini-btn {
     border: none;
@@ -1037,6 +1114,15 @@ const LIGHT_THEME_CSS = `
     overflow-wrap: anywhere;
     word-break: break-word;
   }
+  .mention-tag {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 600;
+    font-size: 0.94em;
+  }
   .msg-body {
     color: #334155;
     min-width: 0;
@@ -1175,8 +1261,7 @@ export function renderIndex(gwPort: number): string {
           ${tokenLine}
         </div>
         <div class="actions">
-          <a class="btn primary" href="/instance/${encoded}/" target="_blank" rel="noopener noreferrer">进入实例</a>
-          <a class="btn" href="/monitor/${encoded}">运行时监控</a>
+          <a class="card-enter" href="/monitor/${encoded}" title="进入运行时" aria-label="进入运行时">→</a>
         </div>
       </div>`;
       }).join("")
@@ -1299,12 +1384,14 @@ export function renderMonitor(name: string, gwPort: number): string {
   let port = 0;
   let blueprint = "";
   let brief = "";
+  let userRole = "";
   try {
     const cfg = readConfig(name);
     port = cfg.port ?? 0;
     blueprint = cfg.blueprint ?? "";
     if (blueprint) {
       brief = readBlueprintBrief(blueprint);
+      userRole = readBlueprintGroupSpec(blueprint)?.userRole || "";
     }
   } catch {}
   const encoded = encodeURIComponent(name);
@@ -1317,6 +1404,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     encodedName: encoded,
     port,
     isUp: !!pid,
+    userRole,
     live,
   };
 
@@ -1325,7 +1413,7 @@ export function renderMonitor(name: string, gwPort: number): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>运行时监控 · ${escHtml(name)} · :${gwPort}</title>
+  <title>运行时 · ${escHtml(name)} · :${gwPort}</title>
   <style>${LIGHT_THEME_CSS}</style>
 </head>
 <body class="monitor-page">
@@ -1345,13 +1433,19 @@ export function renderMonitor(name: string, gwPort: number): string {
     <aside class="chat-sidebar" id="chat-sidebar"></aside>
     <section class="inspector-pane" id="inspector-pane">
       <div class="inspector-head">
-        <div class="inspector-title-wrap">
-          <div class="inspector-title" id="inspector-title">选择左侧气泡或分组</div>
-          <div class="inspector-sub" id="inspector-sub"></div>
+        <div class="inspector-head-top">
+          <div class="inspector-title-wrap" id="inspector-title-wrap">
+            <div class="inspector-title" id="inspector-title">选择左侧气泡或分组</div>
+            <div class="title-popover" id="inspector-title-popover" hidden></div>
+          </div>
+          <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
+            <button type="button" class="mon-tab active" data-pane="detail">流程详情</button>
+            <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
+          </div>
         </div>
-        <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
-          <button type="button" class="mon-tab active" data-pane="detail">流程详情</button>
-          <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
+        <div class="inspector-head-sub">
+          <div class="inspector-sub" id="inspector-sub"></div>
+          <a class="enter-group-btn" id="enter-group-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>进入分组</a>
         </div>
       </div>
       <div class="inspector-body">
@@ -1364,7 +1458,7 @@ export function renderMonitor(name: string, gwPort: number): string {
         <section class="usage-pane" id="usage-pane" hidden></section>
       </div>
       <form class="chat-compose" id="chat-compose" hidden>
-        <textarea id="chat-compose-input" rows="3" placeholder="直接向当前分组发送指令…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <textarea id="chat-compose-input" rows="3" placeholder="直接向当前分组发送指令…（可用 @角色名 指定成员；Enter 发送，Shift+Enter 换行）"></textarea>
         <div class="chat-compose-side">
           <button type="button" class="detail-toggle-btn" id="detail-view-toggle">展示详情</button>
           <button type="submit" class="btn primary btn-sm" id="chat-compose-submit">发送</button>
@@ -1378,8 +1472,19 @@ export function renderMonitor(name: string, gwPort: number): string {
     const data = JSON.parse(document.getElementById("monitor-data").textContent || "{}");
 
     const sidebarEl = document.getElementById("chat-sidebar");
+    const inspectorTitleWrapEl = document.getElementById("inspector-title-wrap");
     const inspectorTitleEl = document.getElementById("inspector-title");
+    const inspectorTitlePopoverEl = document.getElementById("inspector-title-popover");
     const inspectorSubEl = document.getElementById("inspector-sub");
+    const enterGroupBtnEl = document.getElementById("enter-group-btn");
+    if (inspectorTitleWrapEl && inspectorTitlePopoverEl) {
+      inspectorTitleWrapEl.addEventListener("mouseenter", () => {
+        if (inspectorTitlePopoverEl.textContent.trim()) inspectorTitlePopoverEl.hidden = false;
+      });
+      inspectorTitleWrapEl.addEventListener("mouseleave", () => {
+        inspectorTitlePopoverEl.hidden = true;
+      });
+    }
     const flowBodyEl = document.getElementById("flow-body");
     const feedEl = document.getElementById("chat-feed");
     const composeFormEl = document.getElementById("chat-compose");
@@ -1524,6 +1629,31 @@ export function renderMonitor(name: string, gwPort: number): string {
       classifier: ["#f8fafc", "#475569", "#cbd5e1"],
     };
 
+    const USER_ROLE = data.userRole || "";
+    function displayActor(actor) {
+      const raw = String(actor || "");
+      if (raw === "user" || raw.startsWith("user:")) return USER_ROLE || "user";
+      const s = raw.startsWith("agent:") ? raw.slice(6) : raw;
+      const m = /^([a-zA-Z][\\w-]*)-\\d+$/.exec(s);
+      return m ? m[1] : s;
+    }
+
+    function appendTextWithMentions(el, text) {
+      const str = String(text || "");
+      const re = /(@[a-zA-Z][\\w-]*)/g;
+      let last = 0;
+      let m;
+      while ((m = re.exec(str)) !== null) {
+        if (m.index > last) el.appendChild(document.createTextNode(str.slice(last, m.index)));
+        const tag = document.createElement("span");
+        tag.className = "mention-tag";
+        tag.textContent = m[1];
+        el.appendChild(tag);
+        last = re.lastIndex;
+      }
+      if (last < str.length) el.appendChild(document.createTextNode(str.slice(last)));
+    }
+
     function roleStyle(actor) {
       const name = actor.startsWith("agent:") ? actor.slice(6) : actor;
       const prefix = name.split("-")[0];
@@ -1605,8 +1735,9 @@ export function renderMonitor(name: string, gwPort: number): string {
       bubble.className = "msg-bubble";
       let action = "";
       if (m.to === "stop") action = "结束本轮";
+      else if (m.to === "user") action = "交付给 @" + (USER_ROLE || "user") + "（等你回复）";
       else if (m.to === "super") action = "升级给 super";
-      else if (m.to.startsWith("agent:")) action = "交付给 " + m.to.slice(6);
+      else if (m.to.startsWith("agent:")) action = "交付给 @" + displayActor(m.to);
       else action = "→ " + m.to;
       const reason = (m.reason || "").trim();
       const instr = m.from === "super" ? (m.content || "").trim() : "";
@@ -1644,7 +1775,7 @@ export function renderMonitor(name: string, gwPort: number): string {
       pill.style.background = bg;
       pill.style.color = fg;
       pill.style.borderColor = bd;
-      pill.textContent = step.actor;
+      pill.textContent = step.kind === "agent" ? displayActor(step.actor) : step.actor;
       meta.appendChild(pill);
       if (step.ts) {
         const timeSpan = document.createElement("span");
@@ -1666,10 +1797,12 @@ export function renderMonitor(name: string, gwPort: number): string {
         actionText = "daemon 重启，本轮已中断";
       } else if (m.to === "stop") {
         actionText = m.from + " 结束本轮";
+      } else if (m.to === "user") {
+        actionText = m.from + " 交付给 @" + (USER_ROLE || "user") + "（等你回复）";
       } else if (m.to === "super") {
         actionText = m.from + " 升级给 super";
       } else if (m.to.startsWith("agent:")) {
-        actionText = m.from + " 交付给 " + m.to.slice(6);
+        actionText = m.from + " 交付给 @" + displayActor(m.to);
       } else {
         actionText = m.from + " → " + m.to;
       }
@@ -1692,13 +1825,15 @@ ${MONITOR_MD_JS}
       if (isInbound) {
         pill.style.background = "#dbeafe";
         pill.style.color = "#1e40af";
-        pill.textContent = m.from;
+        pill.textContent = isUser ? "@" + displayActor(m.from) : m.from;
+        pill.title = m.from;
       } else {
         const [bg, fg, bd] = roleStyle(m.from);
         pill.style.background = bg;
         pill.style.color = fg;
         pill.style.borderColor = bd;
-        pill.textContent = m.from.startsWith("agent:") ? m.from.slice(6) : m.from;
+        pill.textContent = m.from.startsWith("agent:") ? displayActor(m.from) : m.from;
+        pill.title = m.from.startsWith("agent:") ? m.from.slice(6) : m.from;
       }
       const timeSpan = document.createElement("span");
       timeSpan.textContent = fmtTime(m.ts);
@@ -1734,11 +1869,11 @@ ${MONITOR_MD_JS}
       const shown = summary || clipText(firstLine(cleanedContent), 160) || "(empty)";
       const sumEl = document.createElement("div");
       sumEl.className = "msg-summary";
-      sumEl.appendChild(document.createTextNode(shown));
+      appendTextWithMentions(sumEl, shown);
       if (cleanedContent && cleanedContent !== shown) {
         sumEl.appendChild(document.createTextNode(" "));
         sumEl.appendChild(makeExpandBtn(() => openDetailModal({
-          title: (m.from.startsWith("agent:") ? m.from.slice(6) : m.from) + " · 详情",
+          title: ((m.from === "user" || m.from.startsWith("user:")) ? "@" + displayActor(m.from) : (m.from.startsWith("agent:") ? displayActor(m.from) : m.from)) + " · 详情",
           sections: [{ label: summary ? "Summary" : "", text: summary }, { label: summary ? "内容" : "", text: cleanedContent }],
         })));
       }
@@ -1796,7 +1931,9 @@ ${MONITOR_MD_JS}
       if (!g) {
         currentGroup = null;
         if (inspectorTitleEl) inspectorTitleEl.textContent = "选择左侧气泡或分组";
+        if (inspectorTitlePopoverEl) { inspectorTitlePopoverEl.replaceChildren(); inspectorTitlePopoverEl.hidden = true; }
         if (inspectorSubEl) inspectorSubEl.textContent = "";
+        if (enterGroupBtnEl) enterGroupBtnEl.hidden = true;
         updateComposeVisibility();
         const empty = document.createElement("div");
         empty.className = "placeholder";
@@ -1810,11 +1947,38 @@ ${MONITOR_MD_JS}
       const subMeta = b
         ? "待归类气泡 · 来源 " + (b.source || "unknown") + " · " + (b.runIds || []).length + " 条入站"
         : g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
+      const fullTitleText = g.isUngrouped ? "其他 · 未分组消息" : g.label;
       if (inspectorTitleEl) {
-        inspectorTitleEl.textContent = g.isUngrouped ? "其他 · 未分组消息" : g.label;
+        inspectorTitleEl.textContent = fullTitleText;
+      }
+      if (inspectorTitlePopoverEl) {
+        inspectorTitlePopoverEl.replaceChildren();
+        const tDiv = document.createElement("div");
+        tDiv.textContent = fullTitleText;
+        inspectorTitlePopoverEl.appendChild(tDiv);
+        const metaParts = [];
+        if (!b && !g.isUngrouped && g.id) metaParts.push("group: " + g.id);
+        const fid = b ? b.folderId : g.folderId;
+        if (fid) metaParts.push("folder: " + fid);
+        if (metaParts.length) {
+          const mDiv = document.createElement("div");
+          mDiv.className = "title-popover-meta";
+          mDiv.textContent = metaParts.join(" · ");
+          inspectorTitlePopoverEl.appendChild(mDiv);
+        }
       }
       if (inspectorSubEl) {
-        inspectorSubEl.textContent = (!b && !g.isUngrouped && g.label !== g.id ? g.id + " · " : "") + subMeta;
+        inspectorSubEl.textContent = subMeta;
+      }
+      if (enterGroupBtnEl) {
+        if (!b && !g.isUngrouped && g.id) {
+          let href = "/instance/" + data.encodedName + "/?group=" + encodeURIComponent(g.id);
+          if (g.folderId) href += "&folder=" + encodeURIComponent(g.folderId);
+          enterGroupBtnEl.href = href;
+          enterGroupBtnEl.hidden = false;
+        } else {
+          enterGroupBtnEl.hidden = true;
+        }
       }
       if (composeInputEl && composeFormEl) {
       composeInputEl.addEventListener("keydown", (ev) => {
@@ -1848,6 +2012,7 @@ ${MONITOR_MD_JS}
           }
         };
         for (const m of g.messages || []) {
+          if (m.from === "router" || m.from === "super") continue;
           if (m.runId !== null && m.runId !== lastRunId) {
             appendThinkingIfRunning(lastRunId);
             lastRunId = m.runId;
@@ -1859,8 +2024,6 @@ ${MONITOR_MD_JS}
           }
           if (m.from === "system") {
             nodes.push(renderSystemLine(m));
-          } else if (m.from === "router" || m.from === "super") {
-            nodes.push(renderDecisionRow(m));
           } else if (m.from.startsWith("agent:")) {
             nodes.push(renderBubble(m, false));
           } else {
@@ -1945,7 +2108,7 @@ ${MONITOR_MD_JS}
           steps.push({
             type: "node",
             kind: "source",
-            actor: first.from,
+            actor: (first.from === "user" || first.from.startsWith("user:")) ? "@" + displayActor(first.from) : first.from,
             ts: first.ts,
             summary: sum,
             msgId: first.id,
@@ -1971,6 +2134,18 @@ ${MONITOR_MD_JS}
                 ts: m.ts,
                 summary: "",
                 waiting: true,
+                current: false,
+                ghost: false,
+              });
+            } else if (m.to === "user") {
+              if (steps.length) steps.push({ type: "edge", reason: reasonText, ts: m.ts });
+              steps.push({
+                type: "node",
+                kind: "source",
+                actor: "@" + (USER_ROLE || "user"),
+                ts: m.ts,
+                summary: "",
+                waiting: false,
                 current: false,
                 ghost: false,
               });
@@ -2029,7 +2204,7 @@ ${MONITOR_MD_JS}
         let status = "done";
         if (last.to === "stop" && last.from === "system") {
           status = "interrupted";
-        } else if (last.to !== "stop" && last.to !== "bubble") {
+        } else if (last.to !== "stop" && last.to !== "bubble" && last.to !== "user") {
           if (g.retired || (Number.isFinite(lastMs) && now - lastMs > staleMs)) {
             status = "stale";
           } else {
@@ -2076,7 +2251,7 @@ ${MONITOR_MD_JS}
           });
         }
 
-        const pathActors = steps.filter((s) => s.type === "node").map((s) => s.actor);
+        const pathActors = steps.filter((s) => s.type === "node").map((s) => (s.kind === "agent" ? displayActor(s.actor) : s.actor));
         lanes.push({
           runId,
           startTs: first.ts,
@@ -2134,7 +2309,7 @@ ${MONITOR_MD_JS}
         nameEl.style.background = bg;
         nameEl.style.color = fg;
         nameEl.style.borderColor = bd;
-        nameEl.textContent = s.actor;
+        nameEl.textContent = s.kind === "agent" ? displayActor(s.actor) : s.actor;
         nameEl.style.cursor = "pointer";
         nameEl.title = "点击查看对应对话";
         nameEl.addEventListener("click", () => {
@@ -3115,7 +3290,7 @@ ${MONITOR_MD_JS}
         const lastMsg = (g.messages || []).slice().reverse().find((m) => (m.summary || m.content || "").trim());
         const snippet = document.createElement("div");
         snippet.className = "group-card-snippet";
-        snippet.textContent = lastMsg ? clipText(lastMsg.summary || lastMsg.content, 60) : (g.agents && g.agents.length ? g.agents.join(", ") : "暂无进展");
+        snippet.textContent = lastMsg ? clipText(lastMsg.summary || lastMsg.content, 60) : (g.agents && g.agents.length ? [...new Set(g.agents.map(displayActor))].join(", ") : "暂无进展");
 
         card.append(nameRow);
         if (!g.isUngrouped) {

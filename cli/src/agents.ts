@@ -4,17 +4,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
 import { normalizeGroupId, now, type AgentRow } from "./db.ts";
-import { parseBlueprintDoc, paths, readConfigContextFiles, type InstanceConfig } from "./instance.ts";
+import { parseBlueprintDoc, paths, readBlueprintGroupSpec, readConfigContextFiles, type InstanceConfig } from "./instance.ts";
 import type { TokenUsage } from "./llm.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
 export function loadProfiles(blueprintDir: string): Profile[] {
-  if (!existsSync(blueprintDir)) return [];
-  return readdirSync(blueprintDir)
-    .filter((f) => /^agent-[\w-]+\.md$/.test(f))
+  const agentsDir = join(blueprintDir, "agents");
+  if (!existsSync(agentsDir)) return [];
+  return readdirSync(agentsDir)
+    .filter((f) => /^[\w-]+\.md$/.test(f) && f !== "router.md")
     .sort()
     .map((f) => {
-      const parsed = parseBlueprintDoc(readFileSync(join(blueprintDir, f), "utf8"));
+      const parsed = parseBlueprintDoc(readFileSync(join(agentsDir, f), "utf8"));
       const text = parsed.body;
       const first = text.split("\n").find((l) => l.trim()) ?? "";
       const scope =
@@ -22,7 +23,7 @@ export function loadProfiles(blueprintDir: string): Profile[] {
           ? "global"
           : "group";
       return {
-        name: f.slice(6, -3),
+        name: f.slice(0, -3),
         text,
         brief: first.replace(/^#+\s*/, "").trim(),
         scope,
@@ -62,7 +63,7 @@ export class AgentManager {
 
   add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; model?: string | null; createdBy: string; groupId?: string | null }): AgentRow {
     const profile = this.profiles().find((p) => p.name === opts.profile);
-    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agent-${opts.profile}.md in blueprint dir)`);
+    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agents/${opts.profile}.md in blueprint dir)`);
     let name = opts.name;
     if (name) {
       if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid agent name: ${name}`);
@@ -137,10 +138,10 @@ export class AgentManager {
     }
   }
 
-  private resolveProfileContext(profile: Profile): { instanceContext: string; key: string } {
+  private resolveProfileContext(profile: Profile, groupTag?: string): { instanceContext: string; key: string } {
     const instPaths = paths(this.instance);
     const instanceContext = readConfigContextFiles(instPaths.configDir, profile.contextFiles ?? []);
-    const key = instanceContext ? `${profile.text}\n\0${instanceContext}` : profile.text;
+    const key = [profile.text, instanceContext, groupTag ?? ""].filter(Boolean).join("\n\0");
     return { instanceContext, key };
   }
 
@@ -151,13 +152,22 @@ export class AgentManager {
     const row = this.get(name);
     if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
     const profile = this.profiles().find((p) => p.name === row.profile);
-    if (!profile) throw new Error(`profile file missing: agent-${row.profile}.md`);
+    if (!profile) throw new Error(`profile file missing: agents/${row.profile}.md`);
     let proc = this.procs.get(name);
     const rt = this.resolveRuntime(row.profile);
     const nextCfgKey = this.configKey(rt);
     if (this.syncRowConfig(row, rt)) this.onChange("agents");
     const instPaths = paths(this.instance);
-    const { instanceContext, key: effectiveProfileText } = this.resolveProfileContext(profile);
+    const groupSpec = row.group_id ? readBlueprintGroupSpec(this.cfg().blueprint) : null;
+    const isGroupChat = !!row.group_id && !!groupSpec;
+    const userRole = groupSpec?.userRole?.trim() || "user";
+    const teammates = isGroupChat
+      ? this.profiles()
+          .filter((p) => p.name !== row.profile)
+          .map((p) => ({ name: p.name, brief: p.brief }))
+      : [];
+    const groupTag = isGroupChat ? `group:${userRole}:${teammates.map((t) => t.name).join(",")}` : "";
+    const { instanceContext, key: effectiveProfileText } = this.resolveProfileContext(profile, groupTag);
     const maxTurns = this.cfg().maxSessionTurns ?? 0;
     if (
       proc &&
@@ -203,7 +213,7 @@ export class AgentManager {
         throw e;
       }
       // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
-      text = `${agentBootstrap(name, profile.text, instanceContext || undefined)}\n\n# Task\n${message}`;
+      text = `${agentBootstrap(name, profile.text, instanceContext || undefined, isGroupChat ? { teammates, userRole } : null)}\n\n# Task\n${message}`;
     }
     this.touch(name);
     try {

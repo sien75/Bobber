@@ -16,7 +16,7 @@ Events such as cron schedules, webhooks, file changes, and streams wake up off-t
 ### 2. Structured results—glance at a board instead of chat logs
 Agents write structured output into the app's own SQLite tables, and your custom `index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
 
-An app is a plain-language blueprint (`ROUTER.md` + optional `SUPER.md` + `agent-*.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
+An app is a plain-language blueprint (`router.md` + optional `super.md` + `agents/*.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
 
 ---
 
@@ -105,7 +105,7 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 
 ![Bobber Architecture](plans/architecture-en.jpg)
 
-1. **Blueprint defines the app**: write `ROUTER.md` (router rules, optional `SUPER.md` for supervisor/triage policies), `agent-<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
+1. **Blueprint defines the app**: write `router.md` (router rules, optional `super.md` for supervisor/triage policies), `agents/<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Two-tier routing (`Router & Super`)**: **Router** (fast model) decides which agent handles the next step; if unsure, it escalates to **Super** (strong model). A round ends at `stop`.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `config.example/`), while per-instance `config/`, `state/`, `files/`, SQLite, and logs live in `~/.bobber/instances/<name>/` and are read live by your blueprint's `index.html` frontend via `window.bobber`.

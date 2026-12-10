@@ -63,7 +63,7 @@ test("sql guard", () => {
 });
 
 test("env file", async () => {
-  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { loadEnvFile } = await import("../src/instance.ts");
@@ -104,7 +104,7 @@ test("stream line parsing and spec validation", () => {
 });
 
 test("engine coalesces concurrent cold-start new:<profile> and propagates run_id", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
@@ -113,8 +113,8 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-coalesce-"));
   try {
-    writeFileSync(join(dir, "ROUTER.md"), "Route inbound events to worker.");
-    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -244,7 +244,7 @@ test("decision protocol resolution and jev/google REST adapters", async () => {
 });
 
 test("engine router uses decisionModel and escalates on low confidence", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
@@ -253,8 +253,8 @@ test("engine router uses decisionModel and escalates on low confidence", async (
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-decision-"));
   try {
-    writeFileSync(join(dir, "ROUTER.md"), "Route inbound events to worker.");
-    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -330,7 +330,7 @@ test("engine router uses decisionModel and escalates on low confidence", async (
   }
 });
 
-test("createInstance requires ROUTER.md and does not fall back to sop.md", async () => {
+test("createInstance requires router.md and does not fall back to sop.md", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -342,7 +342,7 @@ test("createInstance requires ROUTER.md and does not fall back to sop.md", async
   try {
     mkdirSync(bpDir, { recursive: true });
     writeFileSync(join(bpDir, "sop.md"), "Legacy SOP");
-    expect(() => createInstance("no-router-1", bpDir)).toThrow(/no ROUTER\.md/);
+    expect(() => createInstance("no-router-1", bpDir)).toThrow(/no router\.md/);
   } finally {
     if (prev === undefined) delete process.env.BOBBER_HOME;
     else process.env.BOBBER_HOME = prev;
@@ -361,7 +361,7 @@ test("createInstance creates config/ and state/ and copies config.example", asyn
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(join(bpDir, "config.example"), { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route events.");
+    writeFileSync(join(bpDir, "router.md"), "Route events.");
     writeFileSync(join(bpDir, "config.example", "me.txt"), "alice\n");
     const cfg = createInstance("bp-1", bpDir);
     const p = paths("bp-1");
@@ -378,7 +378,7 @@ test("createInstance creates config/ and state/ and copies config.example", asyn
 });
 
 test("router receives only Current run with full untruncated content", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { openDb } = await import("../src/db.ts");
@@ -387,8 +387,8 @@ test("router receives only Current run with full untruncated content", async () 
   const { Engine } = await import("../src/engine.ts");
   const dir = mkdtempSync(join(tmpdir(), "bobber-router-scope-"));
   try {
-    writeFileSync(join(dir, "ROUTER.md"), "Route events.");
-    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "router.md"), "Route events.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -451,7 +451,7 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Demo blueprint brief\n");
+    writeFileSync(join(bpDir, "router.md"), "Demo blueprint brief\n");
 
     const demoDir = join(home, "instances", "demo");
     mkdirSync(demoDir, { recursive: true });
@@ -471,8 +471,8 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
     expect(indexRes.status).toBe(200);
     const indexHtml = await indexRes.text();
     expect(indexHtml).toContain("--bg: #ffffff");
-    expect(indexHtml).toContain('href="/instance/demo/" target="_blank" rel="noopener noreferrer"');
-    expect(indexHtml).toContain('<a class="btn" href="/monitor/demo">运行时监控</a>');
+    expect(indexHtml).toContain('<a class="card-enter" href="/monitor/demo" title="进入运行时" aria-label="进入运行时">→</a>');
+    expect(indexHtml).not.toContain('运行时监控');
     expect(indexHtml).toContain("broken");
 
     const redirRes = await fetch(`${base}/instance/demo`, { redirect: "manual" });
@@ -489,8 +489,11 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
     expect(monRes.status).toBe(200);
     const monHtml = await monRes.text();
     expect(monHtml).toContain("--bg: #ffffff");
+    expect(monHtml).toContain("<title>运行时 · demo · :17500</title>");
     expect(monHtml).toContain("demo");
     expect(monHtml).toContain('href="/instance/demo/"');
+    expect(monHtml).toContain('id="enter-group-btn"');
+    expect(monHtml).toContain("inspectorSubEl.textContent = subMeta;");
 
     const missingMonRes = await fetch(`${base}/monitor/nope`);
     expect(missingMonRes.status).toBe(404);
@@ -520,7 +523,7 @@ test("monitor: live sequences and gateway routes", async () => {
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Monitor test blueprint.\n");
+    writeFileSync(join(bpDir, "router.md"), "Monitor test blueprint.\n");
     createInstance("mon-1", bpDir, { port: 17891 });
 
     // Seed SQLite messages with two grouped runs (req-1, req-2) and one ungrouped run
@@ -608,7 +611,7 @@ test("monitor: live sequences and gateway routes", async () => {
 
 test("execution groups: migration, super group assignment, router reverse-inheritance, isolation, global scope, triggers, and retire_group", async () => {
   const { Database } = await import("bun:sqlite");
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
@@ -634,9 +637,9 @@ test("execution groups: migration, super group assignment, router reverse-inheri
     migratedDb.close();
 
     // 2. Engine group lifecycle
-    writeFileSync(join(dir, "ROUTER.md"), "Route dev tasks by execution group.");
-    writeFileSync(join(dir, "agent-dev.md"), "Developer: implements features.");
-    writeFileSync(join(dir, "agent-triage.md"), "scope: global\nTriage: shared intake agent.");
+    writeFileSync(join(dir, "router.md"), "Route dev tasks by execution group.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "dev.md"), "Developer: implements features.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "triage.md"), "scope: global\nTriage: shared intake agent.");
 
     const db = openDb(":memory:");
     const agents = new AgentManager(
@@ -769,15 +772,15 @@ test("execution groups: migration, super group assignment, router reverse-inheri
 });
 
 test("AgentManager.add applies agentProfiles precedence over agentDefaults", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-prof-cfg-"));
   try {
-    writeFileSync(join(dir, "agent-dev.md"), "Developer.");
-    writeFileSync(join(dir, "agent-pm.md"), "PM.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "dev.md"), "Developer.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "pm.md"), "PM.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -813,7 +816,7 @@ test("AgentManager.add applies agentProfiles precedence over agentDefaults", asy
 });
 
 test("AcpAgent resets prompt timeout on session/update activity and times out on inactivity", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AcpAgent } = await import("../src/acp.ts");
@@ -971,7 +974,7 @@ test("splitSummaryAndContent separates summary and content", () => {
 });
 
 test("engine stores separate summary and content for inbound emit and agent reply while router sees both", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
@@ -980,8 +983,8 @@ test("engine stores separate summary and content for inbound emit and agent repl
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-summary-engine-"));
   try {
-    writeFileSync(join(dir, "ROUTER.md"), "1. Inbound -> worker\n2. Worker done -> stop");
-    writeFileSync(join(dir, "agent-worker.md"), "Worker profile");
+    writeFileSync(join(dir, "router.md"), "1. Inbound -> worker\n2. Worker done -> stop");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker profile");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -1049,7 +1052,7 @@ test("monitor HTML prioritizes summary, dims secondary content, and wraps overfl
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route events.");
+    writeFileSync(join(bpDir, "router.md"), "Route events.");
     createInstance("demo", bpDir);
     openDb(paths("demo").db).close();
 
@@ -1092,8 +1095,8 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route tasks.");
-    writeFileSync(join(bpDir, "agent-worker.md"), "# Worker\nDo work.");
+    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
+    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "worker.md"), "# Worker\nDo work.");
     createInstance("tok-demo", bpDir);
 
     const db = openDb(paths("tok-demo").db);
@@ -1176,7 +1179,7 @@ test("monitor folders: create, rename, reorder, move group, and delete", async (
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route tasks.");
+    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
     createInstance("fold-demo", bpDir);
     const db = openDb(paths("fold-demo").db);
     db.run(`INSERT INTO messages (ts, "from", "to", content, run_id, group_id) VALUES (?, 'user:cli', 'router', 'hi', 1, 'g-a')`, ["2026-12-03T10:00:00Z"]);
@@ -1218,8 +1221,8 @@ test("AgentManager.reloadProfiles syncs active agents and restarts idle procs on
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route tasks.");
-    writeFileSync(join(bpDir, "agent-dev.md"), "Developer.");
+    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
+    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "dev.md"), "Developer.");
     createInstance("reload-cfg-demo", bpDir);
 
     const mockServer = join(home, "mock-acp.ts");
@@ -1310,7 +1313,7 @@ rl.on("line", (line) => {
 });
 
 test("loadEnvFile respects override option", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { loadEnvFile } = await import("../src/instance.ts");
@@ -1453,7 +1456,7 @@ test("engine.closeOrphanedRuns closes interrupted runs and is idempotent", async
 });
 
 
-test("ROUTER.md + SUPER.md split, instanceContext isolation, and super cross-run isolation", async () => {
+test("router.md + super.md split, instanceContext isolation, and super cross-run isolation", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -1468,9 +1471,9 @@ test("ROUTER.md + SUPER.md split, instanceContext isolation, and super cross-run
   try {
     mkdirSync(bpDir, { recursive: true });
     mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Brief line.\nRoute strictly by current run.");
-    writeFileSync(join(bpDir, "SUPER.md"), "---\ncontext:\n  - context.md\n  - missing.md\n---\nSUPER_ONLY_POLICY_TOKEN");
-    writeFileSync(join(bpDir, "agent-pm.md"), "PM role.");
+    writeFileSync(join(bpDir, "router.md"), "Brief line.\nRoute strictly by current run.");
+    writeFileSync(join(bpDir, "super.md"), "---\ncontext:\n  - context.md\n  - missing.md\n---\nSUPER_ONLY_POLICY_TOKEN");
+    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "pm.md"), "PM role.");
     writeFileSync(join(cfgDir, "context.md"), "PRIVATE_CONTEXT_TOKEN");
     writeFileSync(join(cfgDir, "unreferenced.md"), "UNREFERENCED_SECRET_TOKEN");
 
@@ -1536,8 +1539,9 @@ test("frontmatter context declaration: parseBlueprintDoc, readConfigContextFiles
     writeFileSync(join(home, "outside.txt"), "OUTSIDE_SECRET");
     writeFileSync(join(cfgDir, "repos.md"), "REPO_LIST_TOKEN");
     writeFileSync(join(cfgDir, "envs.md"), "ENV_LIST_TOKEN");
+    mkdirSync(join(bpDir, "agents"), { recursive: true });
     writeFileSync(
-      join(bpDir, "agent-dev.md"),
+      join(bpDir, "agents", "dev.md"),
       "---\nscope: global\ncontext: [repos.md, ../outside.txt, envs.md]\n---\nDeveloper brief line.\n\nBody text.",
     );
 
@@ -1578,9 +1582,9 @@ test("bubble triage: stage, merge, closeOrphanedRuns exclusion, resolveBubble wa
   const bpDir = join(home, "bp");
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Route.");
-    writeFileSync(join(bpDir, "SUPER.md"), "Triage.");
-    writeFileSync(join(bpDir, "agent-pm.md"), "PM role.");
+    writeFileSync(join(bpDir, "router.md"), "Route.");
+    writeFileSync(join(bpDir, "super.md"), "Triage.");
+    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "pm.md"), "PM role.");
 
     const db = openDb(":memory:");
     createGroup(db, { id: "g-alpha", title: "Alpha Req" });
@@ -1666,7 +1670,7 @@ test("gateway monitor APIs: group CRUD, bubble resolution, and 62:38 workspace U
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "ROUTER.md"), "Golden monitor test.\n");
+    writeFileSync(join(bpDir, "router.md"), "Golden monitor test.\n");
     createInstance("mon-v2", bpDir, { port: 17899 });
 
     const db = openDb(paths("mon-v2").db);
@@ -1715,7 +1719,7 @@ test("gateway monitor APIs: group CRUD, bubble resolution, and 62:38 workspace U
 });
 
 test("engine without a decision router sends every hop straight to super", async () => {
-  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { AgentManager } = await import("../src/agents.ts");
@@ -1723,8 +1727,8 @@ test("engine without a decision router sends every hop straight to super", async
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-routerless-"));
   try {
-    writeFileSync(join(dir, "ROUTER.md"), "Route inbound events to worker.");
-    writeFileSync(join(dir, "agent-worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
+    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -1751,6 +1755,205 @@ test("engine without a decision router sends every hop straight to super", async
     const rows = db.query(`SELECT "from", "to" FROM messages WHERE run_id = ? ORDER BY id`).all(id) as any[];
     expect(rows.some((r) => r.from === "router" && r.to === "super")).toBe(false);
     expect(rows[rows.length - 1].to).toBe("stop");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLIENT_JS exposes groupId, folderId, and workspace API", async () => {
+  const { CLIENT_JS } = await import("../src/frontend-client.ts");
+  expect(CLIENT_JS).toContain("groupId,");
+  expect(CLIENT_JS).toContain("folderId,");
+  expect(CLIENT_JS).toContain('call("workspace.ls"');
+  expect(CLIENT_JS).toContain('call("workspace.read"');
+  expect(CLIENT_JS).toContain("/__bobber/workspace/");
+});
+
+test("safeWorkspacePath allows workspace files and blocks traversal or symlink escape", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { safeWorkspacePath } = await import("../src/daemon.ts");
+
+  const root = mkdtempSync(join(tmpdir(), "bobber-ws-"));
+  const outside = mkdtempSync(join(tmpdir(), "bobber-out-"));
+  try {
+    const ws = join(root, "workspace");
+    mkdirSync(join(ws, "groups", "g1"), { recursive: true });
+    writeFileSync(join(ws, "groups", "g1", "state.json"), '{"ok":true}');
+    writeFileSync(join(outside, "secret.txt"), "secret");
+    symlinkSync(join(outside, "secret.txt"), join(ws, "leak.txt"));
+
+    expect(safeWorkspacePath(ws, "groups/g1/state.json")).toBe(realpathSync(join(ws, "groups", "g1", "state.json")));
+    expect(safeWorkspacePath(ws, "../secret.txt")).toBeNull();
+    expect(safeWorkspacePath(ws, "groups/../../secret.txt")).toBeNull();
+    expect(safeWorkspacePath(ws, "leak.txt")).toBeNull();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("agents/router.md parsing, group-internal @role routing, teammate handoff, fallback, and max_turns", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { openDb } = await import("../src/db.ts");
+  const { readBlueprintGroupSpec } = await import("../src/instance.ts");
+  const { AgentManager, loadProfiles } = await import("../src/agents.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const { agentBootstrap, stripAgentSuffix } = await import("../src/prompts.ts");
+
+  expect(stripAgentSuffix("agent:pm-16")).toBe("pm");
+  expect(stripAgentSuffix("dev-7")).toBe("dev");
+  expect(stripAgentSuffix("user:monitor")).toBe("user:monitor");
+
+  const groupBoot = agentBootstrap("pm-1", "PM role.", undefined, {
+    teammates: [{ name: "dev", brief: "Dev role." }],
+    userRole: "pd",
+  });
+  expect(groupBoot).not.toContain("two-part");
+  expect(groupBoot).not.toContain("# Group Chat Guidelines");
+  expect(groupBoot).toContain("# Teammates");
+  expect(groupBoot).toContain("- @dev: Dev role.");
+  expect(groupBoot).toContain("- @pd [human]:");
+  expect(groupBoot).toContain("Do NOT output `[summary]`");
+  expect(groupBoot).toContain("<= 50 chars");
+  expect(groupBoot).toContain("@pd");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-group-md-"));
+  try {
+    writeFileSync(join(dir, "router.md"), "Ungrouped goes to super.");
+    mkdirSync(join(dir, "agents"), { recursive: true });
+    writeFileSync(
+      join(dir, "agents", "router.md"),
+      "---\nuser_role: pd\nfallback: arch\ntrigger_fallback: pmo\nmax_turns: 4\n---\n# Group Rules\n1. @dev -> dev\n2. fallback -> arch",
+    );
+    writeFileSync(join(dir, "agents", "arch.md"), "Arch role.");
+    writeFileSync(join(dir, "agents", "pmo.md"), "PMO role.");
+    writeFileSync(join(dir, "agents", "dev.md"), "Dev role.");
+
+    expect(loadProfiles(dir).map((p) => p.name)).toEqual(["arch", "dev", "pmo"]);
+
+    const spec = readBlueprintGroupSpec(dir);
+    expect(spec).not.toBeNull();
+    expect(spec?.userRole).toBe("pd");
+    expect(spec?.fallback).toBe("arch");
+    expect(spec?.triggerFallback).toBe("pmo");
+    expect(spec?.maxTurns).toBe(4);
+    expect(spec?.body).toContain("# Group Rules");
+
+    const db = openDb(":memory:");
+    const cfg = { blueprint: dir, port: 7899, agentDefaults: { cmd: "mock", cwd: dir } };
+    const mgr = new AgentManager(db, "test", () => cfg, () => join(dir, "a.log"), () => {});
+    const dispatched: { agent: string; msg: string }[] = [];
+    let devReplyCount = 0;
+    mgr.prompt = async (name: string, msg: string) => {
+      dispatched.push({ agent: name, msg });
+      if (name.startsWith("dev-")) {
+        devReplyCount++;
+        if (devReplyCount === 1) {
+          return "Fixed it, @pd please confirm.";
+        }
+        return "Still working";
+      }
+      return "Confirmed!";
+    };
+    const triggers = new TriggerRunner(db, () => {}, () => {});
+
+    const decisionCalls: { state: string; choices: string[] }[] = [];
+    let mode: "mention-handoff" | "low-conf-user" | "low-conf-trigger" | "low-conf-agent" | "ping-pong" = "mention-handoff";
+    const engine = new Engine(
+      db,
+      mgr,
+      triggers,
+      () => dir,
+      () => {},
+      () => {},
+      async () => '{"to":"stop","message":"","reason":"unused"}',
+      async (state, _instr, criteria) => {
+        decisionCalls.push({ state, choices: Object.keys(criteria) });
+        if (mode === "mention-handoff") {
+          const cur = state.split("# Current run")[1] || "";
+          if (cur.includes("Fixed it, @pd") || cur.includes("Confirmed!")) {
+            return { choice: "pd", probability: 0.94, confidence: 0.94, probabilities: { pd: 0.94 } };
+          }
+          if (cur.includes("@arch check login bug")) {
+            return { choice: "arch", probability: 0.94, confidence: 0.94, probabilities: { arch: 0.94 } };
+          }
+          return { choice: "dev", probability: 0.93, confidence: 0.93, probabilities: { dev: 0.93 } };
+        }
+        if (mode === "low-conf-user" || mode === "low-conf-trigger") {
+          return { choice: "dev", probability: 0.3, confidence: 0.2, probabilities: { dev: 0.3 } };
+        }
+        if (mode === "low-conf-agent") {
+          const cur = state.split("# Current run")[1] || "";
+          if (cur.includes("Still working")) {
+            return { choice: "arch", probability: 0.3, confidence: 0.2, probabilities: { arch: 0.3 } };
+          }
+          return { choice: "dev", probability: 0.9, confidence: 0.9, probabilities: { dev: 0.9 } };
+        }
+        // ping-pong: always pick dev to test max_turns=4
+        return { choice: "dev", probability: 0.9, confidence: 0.9, probabilities: { dev: 0.9 } };
+      },
+    );
+
+    // 1) @pd chats with @arch first, then mentions @dev -> dev receives unread catch-up from @pd and @arch
+    engine.emit("user:monitor", "@arch check login bug", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.map((d) => d.agent)).toEqual(["arch-1"]);
+
+    dispatched.length = 0;
+    engine.emit("user:monitor", "@dev please check this", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.map((d) => d.agent)).toEqual(["dev-1"]);
+    expect(dispatched[0]!.msg).toContain("# Unread group messages since your last turn");
+    expect(dispatched[0]!.msg).toContain("@pd: @arch check login bug");
+    expect(dispatched[0]!.msg).toContain("@arch: Confirmed!");
+    expect(dispatched[0]!.msg).not.toContain("user:monitor");
+    expect(dispatched[0]!.msg).not.toContain("arch-1");
+    expect(dispatched[0]!.msg).toContain("from=@pd");
+    expect(decisionCalls[0]!.choices).toEqual(["arch", "dev", "pmo", "pd", "stop"]);
+    expect(decisionCalls[0]!.state).toContain("# Group Rules");
+    const lastMsg = db.query(`SELECT "to" FROM messages ORDER BY id DESC LIMIT 1`).get() as { to: string };
+    expect(lastMsg.to).toBe("user");
+    expect(engine.closeOrphanedRuns()).toEqual([]);
+
+    // Next turn for @dev after it replied does NOT repeat already-seen messages
+    dispatched.length = 0;
+    engine.emit("user:monitor", "@dev one more check", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched[0]!.msg).not.toContain("@arch check login bug");
+
+    // 2) Low confidence on @pd message falls back to `fallback: arch`
+    dispatched.length = 0;
+    mode = "low-conf-user";
+    engine.emit("user:monitor", "ambiguous message", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.map((d) => d.agent)).toEqual(["arch-1"]);
+
+    // 3) Low confidence on trigger:* falls back to `trigger_fallback: pmo`
+    dispatched.length = 0;
+    mode = "low-conf-trigger";
+    engine.emit("trigger:dws-group", "some external chat", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.map((d) => d.agent)).toEqual(["pmo-1"]);
+
+    // 4) Low confidence after agent reply stops instead of bouncing
+    dispatched.length = 0;
+    mode = "low-conf-agent";
+    engine.emit("user:monitor", "@dev run again", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.map((d) => d.agent)).toEqual(["dev-1"]);
+
+    // 5) max_turns: 4 stops infinite ping-pong
+    dispatched.length = 0;
+    mode = "ping-pong";
+    engine.emit("user:monitor", "loop test", { groupId: "g-1" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.length).toBe(4);
+    db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

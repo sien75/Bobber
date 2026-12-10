@@ -45,8 +45,16 @@ export const CLIENT_JS = `(() => {
     });
   }
 
+  const qs = new URLSearchParams(location.search);
+  const groupId = qs.get("group") || null;
+  const folderId = qs.get("folder") || null;
+
   window.bobber = {
     ready,
+    /** Group ID from ?group= query parameter, or null. */
+    groupId,
+    /** Folder ID from ?folder= query parameter, or null. */
+    folderId,
     /** Read/write tables. Built-in tables (agents, messages, triggers) are read-only. */
     sql: (sql, params) => call("sql", { sql, params: params || [] }),
     /** Send text to the router as a user:fe event. Optional opts: { group }. */
@@ -56,6 +64,12 @@ export const CLIENT_JS = `(() => {
     off: (type, cb) => { listeners[type] = (listeners[type] || []).filter((f) => f !== cb); },
     /** URL for a file stored with "bobber file put". */
     fileUrl: (path) => basePath + "/__bobber/files/" + String(path).replace(/^\\/?files\\//, "").split("/").map(encodeURIComponent).join("/"),
+    /** Read-only access to files inside the instance's workspace/ directory. */
+    workspace: {
+      ls: (path = "") => call("workspace.ls", { path }),
+      read: (path) => call("workspace.read", { path }),
+      url: (path) => basePath + "/__bobber/workspace/" + String(path).replace(/^\\/+/, "").split("/").map(encodeURIComponent).join("/"),
+    },
   };
   connect();
 })();

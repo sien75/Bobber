@@ -88,6 +88,10 @@ export interface BlueprintDoc {
   body: string;
   contextFiles: string[];
   scope?: "group" | "global";
+  fallback?: string;
+  triggerFallback?: string;
+  userRole?: string;
+  maxTurns?: number;
 }
 
 function unquote(v: string): string {
@@ -107,6 +111,10 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   const body = raw.slice(m[0].length).trim();
   const contextFiles: string[] = [];
   let scope: "group" | "global" | undefined;
+  let fallback: string | undefined;
+  let triggerFallback: string | undefined;
+  let userRole: string | undefined;
+  let maxTurns: number | undefined;
   let inContext = false;
 
   for (const rawLine of fm.split(/\r?\n/)) {
@@ -144,14 +152,34 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
     } else if (key === "scope") {
       const s = unquote(val).toLowerCase();
       if (s === "global" || s === "group") scope = s;
+    } else if (key === "fallback") {
+      const fb = unquote(val);
+      if (fb) fallback = fb;
+    } else if (key === "trigger_fallback" || key === "triggerFallback") {
+      const tfb = unquote(val);
+      if (tfb) triggerFallback = tfb;
+    } else if (key === "user_role" || key === "userRole") {
+      const ur = unquote(val);
+      if (ur) userRole = ur;
+    } else if (key === "max_turns" || key === "maxTurns") {
+      const n = Number(unquote(val));
+      if (Number.isInteger(n) && n > 0) maxTurns = n;
     }
   }
 
-  return { body, contextFiles, scope };
+  return {
+    body,
+    contextFiles,
+    scope,
+    ...(fallback ? { fallback } : {}),
+    ...(triggerFallback ? { triggerFallback } : {}),
+    ...(userRole ? { userRole } : {}),
+    ...(maxTurns ? { maxTurns } : {}),
+  };
 }
 
 export function readBlueprintRouterDoc(blueprintDir: string): string {
-  const p = join(blueprintDir, "ROUTER.md");
+  const p = join(blueprintDir, "router.md");
   return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")).body : "";
 }
 
@@ -162,12 +190,17 @@ export function readBlueprintBrief(blueprintDir: string): string {
 }
 
 export function readBlueprintSuperSpec(blueprintDir: string): BlueprintDoc {
-  const p = join(blueprintDir, "SUPER.md");
+  const p = join(blueprintDir, "super.md");
   return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : { body: "", contextFiles: [] };
 }
 
 export function readBlueprintSuperDoc(blueprintDir: string): string {
   return readBlueprintSuperSpec(blueprintDir).body;
+}
+
+export function readBlueprintGroupSpec(blueprintDir: string): BlueprintDoc | null {
+  const p = join(blueprintDir, "agents", "router.md");
+  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : null;
 }
 
 /** Read declared relative files from $BOBBER_CONFIG_DIR safely within configDir and budget. */
@@ -206,8 +239,8 @@ export function createInstance(
   const p = paths(name);
   if (existsSync(p.config)) throw new Error(`instance already exists: ${name}`);
   const blueprintDir = resolve(blueprint);
-  if (!existsSync(join(blueprintDir, "ROUTER.md"))) {
-    throw new Error(`no ROUTER.md in ${blueprintDir}`);
+  if (!existsSync(join(blueprintDir, "router.md"))) {
+    throw new Error(`no router.md in ${blueprintDir}`);
   }
   mkdirSync(p.files, { recursive: true });
   mkdirSync(p.logs, { recursive: true });

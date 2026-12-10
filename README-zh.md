@@ -16,7 +16,7 @@ English version: [README.md](README.md)
 ### 2. 结果进表，看看板不翻聊天记录
 agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `index.html` 看板实时读表展示。状态与结论集中在一页里，不用再去翻聊天记录拼凑上下文。
 
-一个应用就是一份用大白话写成的蓝图（`ROUTER.md` + 可选 `SUPER.md` + `agent-*.md` + `index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
+一个应用就是一份用大白话写成的蓝图（`router.md` + 可选 `super.md` + `agents/*.md` + `index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
 
 ---
 
@@ -105,7 +105,7 @@ EOF
 
 ![Bobber 架构图](plans/architecture.jpg)
 
-1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `ROUTER.md`（路由规则，可选 `SUPER.md` 定义主管/分拣策略）、`agent-<角色>.md`（角色职责）和 `index.html`（纯展示前端界面）。
+1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `router.md`（路由规则，可选 `super.md` 定义主管/分拣策略）、`agents/<角色>.md`（角色职责）和 `index.html`（纯展示前端界面）。
 2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）以及跨实例 `bobber emit`。
 3. **两级调度（Router & Super）**：事件先交给 **Router**（轻量模型）判断下一步给谁；拿不准就升级给 **Super**（强模型）；本轮结束于 `stop`。
 4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `config.example/`），每个实例自己的 `config/`、`state/`、`files/`、SQLite 与日志都存放在 `~/.bobber/instances/<name>/`，蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读表展示。

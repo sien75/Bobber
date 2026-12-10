@@ -5,7 +5,7 @@ description: bobber 技能的中文翻译版，仅供人阅读参考，不安装
 
 # Bobber
 
-Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`ROUTER.md`、可选 `SUPER.md`、`agent-*.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），先交给调度器（**router**，拿不准再升级给 **super**）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
+Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`router.md`、可选 `super.md`、`agents/*.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），先交给调度器（**router**，拿不准再升级给 **super**）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
 
 先确认你当前的角色：
 - **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
@@ -22,6 +22,7 @@ Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用�
    ```
 2. **已运行直接复用**：若目标实例已是 `"status": "up"`，直接通过 `bobber sql ... --instance <name>` 或 `bobber emit ... --instance <name>` 交互，优先使用 `gatewayUrl`（`http://127.0.0.1:<gwPort>/instance/<name>/`），不要盲目重启或重复新建实例。
 3. **未运行再启动**：
+   - 在创建、启动、运维或修改任何蓝图/实例之前，**先阅读该蓝图目录下的 `README.md`（以及 `config.example/README.md`，若有）**，确保不遗漏前置依赖、`$BOBBER_CONFIG_DIR` 个人配置或必需触发器（如 `bobber-dws`）。
    - 若实例存在但为 `"status": "down"`，执行 `bobber up <name>`（会自动拉起统一网关）。
    - 若仅网关未启动，执行 `bobber gateway up`（支持 `bobber gateway [up|down|status] [--port <n>]`）。
    - 只有确认没有匹配的现有实例时，才执行 `bobber create`。
@@ -119,12 +120,12 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 实例级覆盖写在 `config.json` 里：agent 档案覆盖默认值，命令行显式参数优先级最高。修改后重载实例即可，空闲的 agent 会自动重启并使用新配置，无需退役（正在运行任务的 agent 在下次空闲重载时生效）。
 
 示例：
-- 蓝图：`README.md`、`ROUTER.md`、`SUPER.md`（可选）、`agent-*.md`、`index.html`、`scripts/`、`config.example/`
+- 蓝图：`README.md`、`router.md`、`super.md`（可选）、`agents/*.md`、`index.html`、`scripts/`、`config.example/`
 - 实例（`~/.bobber/instances/<name>/`）：`config/`（`$BOBBER_CONFIG_DIR`）、`state/`（`$BOBBER_STATE_DIR`）、`workspace/`、`config.json`、`bobber.sqlite`、`files/`、`logs/`
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
 
 ### 1. 动手前先对齐架构
-先定下两件事，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`ROUTER.md`、`SUPER.md`、`agent-worker.md`、`index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
+先定下两件事，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`router.md`、`super.md`、`agents/worker.md`、`index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
 
 1. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
 2. 终止与输出：明确停止条件和结果落盘位置，可以是 SQLite 表、页面或外部通知。
@@ -136,16 +137,16 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 待归类气泡：`"to": "bubble"`，带 `bubble_title`、Top-3 `candidates`、`suggested_profile`、`merge_bubble`；人在 `/monitor/<name>` 关联后唤醒 `user:triage → router`，并记录滚动 `triage_decisions`
 - 退役执行组：`"retire_group": ["<id>"]`
 
-### 2. 编写 `ROUTER.md`（与可选 `SUPER.md`）
-`ROUTER.md` 只是一张纯 if/else 的下一跳规则表，不写业务逻辑或 SQL，一轮做完立即停止。它的第 1 行是 `bobber ls` 展示的实例简介。
+### 2. 编写 `router.md`（与可选 `super.md`）
+`router.md` 只是一张纯 if/else 的下一跳规则表，不写业务逻辑或 SQL，一轮做完立即停止。它的第 1 行是 `bobber ls` 展示的实例简介。
 
-`SUPER.md` 可选，用来定义主管分拣（停止、归类气泡或派发）与退役规则。`super` 会读取 `SUPER.md`、`ROUTER.md`、活跃组、待归类气泡、近期分拣决策和个人上下文文件，以及当前这一轮的消息。已归组时，router 和 `super` 还会额外看到该组最近 20 条消息；未归组时只看当前这一轮，不带历史，防止跨组串台。
+`super.md` 可选，用来定义主管分拣（停止、归类气泡或派发）与退役规则。`super` 会读取 `super.md`、`router.md`、活跃组、待归类气泡、近期分拣决策和个人上下文文件，以及当前这一轮的消息。已归组时，router 和 `super` 还会额外看到该组最近 20 条消息；未归组时只看当前这一轮，不带历史，防止跨组串台。
 
 示例：
 - 路由下一跳：`<agent>`、`new:<profile>`、`stop`、`super`
-- `super` 读取的上下文文件：在 `SUPER.md` 顶部 YAML frontmatter 中用 `context: [...]` 声明（从 `$BOBBER_CONFIG_DIR` 按需注入）
+- `super` 读取的上下文文件：在 `super.md` 顶部 YAML frontmatter 中用 `context: [...]` 声明（从 `$BOBBER_CONFIG_DIR` 按需注入）
 
-### 3. 编写 `agent-<角色>.md`
+### 3. 编写 `agents/<角色>.md`
 第 1 行（可选 YAML frontmatter 之后）是一句话角色简介：Router 只看这一行，每个 agent 只看自己的角色文件。如需在 session 启动时自动注入 `$BOBBER_CONFIG_DIR` 下的配置/词典，同样可在顶部 frontmatter 中声明 `context: [...]`。正文写操作步骤、缺表时建表，并且先查后写（写入前先检查已有的活跃记录）。大文件走文件存储，跨实例转发走 emit。回复末尾附一行简短摘要（不超过 100 字）。
 
 示例：
@@ -158,7 +159,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 页面通过注入的 `window.bobber` 访问所有数据。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
 
 示例：
-- 接口：`bobber.ready`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`
+- 接口：`bobber.ready`、`bobber.groupId`、`bobber.folderId`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`、`bobber.workspace.ls(dir)`、`bobber.workspace.read(path)`、`bobber.workspace.url(path)`
 - 禁止：在 `render()` 或 `bobber.on("table", ...)` 里 `CREATE TABLE`
 
 ### 5. 挂载触发器、同步文档与冒烟验证

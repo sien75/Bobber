@@ -1,5 +1,21 @@
 // Prompt templates for router, super and agents. All plain text; only router/super output is JSON.
 
+export function groupRouterDecisionInstructions(userRole = "user"): string {
+  const role = userRole.trim() || "user";
+  return (
+    "You are the group-chat router. Follow # Group Rules and inspect # Current run first. " +
+    `If the latest message explicitly mentions @<role>, pick that <role> (or "${role}" if @${role}). ` +
+    "Otherwise pick the best <role> by semantics from # Team members. " +
+    `Pick "${role}" when handing off to the human (question answered, asking for approval, or reporting completion). ` +
+    'Pick "stop" when silently done with no human attention needed (e.g. background note logged).'
+  );
+}
+
+export function stripAgentSuffix(actor: string): string {
+  const s = actor.startsWith("agent:") ? actor.slice(6) : actor;
+  const m = /^([a-zA-Z][\w-]*)-\d+$/.exec(s);
+  return m ? m[1]! : s;
+}
 export const ROUTER_DECISION_INSTRUCTIONS =
   "You are the router (dispatcher). Follow the # Router Rules if/else rules and check # Current run first. " +
   "Pick ONE next target: reuse a running agent or create new:<profile> for an unhandled inbound event; " +
@@ -74,6 +90,39 @@ ${running}
 ${profiles}
 ${groupSection}
 ${runHeader}
+${formatHistory(args.currentRun)}`;
+}
+
+export function groupRouterInput(args: {
+  groupDoc: string;
+  groupId: string;
+  groupTitle?: string;
+  userRole?: string;
+  profiles: Profile[];
+  activeProfiles: Set<string>;
+  hop: number;
+  runId: number;
+  groupContext?: HistoryLine[];
+  currentRun: HistoryLine[];
+}): string {
+  const role = args.userRole?.trim() || "user";
+  const members = [
+    ...args.profiles.map((p) => `- @${p.name} [${args.activeProfiles.has(p.name) ? "online" : "standby"}]: ${p.brief}`),
+    `- @${role} [human]: The human owner/requester`,
+  ].join("\n");
+  const titlePart = args.groupTitle && args.groupTitle !== args.groupId ? ` ("${args.groupTitle}")` : "";
+  const ctxSection =
+    args.groupContext?.length ? `\n# Recent group chat\n${formatHistory(args.groupContext)}\n` : "";
+  return `# Group Rules
+${args.groupDoc}
+
+# Group
+${args.groupId}${titlePart}
+
+# Team members
+${members}
+${ctxSection}
+# Current run (run_id=${args.runId}, hop=${args.hop})
 ${formatHistory(args.currentRun)}`;
 }
 
@@ -179,35 +228,67 @@ export function routerDispatchPrompt(
   runId: number,
   inbound?: { id: number; from: string; content: string } | null,
   groupId?: string | null,
+  userRole?: string,
+  unreadHistory?: HistoryLine[],
 ): string {
   if (!inbound) {
     return 'It is your turn. Check recent messages via `bobber sql \'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10\'` and handle what your role is responsible for.';
   }
   const groupPart = groupId ? `, group_id=${groupId}` : "";
+  const sender = inbound.from.startsWith("agent:")
+    ? `@${stripAgentSuffix(inbound.from)}`
+    : inbound.from.startsWith("user:") && userRole
+      ? `@${userRole}`
+      : inbound.from;
+  const unreadSection =
+    unreadHistory && unreadHistory.length
+      ? `# Unread group messages since your last turn\n${unreadHistory.map((l) => `${l.from}: ${l.text}`).join("\n")}\n\n`
+      : "";
   return (
-    `It is your turn. (run_id=${runId}${groupPart}, inbound message id=${inbound.id}, from=${inbound.from})\n` +
+    unreadSection +
+    `It is your turn. (run_id=${runId}${groupPart}, inbound message id=${inbound.id}, from=${sender})\n` +
     `Handle what your role is responsible for on this inbound event (query \`messages\` via \`bobber sql\` if you need surrounding history):\n\n` +
     inbound.content
   );
 }
 
-export function agentBootstrap(name: string, profileText: string, instanceContext?: string): string {
+export function agentBootstrap(
+  name: string,
+  profileText: string,
+  instanceContext?: string,
+  groupChat?: { teammates: { name: string; brief: string }[]; userRole?: string } | null,
+): string {
+  const roleName = stripAgentSuffix(name);
+  const humanRole = groupChat?.userRole?.trim() || "user";
   const ctxSection = instanceContext ? `\n\n# Instance Context\n${instanceContext}` : "";
-  return `You are ${name}, an agent in a Bobber app.
+  const teammatesSection = groupChat
+    ? `\n\n# Teammates\n${[
+        ...groupChat.teammates.map((t) => `- @${t.name}: ${t.brief}`),
+        `- @${humanRole} [human]: The human owner — mention @${humanRole} when answering, asking for approval, or reporting completion.`,
+      ].join("\n")}`
+    : "";
+  const replyRule = groupChat
+    ? `# Reply rule
+- Speak naturally like a real teammate chatting (human tone; NO robotic boilerplate, NO pleasantries).
+- Strictly keep your chat reply to the key point in **<= 50 chars** (1–2 short sentences).
+- Write ALL details (specs, dev notes, review findings, test evidence, long logs) into workspace files, and only mention the conclusion + filename in chat.
+- Do NOT output \`[summary]\` or \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` directly.`
+    : `# Reply rule
+Always reply in a two-part \`content + summary\` structure:
+1. Write your detailed findings, actions, or response in the body (this becomes \`content\`).
+2. End with a single concise line (≤100 chars) starting with \`[summary]\` (this becomes \`summary\`, shown on the flow graph and at the top of your message):
+[summary] <progress/result>; <questions or requests>
+Next steps are decided by the dispatcher.`;
+  return `You are @${roleName} (internal id: ${name}), an agent in a Bobber app.
 Use bobber to read/write shared data, store files, and register triggers.
 Instance config lives in $BOBBER_CONFIG_DIR and runtime state in $BOBBER_STATE_DIR.
 To check recent context, run:
 bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
 
 # Your role
-${profileText}${ctxSection}
+${profileText}${ctxSection}${teammatesSection}
 
-# Reply rule
-Always reply in a two-part \`content + summary\` structure:
-1. Write your detailed findings, actions, or response in the body (this becomes \`content\`).
-2. End with a single concise line (≤100 chars) starting with \`[summary]\` (this becomes \`summary\`, shown on the flow graph and at the top of your message):
-[summary] <progress/result>; <questions or requests>
-Next steps are decided by the dispatcher.`;
+${replyRule}`;
 }
 
 /** Extract an explicit trailing "[summary] ..." line and return { summary, content } with that line removed from content. */
