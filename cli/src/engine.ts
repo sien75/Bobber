@@ -7,20 +7,12 @@ import { join } from "node:path";
 import { AgentManager } from "./agents.ts";
 import {
   archiveGroup,
-  createGroup,
-  createOrMergeBubble,
-  getBubble,
-  listBubbles,
   listDefinedGroups,
   listFolders,
-  listRollingTriageDecisions,
   normalizeGroupId,
   now,
   recordTokenUsage,
-  recordTriageDecision,
   setGroupTitle,
-  type BubbleCandidate,
-  type BubbleRow,
   type MessageRow,
 } from "./db.ts";
 import { readBlueprintGroupSpec, readBlueprintRouterDoc, readBlueprintSuperSpec, readConfigContextFiles, type BlueprintDoc } from "./instance.ts";
@@ -52,10 +44,6 @@ export interface Decision {
   to: string;
   message: string;
   reason: string;
-  bubble_title?: string;
-  candidates?: BubbleCandidate[];
-  suggested_profile?: string;
-  merge_bubble?: number;
   group?: string;
   group_title?: string;
   retire?: string[];
@@ -328,7 +316,7 @@ export class Engine {
   }
 
   /**
-   * Close any runs whose latest message did not reach "stop" or "bubble" (e.g. left open when a previous daemon exited).
+   * Close any runs whose latest message did not reach "stop" or "user" (e.g. left open when a previous daemon exited).
    * Safe and idempotent: appends a synthetic system -> stop record for each orphaned run_id.
    */
   closeOrphanedRuns(reason = "daemon restarted"): number[] {
@@ -342,7 +330,7 @@ export class Engine {
            WHERE run_id IS NOT NULL
            GROUP BY run_id
          ) latest ON m.id = latest.max_id
-         WHERE m."to" NOT IN ('stop', 'bubble', 'user')
+         WHERE m."to" NOT IN ('stop', 'user')
          ORDER BY m.run_id ASC`,
       )
       .all() as { run_id: number; group_id: string | null }[];
@@ -655,23 +643,6 @@ export class Engine {
     const superDoc = superSpec.body;
     const instanceContext = readConfigContextFiles(this.configDir?.(), superSpec.contextFiles);
     const activeGroups = this.activeGroups();
-    const activeGroupIds = new Set(activeGroups.map((g) => g.id));
-    const pendingBubbles = !groupId
-      ? listBubbles(this.db, "pending")
-          .slice(0, 20)
-          .map((b) => ({ id: b.id, title: b.title, summary: b.summary, source: b.source, ts: b.updated_at }))
-      : [];
-    const recentDecisions = !groupId
-      ? listRollingTriageDecisions(this.db, activeGroupIds, 25).map((d) => ({
-          source: d.source,
-          bubbleTitle: d.bubble_title,
-          eventExcerpt: d.event_excerpt,
-          action: d.action,
-          chosenGroupId: d.chosen_group_id,
-          chosenGroupTitle: d.chosen_group_title,
-          aiTopGroup: d.ai_top_group,
-        }))
-      : [];
 
     const input = superInput({
       routerDoc: this.routerDocText(),
@@ -681,8 +652,6 @@ export class Engine {
       agents: this.agents.list(true),
       triggers: this.triggers.list(),
       activeGroups,
-      pendingBubbles,
-      recentDecisions,
       hop,
       escalation,
       runId,
@@ -810,32 +779,6 @@ export class Engine {
       return { agent: null, by, message: "", escalations, groupId };
     }
 
-    if (by === "super" && d.to === "bubble") {
-      const inbound = this.inboundMessage(runId);
-      const title = d.bubble_title || truncate(inbound?.summary || inbound?.content || d.reason || "待归类事项", 24);
-      const summary = truncate(d.message || d.reason || inbound?.summary || inbound?.content || "", 200);
-      const bubble = createOrMergeBubble(this.db, {
-        mergeBubbleId: d.merge_bubble ?? null,
-        title,
-        summary,
-        source: inbound?.from ?? "",
-        candidates: d.candidates ?? [],
-        suggestedProfile: d.suggested_profile ?? null,
-        runId,
-      });
-      this.onChange("bubbles");
-      this.record({
-        from: "super",
-        to: "bubble",
-        content: d.message,
-        summary: `气泡 #${bubble.id}: ${bubble.title}`,
-        reason,
-        run_id: runId,
-        group_id: groupId,
-      });
-      return { agent: null, by, message: "", escalations, groupId };
-    }
-
     let agentName: string | null = null;
     let problem = "";
     if (d.to.startsWith("new:")) {
@@ -940,125 +883,6 @@ export class Engine {
       latencyMs: meta?.latencyMs ?? Date.now() - t0,
     });
   }
-
-  resolveBubble(
-    bubbleId: number,
-    opts: {
-      action: "assign" | "new_group" | "ignore";
-      groupId?: string;
-      title?: string;
-      folderId?: string | null;
-      profile?: string | null;
-      wake?: boolean;
-    },
-  ): { bubble: BubbleRow; groupId: string | null; wokenRunId: number | null } {
-    const bubble = getBubble(this.db, bubbleId);
-    if (!bubble) throw new Error(`unknown bubble: ${bubbleId}`);
-
-    let candidates: BubbleCandidate[] = [];
-    try {
-      const parsed = JSON.parse(bubble.candidates || "[]");
-      if (Array.isArray(parsed)) candidates = parsed;
-    } catch {}
-    const aiTopGroup = candidates[0]?.group ?? null;
-
-    let runIds: number[] = [];
-    try {
-      const parsed = JSON.parse(bubble.run_ids || "[]");
-      if (Array.isArray(parsed)) runIds = parsed.map(Number).filter(Number.isFinite);
-    } catch {}
-    const latestRunId = runIds[runIds.length - 1] ?? null;
-    const latestInbound = latestRunId ? this.inboundMessage(latestRunId) : null;
-    const eventExcerpt = truncate(latestInbound?.summary || latestInbound?.content || bubble.summary, 240);
-
-    if (opts.action === "ignore") {
-      this.db.run(`UPDATE bubbles SET status = 'ignored', updated_at = ? WHERE id = ?`, [now(), bubble.id]);
-      recordTriageDecision(this.db, {
-        source: bubble.source,
-        bubbleTitle: bubble.title,
-        eventExcerpt,
-        aiTopGroup,
-        action: "ignore",
-      });
-      this.onChange("bubbles");
-      this.onChange("triage_decisions");
-      return { bubble: getBubble(this.db, bubble.id)!, groupId: null, wokenRunId: null };
-    }
-
-    let targetGroupId: string;
-    let targetGroupTitle: string;
-    if (opts.action === "new_group") {
-      const created = createGroup(this.db, {
-        id: opts.groupId,
-        title: opts.title?.trim() || bubble.title,
-        folderId: opts.folderId ?? null,
-      });
-      targetGroupId = created.id;
-      targetGroupTitle = created.title;
-      this.onChange("groups");
-    } else {
-      const gid = normalizeGroupId(opts.groupId, { stripNewPrefix: true });
-      if (!gid) throw new Error("missing groupId for assign");
-      archiveGroup(this.db, gid, false);
-      const row = this.db.query(`SELECT title FROM groups WHERE id = ?`).get(gid) as { title: string } | null;
-      targetGroupId = gid;
-      targetGroupTitle = row?.title || gid;
-      this.onChange("groups");
-    }
-
-    for (const rid of runIds) {
-      this.db.run(`UPDATE messages SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
-      this.db.run(`UPDATE token_usage SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
-    }
-    this.db.run(
-      `UPDATE bubbles SET status = 'assigned', assigned_group_id = ?, updated_at = ? WHERE id = ?`,
-      [targetGroupId, now(), bubble.id],
-    );
-    recordTriageDecision(this.db, {
-      source: bubble.source,
-      bubbleTitle: bubble.title,
-      eventExcerpt,
-      aiTopGroup,
-      action: opts.action,
-      chosenGroupId: targetGroupId,
-      chosenGroupTitle: targetGroupTitle,
-    });
-    this.onChange("bubbles");
-    this.onChange("messages");
-    this.onChange("triage_decisions");
-
-    let wokenRunId: number | null = null;
-    if (opts.wake !== false && latestRunId) {
-      const chosenProfile = (opts.profile ?? bubble.suggested_profile ?? "").trim();
-      const extraMsgs = runIds
-        .slice(0, -1)
-        .map((rid) => this.inboundMessage(rid))
-        .filter((m): m is MessageRow => !!m)
-        .map((m) => `[合并消息 #${m.id} from ${m.from}] ${m.content || m.summary}`);
-      const hintLine = chosenProfile ? `[suggested_profile=${chosenProfile}]` : "";
-      const triageContent = [
-        `人工已将待归类气泡 #${bubble.id}「${bubble.title}」关联到需求组「${targetGroupTitle}」(${targetGroupId})。`,
-        hintLine,
-        ...extraMsgs,
-      ]
-        .filter(Boolean)
-        .join("\n");
-      this.record({
-        from: "user:triage",
-        to: "router",
-        content: triageContent,
-        summary: `已关联到「${targetGroupTitle}」${chosenProfile ? ` (建议 ${chosenProfile})` : ""}`,
-        run_id: latestRunId,
-        group_id: targetGroupId,
-      });
-      wokenRunId = latestRunId;
-      this.run(latestRunId, targetGroupId).catch((e) =>
-        this.log(`bubble resume crashed (bubble ${bubble.id}, run ${latestRunId}): ${(e as Error).stack ?? e}`),
-      );
-    }
-
-    return { bubble: getBubble(this.db, bubble.id)!, groupId: targetGroupId, wokenRunId };
-  }
 }
 
 function harnessFromCmd(cmd?: string | null): string | null {
@@ -1082,23 +906,6 @@ function normalize(o: any): Decision {
     to,
     message: typeof o.message === "string" ? o.message : "",
     reason: typeof o.reason === "string" ? o.reason : "",
-    bubble_title: typeof o.bubble_title === "string" && o.bubble_title.trim() ? o.bubble_title.trim() : undefined,
-    candidates: Array.isArray(o.candidates)
-      ? o.candidates
-          .filter((c: any) => c && typeof c.group === "string" && c.group.trim())
-          .map((c: any) => ({
-            group: String(c.group).trim(),
-            ...(typeof c.score === "number" && Number.isFinite(c.score) ? { score: c.score } : {}),
-            ...(typeof c.reason === "string" && c.reason.trim() ? { reason: c.reason.trim() } : {}),
-          }))
-          .slice(0, 5)
-      : undefined,
-    suggested_profile:
-      typeof o.suggested_profile === "string" && o.suggested_profile.trim() ? o.suggested_profile.trim() : undefined,
-    merge_bubble:
-      typeof o.merge_bubble === "number" && Number.isFinite(o.merge_bubble) && o.merge_bubble > 0
-        ? Math.floor(o.merge_bubble)
-        : undefined,
     group: typeof o.group === "string" && o.group.trim() ? o.group.trim() : undefined,
     group_title: typeof o.group_title === "string" && o.group_title.trim() ? o.group_title.trim() : undefined,
     retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,

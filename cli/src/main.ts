@@ -68,8 +68,6 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber group rm <group_id>                delete a group
   bobber group retire <group_id>            retire all active agents and triggers in a group
   bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>
-  bobber bubble ls [--ignored] | assign <id> <group_id> | new <id> [--title "<t>"] [--folder <f>] [--profile <p>] [--id <gid>]
-  bobber bubble mv <id> <folder|none> | ignore <id> | restore <id>
   bobber log [--agent <name> | --trigger <name>] [-f]
   bobber --version
 `;
@@ -585,58 +583,6 @@ async function main(argv: string[]) {
         return print(r);
       }
       throw new Error('usage: bobber group create|title|tag|archive|restore|rm|retire ...');
-    }
-    case "bubble": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sub = rest[0] ?? "ls";
-      if (sub === "ls") {
-        return print(await call(inst, "bubble/ls", { status: a.flags.ignored ? "ignored" : "pending" }));
-      }
-      if (sub === "assign") {
-        return print(
-          await call(inst, "bubble/resolve", {
-            bubbleId: Number(need(rest[1], "<bubble_id>")),
-            action: "assign",
-            groupId: need(rest[2], "<group_id>"),
-          }),
-        );
-      }
-      if (sub === "new") {
-        return print(
-          await call(inst, "bubble/resolve", {
-            bubbleId: Number(need(rest[1], "<bubble_id>")),
-            action: "new_group",
-            title: str(a, "title"),
-            folderId: str(a, "folder"),
-            profile: str(a, "profile"),
-            groupId: str(a, "id"),
-          }),
-        );
-      }
-      if (sub === "mv") {
-        return print(
-          await call(inst, "bubble/move_folder", {
-            bubbleId: Number(need(rest[1], "<bubble_id>")),
-            folder: need(rest[2], "<folder|none>"),
-          }),
-        );
-      }
-      if (sub === "ignore") {
-        return print(
-          await call(inst, "bubble/resolve", {
-            bubbleId: Number(need(rest[1], "<bubble_id>")),
-            action: "ignore",
-          }),
-        );
-      }
-      if (sub === "restore") {
-        return print(
-          await call(inst, "bubble/restore", {
-            bubbleId: Number(need(rest[1], "<bubble_id>")),
-          }),
-        );
-      }
-      throw new Error("usage: bobber bubble ls|assign|new|mv|ignore|restore");
     }
     case "folder": {
       const inst = resolveInstance(str(a, "instance"));

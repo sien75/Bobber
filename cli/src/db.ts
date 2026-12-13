@@ -8,8 +8,6 @@ export const BUILTIN_TABLES = [
   "groups",
   "token_usage",
   "folders",
-  "bubbles",
-  "triage_decisions",
 ];
 
 export interface AgentRow {
@@ -55,39 +53,6 @@ export interface GroupRow {
   archived?: number;
   sort_order?: number;
   updated_at: string;
-}
-
-export interface BubbleCandidate {
-  group: string;
-  score?: number;
-  reason?: string;
-}
-
-export interface BubbleRow {
-  id: number;
-  ts: string;
-  updated_at: string;
-  title: string;
-  summary: string;
-  source: string;
-  status: "pending" | "assigned" | "ignored";
-  candidates: string; // JSON array of BubbleCandidate
-  suggested_profile: string | null;
-  run_ids: string; // JSON array of number
-  assigned_group_id: string | null;
-  folder_id?: string | null;
-}
-
-export interface TriageDecisionRow {
-  id: number;
-  ts: string;
-  source: string;
-  bubble_title: string;
-  event_excerpt: string;
-  ai_top_group: string | null;
-  action: "assign" | "new_group" | "ignore";
-  chosen_group_id: string | null;
-  chosen_group_title: string | null;
 }
 
 export interface FolderRow {
@@ -326,7 +291,6 @@ export function deleteGroup(db: Database, groupId: string): void {
   if (!id) throw new Error("missing group_id");
   db.run(`UPDATE messages SET group_id = NULL WHERE group_id = ?`, [id]);
   db.run(`UPDATE token_usage SET group_id = NULL WHERE group_id = ?`, [id]);
-  db.run(`UPDATE bubbles SET assigned_group_id = NULL WHERE assigned_group_id = ?`, [id]);
   db.run(`DELETE FROM groups WHERE id = ?`, [id]);
 }
 
@@ -334,120 +298,6 @@ export function listDefinedGroups(db: Database): GroupRow[] {
   return db
     .query(`SELECT id, title, folder_id, COALESCE(archived, 0) AS archived, updated_at FROM groups ORDER BY updated_at DESC`)
     .all() as GroupRow[];
-}
-
-export function createOrMergeBubble(
-  db: Database,
-  entry: {
-    mergeBubbleId?: number | null;
-    title: string;
-    summary: string;
-    source: string;
-    candidates?: BubbleCandidate[];
-    suggestedProfile?: string | null;
-    runId: number;
-  },
-): BubbleRow {
-  const ts = now();
-  const candidatesJson = JSON.stringify(Array.isArray(entry.candidates) ? entry.candidates.slice(0, 5) : []);
-  const title = String(entry.title || "").trim() || "待归类事项";
-  const summary = String(entry.summary || "").trim();
-  const source = String(entry.source || "").trim();
-  const suggestedProfile = entry.suggestedProfile ? String(entry.suggestedProfile).trim() : null;
-
-  if (entry.mergeBubbleId) {
-    const existing = db
-      .query(`SELECT * FROM bubbles WHERE id = ? AND status = 'pending'`)
-      .get(entry.mergeBubbleId) as BubbleRow | null;
-    if (existing) {
-      let runIds: number[] = [];
-      try {
-        const parsed = JSON.parse(existing.run_ids || "[]");
-        if (Array.isArray(parsed)) runIds = parsed.map(Number).filter(Number.isFinite);
-      } catch {}
-      if (!runIds.includes(entry.runId)) runIds.push(entry.runId);
-      const nextSummary = summary || existing.summary;
-      const nextCandidates = Array.isArray(entry.candidates) && entry.candidates.length ? candidatesJson : existing.candidates;
-      const nextProfile = suggestedProfile || existing.suggested_profile;
-      db.run(
-        `UPDATE bubbles SET updated_at = ?, summary = ?, candidates = ?, suggested_profile = ?, run_ids = ? WHERE id = ?`,
-        [ts, nextSummary, nextCandidates, nextProfile, JSON.stringify(runIds), existing.id],
-      );
-      return getBubble(db, existing.id)!;
-    }
-  }
-
-  const r = db.run(
-    `INSERT INTO bubbles (ts, updated_at, title, summary, source, status, candidates, suggested_profile, run_ids, assigned_group_id)
-     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, NULL)`,
-    [ts, ts, title, summary, source, candidatesJson, suggestedProfile, JSON.stringify([entry.runId])],
-  );
-  return getBubble(db, Number(r.lastInsertRowid))!;
-}
-
-export function getBubble(db: Database, id: number): BubbleRow | null {
-  return (db.query(`SELECT * FROM bubbles WHERE id = ?`).get(id) as BubbleRow) ?? null;
-}
-
-export function listBubbles(db: Database, status?: "pending" | "assigned" | "ignored"): BubbleRow[] {
-  if (status) {
-    return db.query(`SELECT * FROM bubbles WHERE status = ? ORDER BY updated_at DESC, id DESC`).all(status) as BubbleRow[];
-  }
-  return db.query(`SELECT * FROM bubbles ORDER BY updated_at DESC, id DESC`).all() as BubbleRow[];
-}
-
-export function recordTriageDecision(
-  db: Database,
-  entry: {
-    source: string;
-    bubbleTitle: string;
-    eventExcerpt: string;
-    aiTopGroup?: string | null;
-    action: "assign" | "new_group" | "ignore";
-    chosenGroupId?: string | null;
-    chosenGroupTitle?: string | null;
-  },
-  maxKeep = 60,
-): number {
-  const r = db.run(
-    `INSERT INTO triage_decisions (ts, source, bubble_title, event_excerpt, ai_top_group, action, chosen_group_id, chosen_group_title)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      now(),
-      String(entry.source || "").slice(0, 120),
-      String(entry.bubbleTitle || "").slice(0, 120),
-      String(entry.eventExcerpt || "").slice(0, 260),
-      entry.aiTopGroup ?? null,
-      entry.action,
-      entry.chosenGroupId ?? null,
-      entry.chosenGroupTitle ?? null,
-    ],
-  );
-  if (maxKeep > 0) {
-    db.run(
-      `DELETE FROM triage_decisions WHERE id NOT IN (SELECT id FROM triage_decisions ORDER BY id DESC LIMIT ?)`,
-      [maxKeep],
-    );
-  }
-  return Number(r.lastInsertRowid);
-}
-
-export function listRollingTriageDecisions(
-  db: Database,
-  activeGroupIds: Set<string>,
-  limit = 25,
-): TriageDecisionRow[] {
-  const rows = db
-    .query(`SELECT * FROM triage_decisions ORDER BY id DESC LIMIT 100`)
-    .all() as TriageDecisionRow[];
-  const valid = rows.filter((r) => {
-    if (r.action === "ignore") return true;
-    return !!r.chosen_group_id && activeGroupIds.has(r.chosen_group_id);
-  });
-  const corrections = valid.filter((r) => r.action === "ignore" || r.ai_top_group !== r.chosen_group_id);
-  const confirmations = valid.filter((r) => r.action !== "ignore" && r.ai_top_group === r.chosen_group_id);
-  const selected = [...corrections, ...confirmations].slice(0, limit);
-  return selected.sort((a, b) => a.id - b.id);
 }
 
 export function normalizeGroupId(raw?: string | null, opts: { stripNewPrefix?: boolean } = {}): string | null {
@@ -519,31 +369,6 @@ export function openDb(path: string): Database {
       sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS bubbles (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      ts TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      title TEXT NOT NULL,
-      summary TEXT NOT NULL DEFAULT '',
-      source TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending',
-      candidates TEXT NOT NULL DEFAULT '[]',
-      suggested_profile TEXT,
-      run_ids TEXT NOT NULL DEFAULT '[]',
-      assigned_group_id TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_bubbles_status ON bubbles(status, updated_at);
-    CREATE TABLE IF NOT EXISTS triage_decisions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      ts TEXT NOT NULL,
-      source TEXT NOT NULL DEFAULT '',
-      bubble_title TEXT NOT NULL DEFAULT '',
-      event_excerpt TEXT NOT NULL DEFAULT '',
-      ai_top_group TEXT,
-      action TEXT NOT NULL,
-      chosen_group_id TEXT,
-      chosen_group_title TEXT
-    );
     CREATE TABLE IF NOT EXISTS token_usage (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ts TEXT NOT NULL,
@@ -599,10 +424,6 @@ export function openDb(path: string): Database {
   if (!usageCols.some((c) => c.name === "harness")) {
     db.exec(`ALTER TABLE token_usage ADD COLUMN harness TEXT`);
   }
-  const bubbleCols = db.query(`PRAGMA table_info(bubbles)`).all() as { name: string }[];
-  if (!bubbleCols.some((c) => c.name === "folder_id")) {
-    db.exec(`ALTER TABLE bubbles ADD COLUMN folder_id TEXT`);
-  }
   return db;
 }
 
@@ -646,7 +467,7 @@ export function execExternalSql(db: Database, sql: string, params: unknown[] = [
       `built-in table(s) ${forbidden.join(", ")} are read-only via sql; use bobber agent/trigger commands`,
     );
   }
-  if (tables.length === 0 && /\b(agents|messages|triggers|groups|token_usage|folders|bubbles|triage_decisions)\b/i.test(stripStrings(sql))) {
+  if (tables.length === 0 && /\b(agents|messages|triggers|groups|token_usage|folders)\b/i.test(stripStrings(sql))) {
     throw new Error("could not verify target table; built-in tables are read-only via sql");
   }
   const res = db.run(sql, params as any[]);

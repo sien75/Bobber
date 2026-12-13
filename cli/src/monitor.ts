@@ -2,7 +2,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { loadProfiles } from "./agents.ts";
-import type { BubbleCandidate, BubbleRow } from "./db.ts";
 import { paths, readConfig } from "./instance.ts";
 
 export interface MonitorChatMessage {
@@ -47,20 +46,6 @@ export interface MonitorFolder {
   id: string;
   name: string;
   sortOrder: number;
-}
-
-export interface MonitorBubble {
-  id: number;
-  ts: string;
-  updatedAt: string;
-  title: string;
-  summary: string;
-  source: string;
-  candidates: BubbleCandidate[];
-  folderId: string | null;
-  suggestedProfile: string | null;
-  runIds: number[];
-  messages: MonitorChatMessage[];
 }
 
 export interface MonitorGroupSequence {
@@ -155,10 +140,7 @@ export interface MonitorLiveSequences {
   updatedAt: string;
   folders: MonitorFolder[];
   groups: MonitorGroupSequence[];
-  bubbles: MonitorBubble[];
-  ignoredBubbles?: MonitorBubble[];
   profiles: string[];
-  decisionCount: number;
   usageSummary: UsageSummary;
 }
 
@@ -220,9 +202,6 @@ export function buildLiveSequences(
   const dbPath = paths(name).db;
   const groups: MonitorGroupSequence[] = [];
   const folders: MonitorFolder[] = [];
-  const bubbles: MonitorBubble[] = [];
-  const ignoredBubbles: MonitorBubble[] = [];
-  let decisionCount = 0;
   const emptyUsageSummary = (): UsageSummary => ({
     totalTokens: 0,
     inputTokens: 0,
@@ -554,73 +533,12 @@ export function buildLiveSequences(
           : `SELECT id, ts, "from", "to", summary, reason, content, run_id, NULL AS group_id FROM messages WHERE run_id = ? ORDER BY id ASC`,
       );
 
-      const pendingBubbleRunIds = new Set<number>();
-      if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bubbles'`).get()) {
-        const mapBubbleRow = (b: BubbleRow, trackPending: boolean): MonitorBubble => {
-          let candidates: BubbleCandidate[] = [];
-          try {
-            const p = JSON.parse(b.candidates || "[]");
-            if (Array.isArray(p)) candidates = p;
-          } catch {}
-          let bRunIds: number[] = [];
-          try {
-            const p = JSON.parse(b.run_ids || "[]");
-            if (Array.isArray(p)) bRunIds = p.map(Number).filter(Number.isFinite);
-          } catch {}
-          if (trackPending) {
-            for (const rid of bRunIds) pendingBubbleRunIds.add(rid);
-          }
-          const bMsgs: MonitorChatMessage[] = [];
-          for (const rid of bRunIds) {
-            const rows = stmt.all(rid) as MsgRow[];
-            for (const r of rows) {
-              bMsgs.push({
-                id: r.id,
-                runId: r.run_id ?? null,
-                ts: r.ts,
-                from: r.from,
-                to: r.to,
-                summary: r.summary,
-                reason: r.reason,
-                content: r.content.length > 8000 ? r.content.slice(0, 8000) + "\n…(truncated)" : r.content,
-              });
-            }
-          }
-          return {
-            id: b.id,
-            ts: b.ts,
-            updatedAt: b.updated_at,
-            title: b.title,
-            summary: b.summary,
-            source: b.source,
-            candidates,
-            folderId: b.folder_id ?? null,
-            suggestedProfile: b.suggested_profile ?? null,
-            runIds: bRunIds,
-            messages: bMsgs,
-          };
-        };
-        const bRows = db
-          .query(`SELECT * FROM bubbles WHERE status = 'pending' ORDER BY updated_at ASC, id ASC LIMIT 100`)
-          .all() as BubbleRow[];
-        for (const b of bRows) bubbles.push(mapBubbleRow(b, true));
-        const ignRows = db
-          .query(`SELECT * FROM bubbles WHERE status = 'ignored' ORDER BY updated_at DESC, id DESC LIMIT 20`)
-          .all() as BubbleRow[];
-        for (const b of ignRows) ignoredBubbles.push(mapBubbleRow(b, false));
-      }
-      if (db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'triage_decisions'`).get()) {
-        const cntRow = db.query(`SELECT COUNT(*) AS cnt FROM triage_decisions`).get() as { cnt: number } | null;
-        decisionCount = Number(cntRow?.cnt ?? 0);
-      }
-
       const byGroup = new Map<string, { runId: number; rows: MsgRow[] }[]>();
       const runIds: number[] = [];
       for (const { run_id: runId } of runs) {
         const rows = stmt.all(runId) as MsgRow[];
         if (!rows.length) continue;
         const gid = rows.find((r) => r.group_id)?.group_id?.trim() || "__ungrouped__";
-        if (gid === "__ungrouped__" && pendingBubbleRunIds.has(runId)) continue;
         runIds.push(runId);
         const arr = byGroup.get(gid) ?? [];
         arr.push({ runId, rows });
@@ -794,5 +712,5 @@ export function buildLiveSequences(
     }
   }
 
-  return { updatedAt: new Date().toISOString(), folders, groups, bubbles, ignoredBubbles, profiles, decisionCount, usageSummary };
+  return { updatedAt: new Date().toISOString(), folders, groups, profiles, usageSummary };
 }

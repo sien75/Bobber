@@ -1569,145 +1569,51 @@ test("frontmatter context declaration: parseBlueprintDoc, readConfigContextFiles
   }
 });
 
-test("bubble triage: stage, merge, closeOrphanedRuns exclusion, resolveBubble wake, and rolling decision pruning", async () => {
+test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
-  const { AgentManager } = await import("../src/agents.ts");
-  const { Engine } = await import("../src/engine.ts");
-  const { TriggerRunner } = await import("../src/triggers.ts");
-  const { archiveGroup, createGroup, listBubbles, listRollingTriageDecisions } = await import("../src/db.ts");
-
-  const home = mkdtempSync(join(tmpdir(), "bobber-bubble-"));
-  const bpDir = join(home, "bp");
-  try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route.");
-    writeFileSync(join(bpDir, "super.md"), "Triage.");
-    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "pm.md"), "PM role.");
-
-    const db = openDb(":memory:");
-    createGroup(db, { id: "g-alpha", title: "Alpha Req" });
-    createGroup(db, { id: "g-beta", title: "Beta Req" });
-    const cfg = { blueprint: bpDir, port: 0, agentDefaults: { cmd: "echo", cwd: home }, idleRetire: "24h" };
-    const agents = new AgentManager(db, "bub", () => cfg, () => join(home, "a.log"), () => {});
-    const dispatchedPrompts: string[] = [];
-    (agents as any).promptWithMeta = async (_name: string, msg: string) => {
-      dispatchedPrompts.push(msg);
-      return { reply: "handled\n[summary] handled; next=stop", usage: null, profile: "pm", cmd: "echo", latencyMs: 10, promptText: msg };
-    };
-    const triggers = new TriggerRunner(db, () => bpDir, () => {}, () => {});
-
-    let callIdx = 0;
-    const engine = new ChatRouterEngine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (role, _sys, input) => {
-      if (role === "router") {
-        if (input.includes("agent:pm-")) return JSON.stringify({ to: "stop", reason: "pm done" });
-        if (input.includes("[suggested_profile=pm]")) return JSON.stringify({ to: "new:pm", reason: "suggested pm" });
-        return JSON.stringify({ to: "super", reason: "triage" });
-      }
-      callIdx++;
-      if (callIdx === 1) {
-        return JSON.stringify({
-          to: "bubble",
-          bubble_title: "WebSDK 测速问题",
-          candidates: [{ group: "g-alpha", score: 0.88, reason: "keyword" }],
-          suggested_profile: "pm",
-          reason: "需确认归属",
-        });
-      }
-      return JSON.stringify({
-        to: "bubble",
-        merge_bubble: 1,
-        bubble_title: "WebSDK 测速问题",
-        candidates: [{ group: "g-alpha", score: 0.9 }],
-        suggested_profile: "pm",
-        reason: "同话题合并",
-      });
-    });
-
-    const r1 = engine.emit("trigger:chat", "First msg about speed");
-    await new Promise((r) => setTimeout(r, 60));
-    const r2 = engine.emit("trigger:chat", "Second msg about speed");
-    await new Promise((r) => setTimeout(r, 60));
-
-    const pending = listBubbles(db, "pending");
-    expect(pending.length).toBe(1);
-    expect(JSON.parse(pending[0]!.run_ids)).toEqual([r1, r2]);
-    // Parked bubble runs must NOT be closed as orphaned
-    expect(engine.closeOrphanedRuns("restart")).toEqual([]);
-
-    // User overrides AI's top candidate (g-alpha) and assigns to g-beta
-    const res = engine.resolveBubble(pending[0]!.id, { action: "assign", groupId: "g-beta", wake: true });
-    expect(res.groupId).toBe("g-beta");
-    await new Promise((r) => setTimeout(r, 80));
-
-    expect(listBubbles(db, "pending").length).toBe(0);
-    expect(dispatchedPrompts.length).toBe(1);
-    const msgGroups = db.query(`SELECT DISTINCT group_id FROM messages WHERE run_id IN (?, ?)`).all(r1, r2) as { group_id: string }[];
-    expect(msgGroups.map((x) => x.group_id)).toEqual(["g-beta"]);
-
-    // Rolling decisions include g-beta while active, and prune it once g-beta is archived
-    expect(listRollingTriageDecisions(db, new Set(["g-alpha", "g-beta"])).length).toBe(1);
-    archiveGroup(db, "g-beta", true);
-    expect(listRollingTriageDecisions(db, new Set(["g-alpha"])).length).toBe(0);
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
-test("gateway monitor APIs: group CRUD, bubble resolution, and 62:38 workspace UI", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const { createInstance, paths } = await import("../src/instance.ts");
-  const { createOrMergeBubble } = await import("../src/db.ts");
+  const { createInstance } = await import("../src/instance.ts");
   const { runGateway } = await import("../src/gateway.ts");
+  const { CLIENT_JS } = await import("../src/frontend-client.ts");
 
-  const home = mkdtempSync(join(tmpdir(), "bobber-mon-v2-"));
+  expect(CLIENT_JS).toContain("embedded");
+
+  const home = mkdtempSync(join(tmpdir(), "bobber-mon-v3-"));
   const bpDir = join(home, "bp");
   const prev = process.env.BOBBER_HOME;
   process.env.BOBBER_HOME = home;
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
     mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Golden monitor test.\n");
-    createInstance("mon-v2", bpDir, { port: 17899 });
-
-    const db = openDb(paths("mon-v2").db);
-    db.run(`INSERT INTO messages (id, run_id, ts, "from", "to", summary, content) VALUES (1, 1, '2026-12-08T10:00:00Z', 'trigger:chat', 'router', 'hello', 'hello')`);
-    db.run(`INSERT INTO messages (id, run_id, ts, "from", "to", summary, content) VALUES (2, 1, '2026-12-08T10:00:01Z', 'super', 'bubble', '气泡 #1', 'triage')`);
-    createOrMergeBubble(db, { title: "测试气泡", summary: "来自测试群", source: "trigger:chat", runId: 1 });
-    db.close();
+    writeFileSync(join(bpDir, "router.md"), "3-column monitor test.\n");
+    createInstance("mon-v3", bpDir, { port: 17899 });
 
     srv = await runGateway({ port: 17520 });
     const base = `http://127.0.0.1:${srv.port}`;
 
-    // Create folder and group via monitor endpoints
-    const fRes = await fetch(`${base}/monitor/mon-v2/folders`, {
+    const fRes = await fetch(`${base}/monitor/mon-v3/folders`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "create", name: "WebSDK" }),
+      body: JSON.stringify({ action: "create", name: "收件箱" }),
     });
     expect(fRes.status).toBe(200);
     const fJson: any = await fRes.json();
     const fid = fJson.live.folders[0].id;
 
-    // Resolve bubble into a new group in that folder
-    const bRes = await fetch(`${base}/monitor/mon-v2/bubbles`, {
+    const gRes = await fetch(`${base}/monitor/mon-v3/groups`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ bubbleId: 1, action: "new_group", title: "新需求 A", folderId: fid }),
+      body: JSON.stringify({ action: "create", id: "inbox", title: "消息分拣", folderId: fid }),
     });
-    expect(bRes.status).toBe(200);
-    const bJson: any = await bRes.json();
-    expect(bJson.live.bubbles.length).toBe(0);
-    expect(bJson.live.groups.some((g: any) => g.label === "新需求 A" && g.folderId === fid)).toBe(true);
-    expect(bJson.live.decisionCount).toBe(1);
+    expect(gRes.status).toBe(200);
+    const gJson: any = await gRes.json();
+    expect(gJson.live.groups.some((g: any) => g.id === "inbox" && g.label === "消息分拣" && g.folderId === fid)).toBe(true);
 
-    const monHtml = await (await fetch(`${base}/monitor/mon-v2`)).text();
-    expect(monHtml).toContain("1.618fr");
-    expect(monHtml).toContain("待归类气泡");
-    expect(monHtml).toContain("已确定的分类与需求");
+    const monHtml = await (await fetch(`${base}/monitor/mon-v3`)).text();
+    expect(monHtml).toContain("blueprint-frame");
+    expect(monHtml).toContain("sidebar-search");
+    expect(monHtml).not.toContain("待归类气泡");
     const modScript = /<script type="module">([\s\S]*?)<\/script>/.exec(monHtml)?.[1] ?? "";
     expect(() => new Function(modScript)).not.toThrow();
   } finally {
@@ -1815,12 +1721,20 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
   });
   expect(groupBoot).not.toContain("two-part");
   expect(groupBoot).not.toContain("# Group Chat Guidelines");
+  expect(groupBoot).not.toContain("(internal id:");
+  expect(groupBoot).not.toContain("pm-1");
   expect(groupBoot).toContain("# Teammates");
+  expect(groupBoot).toContain("- @pm (you)");
   expect(groupBoot).toContain("- @dev: Dev role.");
   expect(groupBoot).toContain("- @pd [human]:");
+  expect(groupBoot).toContain("WHERE group_id = '$BOBBER_GROUP'");
+  expect(groupBoot).toContain("NEVER query the `agents` table");
   expect(groupBoot).toContain("Do NOT output `[summary]`");
   expect(groupBoot).toContain("<= 50 chars");
   expect(groupBoot).toContain("@pd");
+
+  const nonGroupBoot = agentBootstrap("pm-1", "PM role.");
+  expect(nonGroupBoot).toContain("(internal id: pm-1)");
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-group-md-"));
   try {

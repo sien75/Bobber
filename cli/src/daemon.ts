@@ -10,7 +10,6 @@ import {
   deleteFolder,
   deleteGroup,
   execExternalSql,
-  listBubbles,
   listFolders,
   moveGroupToFolder,
   normalizeGroupId,
@@ -217,7 +216,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         agents.retireGroup(gid);
         triggers.removeGroup(gid);
         deleteGroup(db, gid);
-        broadcast(["groups", "messages", "agents", "triggers", "bubbles"]);
+        broadcast(["groups", "messages", "agents", "triggers"]);
         return json({ ok: true, group: gid });
       }
       case "group/order": {
@@ -230,45 +229,6 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         reorderGroups(db, ids);
         broadcast(["groups"]);
         return json({ ok: true });
-      }
-      case "bubble/ls": {
-        const status = body.status === "ignored" ? "ignored" : "pending";
-        const rows = listBubbles(db, status);
-        return json(status === "ignored" ? rows.slice(0, 20) : rows);
-      }
-      case "bubble/move_folder": {
-        const bubbleId = Number(body.bubbleId ?? body.id);
-        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
-        const rawFolder = body.folder ? String(body.folder).trim() : "";
-        const fid = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
-        db.run(`UPDATE bubbles SET folder_id = ?, candidates = '[]', updated_at = ? WHERE id = ?`, [fid, now(), bubbleId]);
-        broadcast(["bubbles"]);
-        return json({ ok: true, bubbleId, folderId: fid });
-      }
-      case "bubble/restore": {
-        const bubbleId = Number(body.bubbleId ?? body.id);
-        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
-        db.run(`UPDATE bubbles SET status = 'pending', updated_at = ? WHERE id = ?`, [now(), bubbleId]);
-        broadcast(["bubbles"]);
-        return json({ ok: true, bubbleId, status: "pending" });
-      }
-      case "bubble/resolve": {
-        const bubbleId = Number(body.bubbleId ?? body.id);
-        if (!Number.isFinite(bubbleId) || bubbleId <= 0) throw new Error("invalid bubbleId");
-        const action = String(body.action ?? "") as "assign" | "new_group" | "ignore";
-        if (!["assign", "new_group", "ignore"].includes(action)) throw new Error(`invalid action: ${action}`);
-        const rawFolder = body.folderId ? String(body.folderId).trim() : "";
-        const folderId = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
-        return json(
-          engine.resolveBubble(bubbleId, {
-            action,
-            groupId: body.groupId ? String(body.groupId) : undefined,
-            title: body.title ? String(body.title) : undefined,
-            folderId,
-            profile: body.profile ? String(body.profile) : null,
-            wake: body.wake !== false,
-          }),
-        );
       }
       case "folder/ls":
         return json(listFolders(db));

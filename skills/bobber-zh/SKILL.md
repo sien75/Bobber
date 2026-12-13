@@ -130,17 +130,16 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 1. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
 2. 终止与输出：明确停止条件和结果落盘位置，可以是 SQLite 表、页面或外部通知。
 
-如果有多阶段并发任务，可以用执行组按 `group_id` 隔离：由 `super` 自动建组，或把拿不准的入站事件暂存为待归类气泡，由人在监控页关联；收尾时退役该组。
+如果有多阶段并发任务，可以用执行组按 `group_id` 隔离；对于需要预分类与人工纠偏的外部消息流，推荐建立专门的分拣组（如 `inbox`）和 `classifier` Agent，把分类大类与自进化规则持久化在 `$BOBBER_CONFIG_DIR`（通过 `context:` 自动注入），把分类结果落盘到 `workspace/groups/inbox/` 或自定义业务表；收尾时退役该组。
 
 示例：
 - 自动建组：`"group": "new:<id>"`
-- 待归类气泡：`"to": "bubble"`，带 `bubble_title`、Top-3 `candidates`、`suggested_profile`、`merge_bubble`；人在 `/monitor/<name>` 关联后唤醒 `user:triage → router`，并记录滚动 `triage_decisions`
 - 退役执行组：`"retire_group": ["<id>"]`
 
 ### 2. 编写 `router.md`（与可选 `super.md`）
 `router.md` 只是一张纯 if/else 的下一跳规则表，不写业务逻辑或 SQL，一轮做完立即停止。它的第 1 行是 `bobber ls` 展示的实例简介。
 
-`super.md` 可选，用来定义主管分拣（停止、归类气泡或派发）与退役规则。`super` 会读取 `super.md`、`router.md`、活跃组、待归类气泡、近期分拣决策和个人上下文文件，以及当前这一轮的消息。已归组时，router 和 `super` 还会额外看到该组最近 20 条消息；未归组时只看当前这一轮，不带历史，防止跨组串台。
+`super.md` 可选，用来定义主管兜底派发与退役规则。`super` 会读取 `super.md`、`router.md`、活跃组和个人上下文文件，以及当前这一轮的消息。已归组时，router 和 `super` 还会额外看到该组最近 20 条消息；未归组时只看当前这一轮，不带历史，防止跨组串台。
 
 示例：
 - 路由下一跳：`<agent>`、`new:<profile>`、`stop`、`super`
@@ -156,10 +155,10 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 回复结尾：`[summary] <结果>; <问题>`
 
 ### 4. 安全构建 `index.html`
-页面通过注入的 `window.bobber` 访问所有数据。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
+页面通过注入的 `window.bobber` 访问所有数据。运行时监控页 `/monitor/<name>` 会在中栏以 `iframe` 嵌入 `index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配中栏视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
 
 示例：
-- 接口：`bobber.ready`、`bobber.groupId`、`bobber.folderId`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`、`bobber.workspace.ls(dir)`、`bobber.workspace.read(path)`、`bobber.workspace.url(path)`
+- 接口：`bobber.ready`、`bobber.groupId`、`bobber.folderId`、`bobber.embedded`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`、`bobber.workspace.ls(dir)`、`bobber.workspace.read(path)`、`bobber.workspace.url(path)`
 - 禁止：在 `render()` 或 `bobber.on("table", ...)` 里 `CREATE TABLE`
 
 ### 5. 挂载触发器、同步文档与冒烟验证
@@ -176,6 +175,6 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 `sql` 命令可以只读查询下列内置表；`.env` 用于配置 Router 与 super 的模型。
 
 示例：
-- **`messages`**（`id, ts, from, to, content, summary, reason, run_id, group_id`）：`from` = `trigger:*` / `user:fe|cli|triage` / `instance:*` / `agent:*` / `router` / `super`；`to` = `router` / `super` / `agent:*` / `bubble` / `stop`。
-- **`agents`**、**`triggers`**、**`groups`**（`id, title, folder_id, archived, updated_at`）、**`folders`**、**`bubbles`**、**`triage_decisions`**、**`token_usage`**。
+- **`messages`**（`id, ts, from, to, content, summary, reason, run_id, group_id`）：`from` = `trigger:*` / `user:fe|cli` / `instance:*` / `agent:*` / `router` / `super`；`to` = `router` / `super` / `agent:*` / `user` / `stop`。
+- **`agents`**、**`triggers`**、**`groups`**（`id, title, folder_id, archived, updated_at`）、**`folders`**、**`token_usage`**。
 - **`.env`**：`BOBBER_ROUTER_{URL,KEY,MODEL}`（`BOBBER_ROUTER_PROTOCOL`: `jev` | `google`；router 可选且只支持决策模型，不配则全部交给 super，`BOBBER_ROUTER_MIN_CONFIDENCE` 默认 `0.5`）与 `BOBBER_SUPER_{URL,KEY,MODEL}`。

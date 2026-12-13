@@ -26,11 +26,10 @@ export const SUPER_SYSTEM = `You are the supervisor. The dispatcher could not de
 Based on the state below, decide ONE target:
 - <agent name>: hand the task to an existing active agent.
 - new:<profile>: create a new agent from a profile and hand the task to it.
-- bubble: stage an ambiguous/unassigned inbound event as a pending human-triage bubble with a concise short title ("bubble_title" <= 12 chars), a clear <= 40-char human-readable card summary in "message" (what happened + what needs human attention; no routing boilerplate or raw chat/trigger prefixes), and at most 1 candidate existing group in "candidates" (leave "candidates" empty [] when suggesting a new group, or merge into an existing pending bubble via "merge_bubble").
 - stop: nothing more to do, noise/irrelevant, or cannot proceed further.
 You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>", plus an optional short human-readable "group_title" when creating or updating a group), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
 Do not do the work yourself. Output JSON only:
-{"to": "...", "message": "...", "reason": "...", "bubble_title": "<short title <=18 chars when to=bubble>", "candidates": [{"group": "<existing_group_id>", "score": 0.85, "reason": "<why>"}], "suggested_profile": "<profile>", "merge_bubble": 12, "group": "<group_id | new:<group_id>>", "group_title": "<short title>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
+{"to": "...", "message": "...", "reason": "...", "group": "<group_id | new:<group_id>>", "group_title": "<short title>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
 Only "to" and "reason" are required; all other fields are optional.
 Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; stream {"command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
 
@@ -134,16 +133,6 @@ export function superInput(args: {
   agents: { name: string; profile: string; status: string; last_active_at: string; group_id?: string | null }[];
   triggers: { name: string; type: string; spec: string; enabled: number; group_id?: string | null }[];
   activeGroups?: { id: string; title?: string; folder?: string | null; agents: string[]; summary: string }[];
-  pendingBubbles?: { id: number; title: string; summary: string; source: string; ts: string }[];
-  recentDecisions?: {
-    source: string;
-    bubbleTitle: string;
-    eventExcerpt?: string;
-    action: string;
-    chosenGroupId?: string | null;
-    chosenGroupTitle?: string | null;
-    aiTopGroup?: string | null;
-  }[];
   hop: number;
   escalation: number;
   runId?: number;
@@ -178,26 +167,6 @@ export function superInput(args: {
           })
           .join("\n")}\n`
       : "";
-  const bubblesSection =
-    args.pendingBubbles && args.pendingBubbles.length
-      ? `\n# Pending bubbles\n${args.pendingBubbles
-          .map((b) => `- #${b.id} "${b.title}" (${b.source || "unknown"}, ${b.ts.slice(0, 16)}): ${b.summary}`)
-          .join("\n")}\n`
-      : "";
-  const decisionsSection =
-    args.recentDecisions && args.recentDecisions.length
-      ? `\n# Recent human decisions (for reference)\n${args.recentDecisions
-          .map((d) => {
-            const target =
-              d.action === "ignore"
-                ? "IGNORED"
-                : `${d.chosenGroupId}${d.chosenGroupTitle ? ` "${d.chosenGroupTitle}"` : ""}`;
-            const corr = d.aiTopGroup && d.aiTopGroup !== d.chosenGroupId ? ` (corrected from ${d.aiTopGroup})` : "";
-            const excerpt = d.eventExcerpt ? ` | ${d.eventExcerpt}` : "";
-            return `- [${d.source || "event"}] "${d.bubbleTitle}"${excerpt} => ${target}${corr}`;
-          })
-          .join("\n")}\n`
-      : "";
   const runHeader = args.groupId
     ? `# Current run (run_id=${args.runId}, group_id=${args.groupId}, hop=${args.hop})`
     : `# Current run (run_id=${args.runId}, hop=${args.hop})`;
@@ -219,7 +188,7 @@ ${agents}
 
 # Triggers
 ${triggers}
-${groupsSection}${bubblesSection}${decisionsSection}${current}${historySection}
+${groupsSection}${current}${historySection}
 # Why escalated
 ${args.why || "(no reason given)"}`;
 }
@@ -262,7 +231,8 @@ export function agentBootstrap(
   const humanRole = groupChat?.userRole?.trim() || "user";
   const ctxSection = instanceContext ? `\n\n# Instance Context\n${instanceContext}` : "";
   const teammatesSection = groupChat
-    ? `\n\n# Teammates\n${[
+    ? `\n\n# Teammates\nComplete member list of this group chat (all are in the group):\n${[
+        `- @${roleName} (you)`,
         ...groupChat.teammates.map((t) => `- @${t.name}: ${t.brief}`),
         `- @${humanRole} [human]: The human owner — mention @${humanRole} when answering, asking for approval, or reporting completion.`,
       ].join("\n")}`
@@ -272,6 +242,7 @@ export function agentBootstrap(
 - Speak naturally like a real teammate chatting (human tone; NO robotic boilerplate, NO pleasantries).
 - Strictly keep your chat reply to the key point in **<= 50 chars** (1–2 short sentences).
 - Write ALL details (specs, dev notes, review findings, test evidence, long logs) into workspace files, and only mention the conclusion + filename in chat.
+- Refer to members only by role name (\`@<role>\` / \`@${humanRole}\`). NEVER mention internal ids (e.g. \`arch-3\`, \`pmo-1\`), \`router\`/\`super\`, or whether an agent process is spawned/online, and NEVER query the \`agents\` table to answer who is in the group — the complete member list is \`# Teammates\` above.
 - Do NOT output \`[summary]\` or \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` directly.`
     : `# Reply rule
 Always reply in a two-part \`content + summary\` structure:
@@ -279,11 +250,17 @@ Always reply in a two-part \`content + summary\` structure:
 2. End with a single concise line (≤100 chars) starting with \`[summary]\` (this becomes \`summary\`, shown on the flow graph and at the top of your message):
 [summary] <progress/result>; <questions or requests>
 Next steps are decided by the dispatcher.`;
-  return `You are @${roleName} (internal id: ${name}), an agent in a Bobber app.
+  const identityLine = groupChat
+    ? `You are @${roleName}, a member of this group chat.`
+    : `You are @${roleName} (internal id: ${name}), an agent in a Bobber app.`;
+  const sqlHint = groupChat
+    ? `bobber sql "SELECT id, \\"from\\", \\"to\\", summary, content FROM messages WHERE group_id = '$BOBBER_GROUP' ORDER BY id DESC LIMIT 10"`
+    : `bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'`;
+  return `${identityLine}
 Use bobber to read/write shared data, store files, and register triggers.
 Instance config lives in $BOBBER_CONFIG_DIR and runtime state in $BOBBER_STATE_DIR.
 To check recent context, run:
-bobber sql 'SELECT id, "from", "to", summary, content FROM messages ORDER BY id DESC LIMIT 10'
+${sqlHint}
 
 # Your role
 ${profileText}${ctxSection}${teammatesSection}

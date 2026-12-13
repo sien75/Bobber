@@ -48,6 +48,7 @@ export const CLIENT_JS = `(() => {
   const qs = new URLSearchParams(location.search);
   const groupId = qs.get("group") || null;
   const folderId = qs.get("folder") || null;
+  const embedded = qs.get("embed") === "1" || (function () { try { return window.self !== window.top; } catch { return true; } })();
 
   window.bobber = {
     ready,
@@ -55,6 +56,8 @@ export const CLIENT_JS = `(() => {
     groupId,
     /** Folder ID from ?folder= query parameter, or null. */
     folderId,
+    /** True when rendered inside the runtime monitor's embedded iframe (?embed=1). */
+    embedded,
     /** Read/write tables. Built-in tables (agents, messages, triggers) are read-only. */
     sql: (sql, params) => call("sql", { sql, params: params || [] }),
     /** Send text to the router as a user:fe event. Optional opts: { group }. */

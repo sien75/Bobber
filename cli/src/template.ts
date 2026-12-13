@@ -46,7 +46,7 @@ Check \`# Current run\` first, then pick ONE target:
   "super.md": `# Supervisor Rules
 
 Use this file to define supervisor policies:
-- When \`router\` escalates an unhandled or ambiguous inbound event, decide whether to \`stop\` (ignore noise), \`bubble\` (stage a pending item with \`bubble_title\` and Top-3 \`candidates\` for human confirmation), or dispatch directly to an active agent/group.
+- When \`router\` escalates an unhandled or ambiguous inbound event, decide whether to \`stop\` (ignore noise) or dispatch to an active agent/group (or a dedicated triage/classifier group).
 - When a group completes or should be cleaned up, use \`retire_group\`.
 `,
   "agents/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.

@@ -121,20 +121,21 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 
 ### 1. Align Architecture Before Writing Files
 `bobber init <dir>` only drops the starter template files (`README.md`, `router.md`, `super.md`, `agents/worker.md`, `index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
-1. **Execution groups (`group_id`, optional)**: concurrent multi-stage workflows isolated by `group_id`. Either let `super` auto-group (`"group": "new:<id>"`) or stage ambiguous events as human-triage bubbles (`"to": "bubble"` with `bubble_title`, Top-3 `candidates`, `suggested_profile`, `merge_bubble`) resolved in `/monitor/<name>` (wakes `user:triage → router`, records rolling `triage_decisions`); use `"retire_group": ["<id>"]` on completion.
+1. **Execution groups (`group_id`, optional)**: concurrent multi-stage workflows isolated by `group_id`. For noisy external streams that need classification and human feedback, use a dedicated triage group (e.g. `inbox`) with a `classifier` agent whose taxonomy & evolving rules live in `$BOBBER_CONFIG_DIR` (injected via `context:`) and whose classified items live in `workspace/groups/inbox/` or a custom SQLite table; use `"retire_group": ["<id>"]` on completion.
 2. **Ingestion & context**: Resolve opaque external IDs (chats/repos/tickets) to human-readable names inside ingestion scripts before emitting; keep personal/domain context in `$BOBBER_CONFIG_DIR`.
 3. **Stop & output**: Define `stop` conditions and where outputs land (SQLite tables, `index.html`, or external notifications).
 
 ### 2. Write `router.md` (and optional `super.md`)
 - **`router.md`** (Line 1 = instance brief for `bobber ls`): pure `if/else` next-hop rules (`<agent>`, `new:<profile>`, `stop`, `super`). No business logic or SQL; always `stop` once an agent finishes a round.
-- **`super.md`** (optional): supervisor triage (`stop` / `bubble` / dispatch) and retirement rules. `super` receives `super.md`, `router.md`, active groups, pending bubbles, rolling `triage_decisions`, any `$BOBBER_CONFIG_DIR` files declared in `super.md` frontmatter (`context: [...]`), plus the current run's messages. If the run is already in a group, both the router and `super` also see that group's last 20 messages; if not, they see only the current run and no history, which avoids cross-group leaks.
+- **`super.md`** (optional): supervisor escalation (`stop` / dispatch) and retirement rules. `super` receives `super.md`, `router.md`, active groups, any `$BOBBER_CONFIG_DIR` files declared in `super.md` frontmatter (`context: [...]`), plus the current run's messages. If the run is already in a group, both the router and `super` also see that group's last 20 messages; if not, they see only the current run and no history, which avoids cross-group leaks.
 
 ### 3. Write `agents/<role>.md`
 - **Line 1** (after optional YAML frontmatter): one-sentence role summary (Router only sees Line 1; agents only see their own role file). Optional frontmatter `context: [file1, file2]` injects those `$BOBBER_CONFIG_DIR` files into the session bootstrap automatically.
 - **Body**: instructions + `CREATE TABLE IF NOT EXISTS` + read-before-write (`SELECT` active rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary files, `bobber emit --instance <target>` for forwarding. End replies with `[summary] <result>; <questions>` (<= 100 chars).
 
 ### 4. Build `index.html` Safely
-Use `window.bobber` (`bobber.ready`, `bobber.groupId`, `bobber.folderId`, `bobber.sql(sql, params)`, `bobber.send(text, opts)`, `bobber.on("table", cb)`, `bobber.fileUrl(name)`, `bobber.workspace.ls(dir)`, `bobber.workspace.read(path)`, `bobber.workspace.url(path)`).
+Use `window.bobber` (`bobber.ready`, `bobber.groupId`, `bobber.folderId`, `bobber.embedded`, `bobber.sql(sql, params)`, `bobber.send(text, opts)`, `bobber.on("table", cb)`, `bobber.fileUrl(name)`, `bobber.workspace.ls(dir)`, `bobber.workspace.read(path)`, `bobber.workspace.url(path)`).
+- **Embedded viewport first**: `/monitor/<name>` embeds `index.html?group=<id>&embed=1` in the center pane alongside the group chat. When `window.bobber.embedded` is true, hide redundant top navigation bars, use compact spacing/responsive grids for medium-width viewports, and keep full chrome for standalone tabs.
 - **Mandatory**: never run `CREATE TABLE` or write SQL inside `render()` or `bobber.on("table", ...)` (run DDL once on `bobber.ready` or in agents); debounce `bobber.on("table", ...)` (~80ms); group `messages` by `group_id` → `run_id`.
 
 ### 5. Wire Triggers, Docs & Smoke Test
@@ -145,6 +146,6 @@ Use `window.bobber` (`bobber.ready`, `bobber.groupId`, `bobber.folderId`, `bobbe
 - **Pre-flight smoke test**: verify `~/.bobber/.env` & prerequisites → `bobber up <name>` → check `bobber log` → run `bobber emit "..." --instance <name>` and confirm `messages` reaches `stop` and target tables are populated.
 
 ### Built-in Tables (`sql` read-only) & `.env`
-- **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`): `from` = `trigger:*` / `user:fe|cli|triage` / `instance:*` / `agent:*` / `router` / `super`; `to` = `router` / `super` / `agent:*` / `bubble` / `stop`.
-- **`agents`**, **`triggers`**, **`groups`** (`id, title, folder_id, archived, updated_at`), **`folders`**, **`bubbles`**, **`triage_decisions`**, **`token_usage`**.
+- **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`): `from` = `trigger:*` / `user:fe|cli` / `instance:*` / `agent:*` / `router` / `super`; `to` = `router` / `super` / `agent:*` / `user` / `stop`.
+- **`agents`**, **`triggers`**, **`groups`** (`id, title, folder_id, archived, updated_at`), **`folders`**, **`token_usage`**.
 - **`.env`**: `BOBBER_ROUTER_{URL,KEY,MODEL}` (`BOBBER_ROUTER_PROTOCOL`: `jev` | `google`; the router is optional and decision-model only, if unset everything goes to super, `BOBBER_ROUTER_MIN_CONFIDENCE` default `0.5`) and `BOBBER_SUPER_{URL,KEY,MODEL}`.

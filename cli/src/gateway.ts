@@ -7,21 +7,15 @@ import {
   createGroup,
   deleteFolder,
   deleteGroup,
-  getBubble,
   moveGroupToFolder,
-  normalizeGroupId,
-  now,
   openDb,
-  recordTriageDecision,
   renameFolder,
   reorderFolders,
   reorderGroups,
   setGroupTag,
   setGroupTitle,
-  type BubbleCandidate,
 } from "./db.ts";
 import { bobberHome, listInstances, paths, readBlueprintBrief, readBlueprintGroupSpec, readConfig, readPid } from "./instance.ts";
-import { truncate } from "./prompts.ts";
 import { buildLiveSequences, readInstanceTokenBrief } from "./monitor.ts";
 
 export interface GatewayInfo {
@@ -223,31 +217,32 @@ const LIGHT_THEME_CSS = `
   .seq-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   body.monitor-page { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
   .mon-top {
-    height: 52px;
-    padding: 0 18px;
+    height: 40px;
+    padding: 0 14px;
     border-bottom: 1px solid var(--line);
     background: var(--surface);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    gap: 12px;
     flex-shrink: 0;
   }
-  .mon-top-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex-shrink: 0; }
-  .mon-top-left .name { font-size: 16px; font-weight: 600; }
-  .mon-top-right { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: nowrap; }
+  .mon-top-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
+  .mon-top-left .name { font-size: 14.5px; font-weight: 600; }
+  .mon-top-right { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
   .mon-top .btn {
     border: none;
     border-radius: 0;
     background: transparent;
     color: var(--muted);
     font-weight: 500;
-    padding: 4px 8px;
+    padding: 3px 8px;
   }
   .mon-top .btn:hover { background: #e2e8f0; color: var(--text); }
   .mon-top .btn.primary { background: transparent; color: var(--accent); }
   .mon-top .btn.primary:hover { background: #eff6ff; color: var(--accent-hover); }
-  .mon-top #ws-status { border: none; background: transparent; padding: 0 4px; border-radius: 0; }
+  .mon-top .btn.active-toggle { background: #e2e8f0; color: var(--text); }
+  .mon-top #ws-status { border: none; background: transparent; padding: 0 4px; border-radius: 0; font-size: 12px; }
   .mon-brief {
     color: var(--muted);
     font-size: 12.5px;
@@ -263,22 +258,178 @@ const LIGHT_THEME_CSS = `
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 500px;
+    grid-template-columns: 248px minmax(0, 1fr) 440px;
     grid-template-rows: minmax(0, 1fr);
     width: 100vw;
   }
+  main.mon-body.hide-sidebar { grid-template-columns: 0px minmax(0, 1fr) 440px; }
+  main.mon-body.hide-inspector { grid-template-columns: 248px minmax(0, 1fr) 0px; }
+  main.mon-body.hide-sidebar.hide-inspector { grid-template-columns: 0px minmax(0, 1fr) 0px; }
+  main.mon-body.hide-sidebar .chat-sidebar { display: none; }
+  main.mon-body.hide-inspector .inspector-pane { display: none; }
   .mon-body .chat-sidebar {
     height: 100%;
     min-height: 0;
     max-height: none;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
     position: relative;
     border-right: 1px solid var(--line);
     background: #f8fafc;
-    padding: 16px 18px;
+    padding: 12px 12px 16px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
+  }
+  .sidebar-toolbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .sidebar-search {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 7px;
+    border: 1px solid var(--line);
+    background: #ffffff;
+    font-size: 12px;
+    color: var(--text);
+    outline: none;
+    font-family: inherit;
+  }
+  .sidebar-search:focus { border-color: var(--accent); }
+  .sidebar-toolbar .mini-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 5px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .sidebar-toolbar .mini-btn:hover { background: #e2e8f0; color: var(--text); }
+  .tree-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+  .tree-folder {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border: none;
+    background: transparent;
+    flex-shrink: 0;
+  }
+  .tree-folder + .tree-folder {
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+  .tree-folder.drop-over { outline: 1px dashed #475569; background: #f1f5f9; }
+  .tree-folder-head {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    width: fit-content;
+    max-width: 100%;
+    gap: 6px;
+    padding: 2px 4px 2px 0;
+    cursor: pointer;
+    user-select: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 400;
+    min-width: 0;
+  }
+  .tree-folder-head:hover { color: var(--text); }
+  .tree-folder-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .tree-caret {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--muted);
+  }
+  .tree-folder-head:hover .tree-caret { color: var(--text); }
+  .tree-folder-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tree-folder-cnt { font-size: 11px; color: #94a3b8; font-weight: 500; flex-shrink: 0; }
+  .tree-group-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0 0 0 13px;
+  }
+  .tree-group-list .group-card {
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+    box-shadow: none;
+    min-width: 0;
+  }
+  .tree-group-list .group-card:hover { background: #e2e8f0; border-color: transparent; }
+  .tree-group-list .group-card.active {
+    background: #ffffff;
+    border-color: #e2e8f0;
+    box-shadow: none;
+  }
+  .tree-group-list .group-card.active .group-item-name { color: #0f172a; font-weight: 400; }
+  .tree-group-list .group-item-name {
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 1.4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tree-group-list .group-item-title-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tree-group-list .group-item-title-text {
+    flex: 1;
+    min-width: 0;
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tree-group-list .group-item-badges { flex-shrink: 0; }
+  .blueprint-pane {
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--line);
+    background: #ffffff;
+    overflow: hidden;
+  }
+  .blueprint-frame {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: #ffffff;
   }
   .inspector-pane {
     display: flex;
@@ -290,7 +441,7 @@ const LIGHT_THEME_CSS = `
     background: #ffffff;
     position: relative;
   }
-  .inspector-pane, .inspector-pane * { border-radius: 0 !important; }
+  .inspector-pane, .inspector-pane *, .chat-sidebar, .chat-sidebar *:not(.running-dot):not(.done-unread-cnt):not(.group-tag-dot):not(.idle-dot), .blueprint-pane, .mon-top, .mon-top * { border-radius: 0 !important; }
   .inspector-head {
     padding: 10px 18px;
     border-bottom: 1px solid var(--line);
@@ -1012,6 +1163,11 @@ const LIGHT_THEME_CSS = `
   }
   .group-item-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
   .badge.running-cnt { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .group-tag-dot {
+    display: inline-block;
+    border-radius: 50% !important;
+    flex-shrink: 0;
+  }
   .group-item-badges .running-dot-slot {
     width: 18px;
     height: 18px;
@@ -1023,23 +1179,43 @@ const LIGHT_THEME_CSS = `
   .group-item-badges .running-dot {
     width: 8px;
     height: 8px;
-    border-radius: 50%;
-    background: #f87171;
+    border-radius: 50% !important;
+    background: #94a3b8;
+    border: none;
     display: inline-block;
     flex-shrink: 0;
-    animation: running-dot-blink 2.4s ease-in-out infinite;
+    animation: gray-breathe 2.2s ease-in-out infinite;
   }
-  @keyframes running-dot-blink {
-    0%, 100% { opacity: 0.9; box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.35); }
-    50% { opacity: 0; box-shadow: 0 0 0 4px rgba(248, 113, 113, 0); }
+  .group-item-badges .idle-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50% !important;
+    background: #cbd5e1;
+    border: none;
+    display: inline-block;
+    flex-shrink: 0;
   }
-  .badge.done-unread-cnt { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+  @keyframes gray-breathe {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.3; transform: scale(0.88); }
+  }
+  .badge.done-unread-cnt {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px !important;
+    background: #94a3b8;
+    color: #ffffff;
+    border: none;
+    font-size: 10.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
   .badge.done-unread-cnt.running-pulse {
-    animation: running-badge-blink 2.4s ease-in-out infinite;
-  }
-  @keyframes running-badge-blink {
-    0%, 100% { background: #fee2e2; border-color: #fca5a5; color: #dc2626; box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.3); }
-    50% { background: #f1f5f9; border-color: #e2e8f0; color: #64748b; box-shadow: 0 0 0 4px rgba(248, 113, 113, 0); }
+    animation: gray-breathe 2.2s ease-in-out infinite;
   }
   .badge.idle-cnt { background: #f1f5f9; color: #94a3b8; }
   .chat-main { display: flex; flex-direction: column; min-width: 0; background: #ffffff; }
@@ -1419,33 +1595,38 @@ export function renderMonitor(name: string, gwPort: number): string {
 <body class="monitor-page">
   <header class="mon-top">
     <div class="mon-top-left">
-      <a class="back" href="/">← 返回首页</a>
+      <button type="button" class="btn btn-sm" id="toggle-sidebar-btn" title="展开/收起左侧目录">☰</button>
+      <a class="back" href="/">← 首页</a>
       <span class="name">${escHtml(name)}</span>
     </div>
     <div class="mon-top-right">
       <span class="badge ${pid ? "" : "down"}" id="ws-status" title="${escHtml(briefTitle)}">${pid ? `实时连接中… · :${port}` : `○ 实例未运行 · :${port}`}</span>
       <button type="button" class="btn btn-sm" id="seq-refresh">刷新</button>
-      <a class="btn primary btn-sm" href="/instance/${encoded}/" target="_blank" rel="noopener noreferrer">进入实例</a>
+      <a class="btn primary btn-sm" id="open-blueprint-ext" href="/instance/${encoded}/" target="_blank" rel="noopener noreferrer" title="在新标签页全屏打开当前蓝图">独立打开 ↗</a>
+      <button type="button" class="btn btn-sm" id="toggle-inspector-btn" title="展开/收起右侧对话面板">对话 ▸</button>
     </div>
   </header>
 
   <main class="mon-body" id="mon-body">
     <aside class="chat-sidebar" id="chat-sidebar"></aside>
+    <section class="blueprint-pane" id="blueprint-pane">
+      <iframe class="blueprint-frame" id="blueprint-frame" title="蓝图视图"></iframe>
+    </section>
     <section class="inspector-pane" id="inspector-pane">
       <div class="inspector-head">
         <div class="inspector-head-top">
           <div class="inspector-title-wrap" id="inspector-title-wrap">
-            <div class="inspector-title" id="inspector-title">选择左侧气泡或分组</div>
+            <div class="inspector-title" id="inspector-title">选择左侧分组</div>
             <div class="title-popover" id="inspector-title-popover" hidden></div>
           </div>
           <div class="mon-tabs" id="mon-tabs" title="切换右侧视图">
-            <button type="button" class="mon-tab active" data-pane="detail">流程详情</button>
+            <button type="button" class="mon-tab active" data-pane="detail">对话详情</button>
             <button type="button" class="mon-tab" data-pane="usage">Token 消耗</button>
           </div>
         </div>
         <div class="inspector-head-sub">
           <div class="inspector-sub" id="inspector-sub"></div>
-          <a class="enter-group-btn" id="enter-group-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>进入分组</a>
+          <a class="enter-group-btn" id="enter-group-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>独立打开 ↗</a>
         </div>
       </div>
       <div class="inspector-body">
@@ -1498,31 +1679,78 @@ export function renderMonitor(name: string, gwPort: number): string {
     const chatMainEl = document.getElementById("chat-main");
     const usagePaneEl = document.getElementById("usage-pane");
     const tabsEl = document.getElementById("mon-tabs");
+    const blueprintFrameEl = document.getElementById("blueprint-frame");
+    const openBlueprintExtEl = document.getElementById("open-blueprint-ext");
+    const toggleSidebarBtn = document.getElementById("toggle-sidebar-btn");
+    const toggleInspectorBtn = document.getElementById("toggle-inspector-btn");
 
-    let liveState = data.live || { groups: [], folders: [], bubbles: [], profiles: [], decisionCount: 0, usageSummary: null };
+    let liveState = data.live || { groups: [], folders: [], profiles: [], usageSummary: null };
     const initTab = new URLSearchParams(location.search).get("tab");
     const DETAIL_VIEW_KEY = "bobber:detail-view:" + (data.encodedName || data.name || "default");
+    const COLLAPSED_FOLDERS_KEY = "bobber:collapsed-folders:" + (data.encodedName || data.name || "default");
     let savedDetailView = null;
     try {
       const v = localStorage.getItem(DETAIL_VIEW_KEY);
       if (v === "chat" || v === "flow") savedDetailView = v;
     } catch {}
+    let collapsedFolders = new Set();
+    try {
+      const raw = JSON.parse(localStorage.getItem(COLLAPSED_FOLDERS_KEY) || "[]");
+      if (Array.isArray(raw)) collapsedFolders = new Set(raw.map(String));
+    } catch {}
+    function saveCollapsedFolders() {
+      try { localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...collapsedFolders])); } catch {}
+    }
     let inspectorMode = initTab === "usage" ? "usage" : "detail";
-    let detailView = initTab === "chat" ? "chat" : (initTab === "flow" ? "flow" : (savedDetailView || "flow"));
+    let detailView = initTab === "chat" ? "chat" : (initTab === "flow" ? "flow" : (savedDetailView || "chat"));
     let selectedGroupId = new URLSearchParams(location.search).get("group") || null;
-    let selectedBubbleId = null;
+    let isOverviewSelected = !selectedGroupId && new URLSearchParams(location.search).get("view") === "overview";
+    let sidebarQuery = "";
     let showArchived = false;
     let draggingGroupId = null;
-    let showBubbleTrash = false;
-    let showNewFolderForm = false;
-    let showNewGroupForm = false;
-    let inlineNewGroupForBubble = null;
     let highlightRunId = null;
-    let draggingBubbleColKey = null;
+    let currentBlueprintSrc = "";
     let feedPinnedToBottom = true;
     let flowPinnedToBottom = true;
     let programScrollingFeed = false;
     let programScrollingFlow = false;
+
+    if (toggleSidebarBtn && monBodyEl) {
+      toggleSidebarBtn.addEventListener("click", () => {
+        monBodyEl.classList.toggle("hide-sidebar");
+      });
+    }
+    if (toggleInspectorBtn && monBodyEl) {
+      toggleInspectorBtn.addEventListener("click", () => {
+        const hidden = monBodyEl.classList.toggle("hide-inspector");
+        toggleInspectorBtn.textContent = hidden ? "◂ 对话" : "对话 ▸";
+      });
+    }
+    if (composeInputEl && composeFormEl) {
+      composeInputEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          composeFormEl.requestSubmit();
+        }
+      });
+    }
+
+    function syncBlueprintFrame(group) {
+      const base = "/instance/" + data.encodedName + "/";
+      let extHref = base;
+      let embedSrc = base + "?embed=1";
+      if (!isOverviewSelected && group && !group.isUngrouped && group.id) {
+        let qs = "group=" + encodeURIComponent(group.id);
+        if (group.folderId) qs += "&folder=" + encodeURIComponent(group.folderId);
+        extHref = base + "?" + qs;
+        embedSrc = base + "?" + qs + "&embed=1";
+      }
+      if (openBlueprintExtEl) openBlueprintExtEl.href = extHref;
+      if (blueprintFrameEl && currentBlueprintSrc !== embedSrc) {
+        currentBlueprintSrc = embedSrc;
+        blueprintFrameEl.src = embedSrc;
+      }
+    }
 
     function scrollElToBottom(el, setProgramFlag) {
       if (!el) return;
@@ -1905,48 +2133,31 @@ ${MONITOR_MD_JS}
 
     function renderSelectedGroup() {
       const groups = liveState.groups || [];
-      const bubbles = liveState.bubbles || [];
-      const ignoredBubbles = liveState.ignoredBubbles || [];
-      const b = selectedBubbleId ? (bubbles.find((x) => x.id === selectedBubbleId) || ignoredBubbles.find((x) => x.id === selectedBubbleId)) : null;
-      const g = b
-        ? {
-            id: "__bubble_" + b.id,
-            label: "气泡 #" + b.id + " · " + b.title,
-            isUngrouped: false,
-            archived: false,
-            retired: false,
-            runCount: (b.runIds || []).length,
-            hopCount: (b.messages || []).length,
-            duration: "",
-            agents: b.suggestedProfile ? [b.suggestedProfile] : [],
-            tokenTotal: 0,
-            tokenEstimated: false,
-            runTokens: {},
-            messages: b.messages || [],
-          }
-        : groups.find((x) => x.id === selectedGroupId) || groups[0];
+      const g = isOverviewSelected ? null : (groups.find((x) => x.id === selectedGroupId) || groups[0] || null);
+      syncBlueprintFrame(g);
 
       if (!feedEl) return;
 
       if (!g) {
         currentGroup = null;
-        if (inspectorTitleEl) inspectorTitleEl.textContent = "选择左侧气泡或分组";
+        if (inspectorTitleEl) inspectorTitleEl.textContent = isOverviewSelected ? "全部总览" : "选择左侧分组";
         if (inspectorTitlePopoverEl) { inspectorTitlePopoverEl.replaceChildren(); inspectorTitlePopoverEl.hidden = true; }
-        if (inspectorSubEl) inspectorSubEl.textContent = "";
+        if (inspectorSubEl) inspectorSubEl.textContent = isOverviewSelected ? "在左侧选择一个分组即可进入群聊" : "";
         if (enterGroupBtnEl) enterGroupBtnEl.hidden = true;
         updateComposeVisibility();
         const empty = document.createElement("div");
         empty.className = "placeholder";
-        empty.textContent = "暂无运行消息记录 · 发送请求或触发事件后将实时展示";
+        empty.textContent = isOverviewSelected
+          ? "当前展示全部总览 · 点击左侧任意分组可查看群聊与流程"
+          : "暂无运行消息记录 · 发送请求或触发事件后将实时展示";
         feedEl.replaceChildren(empty);
         renderFlow(null);
         return;
       }
       currentGroup = g;
 
-      const subMeta = b
-        ? "待归类气泡 · 来源 " + (b.source || "unknown") + " · " + (b.runIds || []).length + " 条入站"
-        : g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
+      const subMeta =
+        g.runCount + " 轮 · " + g.hopCount + " 条 · " + g.duration + (g.tokenTotal > 0 ? " · " + (g.tokenEstimated ? "~" : "") + fmtTok(g.tokenTotal) + " tok" : "");
       const fullTitleText = g.isUngrouped ? "其他 · 未分组消息" : g.label;
       if (inspectorTitleEl) {
         inspectorTitleEl.textContent = fullTitleText;
@@ -1957,9 +2168,8 @@ ${MONITOR_MD_JS}
         tDiv.textContent = fullTitleText;
         inspectorTitlePopoverEl.appendChild(tDiv);
         const metaParts = [];
-        if (!b && !g.isUngrouped && g.id) metaParts.push("group: " + g.id);
-        const fid = b ? b.folderId : g.folderId;
-        if (fid) metaParts.push("folder: " + fid);
+        if (!g.isUngrouped && g.id) metaParts.push("group: " + g.id);
+        if (g.folderId) metaParts.push("folder: " + g.folderId);
         if (metaParts.length) {
           const mDiv = document.createElement("div");
           mDiv.className = "title-popover-meta";
@@ -1971,7 +2181,7 @@ ${MONITOR_MD_JS}
         inspectorSubEl.textContent = subMeta;
       }
       if (enterGroupBtnEl) {
-        if (!b && !g.isUngrouped && g.id) {
+        if (!g.isUngrouped && g.id) {
           let href = "/instance/" + data.encodedName + "/?group=" + encodeURIComponent(g.id);
           if (g.folderId) href += "&folder=" + encodeURIComponent(g.folderId);
           enterGroupBtnEl.href = href;
@@ -1980,15 +2190,7 @@ ${MONITOR_MD_JS}
           enterGroupBtnEl.hidden = true;
         }
       }
-      if (composeInputEl && composeFormEl) {
-      composeInputEl.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
-          ev.preventDefault();
-          composeFormEl.requestSubmit();
-        }
-      });
-    }
-    updateComposeVisibility();
+      updateComposeVisibility();
 
       const lanesRes = buildLanes(g);
       const laneByRun = new Map(lanesRes.lanes.map((l) => [l.runId, l]));
@@ -2618,11 +2820,11 @@ ${MONITOR_MD_JS}
     }
 
     const GROUP_TAG_SHAPES = [
-      { key: "star", label: "星形", color: "#f59e0b", svg: '<polygon points="8,1.2 10.1,5.5 14.8,6.2 11.4,9.5 12.2,14.2 8,12 3.8,14.2 4.6,9.5 1.2,6.2 5.9,5.5"/>' },
-      { key: "circle", label: "圆形", color: "#ef4444", svg: '<circle cx="8" cy="8" r="5.5"/>' },
-      { key: "triangle", label: "三角形", color: "#10b981", svg: '<polygon points="8,2 14.5,13.5 1.5,13.5"/>' },
-      { key: "square", label: "方形", color: "#6b7280", svg: '<rect x="2.5" y="2.5" width="11" height="11"/>' },
-      { key: "diamond", label: "菱形", color: "#8b5cf6", svg: '<polygon points="8,1.5 14.5,8 8,14.5 1.5,8"/>' },
+      { key: "circle", label: "红色", color: "#ef4444" },
+      { key: "star", label: "橙色", color: "#f59e0b" },
+      { key: "triangle", label: "绿色", color: "#10b981" },
+      { key: "square", label: "蓝色", color: "#38bdf8" },
+      { key: "diamond", label: "紫色", color: "#8b5cf6" },
     ];
     const GROUP_TAG_MAP = new Map(GROUP_TAG_SHAPES.map((s) => [s.key, s]));
 
@@ -2637,11 +2839,14 @@ ${MONITOR_MD_JS}
     function makeShapeIcon(key, size) {
       const spec = GROUP_TAG_MAP.get(key);
       if (!spec) return null;
-      const span = document.createElement("span");
-      span.className = "group-tag-shape";
-      span.title = spec.label;
-      span.innerHTML = '<svg width="' + (size || 12) + '" height="' + (size || 12) + '" viewBox="0 0 16 16" fill="' + spec.color + '" aria-hidden="true">' + spec.svg + "</svg>";
-      return span;
+      const d = size ? Math.max(6, Math.round(size * 0.58)) : 7;
+      const dot = document.createElement("span");
+      dot.className = "group-tag-dot";
+      dot.title = spec.label;
+      dot.style.width = d + "px";
+      dot.style.height = d + "px";
+      dot.style.background = spec.color;
+      return dot;
     }
 
     function openConfirmPopover(anchor, message, confirmLabel, onConfirm, confirmCls) {
@@ -2792,345 +2997,77 @@ ${MONITOR_MD_JS}
         focusInput.select();
       }
       const close = (ev) => {
-        if (ev && menu.contains(ev.target)) return;
+        if (ev && ev.target instanceof Node && menu.contains(ev.target)) return;
         menu.remove();
         document.removeEventListener("click", close, true);
         document.removeEventListener("contextmenu", close, true);
+        window.removeEventListener("blur", close);
+        document.removeEventListener("keydown", onKey, true);
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") close();
       };
       setTimeout(() => {
         document.addEventListener("click", close, true);
         document.addEventListener("contextmenu", close, true);
+        window.addEventListener("blur", close);
+        document.addEventListener("keydown", onKey, true);
       }, 0);
     }
 
     function renderSidebar() {
       const groups = liveState.groups || [];
       const folders = liveState.folders || [];
-      const bubbles = liveState.bubbles || [];
-      const ignoredBubbles = liveState.ignoredBubbles || [];
-      const profiles = liveState.profiles || [];
-      const decisionCount = Number(liveState.decisionCount || 0);
 
       const named = groups.filter((g) => !g.isUngrouped);
       const activeGroups = named.filter((g) => !g.retired && !g.archived);
       const retiredGroups = named.filter((g) => g.retired || g.archived);
       const ungrouped = groups.filter((g) => g.isUngrouped);
-      if (selectedBubbleId && !bubbles.some((b) => b.id === selectedBubbleId) && !ignoredBubbles.some((b) => b.id === selectedBubbleId)) {
-        selectedBubbleId = null;
-      }
-      if (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) {
+
+      if (!isOverviewSelected && (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId))) {
         const first = activeGroups[0] || retiredGroups[0] || groups[0];
         selectedGroupId = first ? first.id : null;
       }
-      if (selectedGroupId && !selectedBubbleId) {
+      if (!isOverviewSelected && selectedGroupId) {
         markGroupDoneSeen(groups.find((g) => g.id === selectedGroupId));
       }
 
-      const prevFoldersRow = sidebarEl ? sidebarEl.querySelector(".folders-row") : null;
-      const prevFoldersScrollLeft = prevFoldersRow ? prevFoldersRow.scrollLeft : 0;
-      const prevBubbleGrid = sidebarEl ? sidebarEl.querySelector(".bubble-columns") : null;
-      const prevBubbleScrollLeft = prevBubbleGrid ? prevBubbleGrid.scrollLeft : 0;
-      const prevBubbleColScrollTop = new Map();
-      const prevFolderColScrollTop = new Map();
-      if (sidebarEl) {
-        sidebarEl.querySelectorAll(".bubble-col[data-col-key]").forEach((el) => {
-          prevBubbleColScrollTop.set(el.getAttribute("data-col-key"), el.scrollTop);
-        });
-        sidebarEl.querySelectorAll(".folder-block[data-col-key] .group-grid").forEach((el) => {
-          const k = el.parentElement && el.parentElement.getAttribute("data-col-key");
-          if (k) prevFolderColScrollTop.set(k, el.scrollTop);
-        });
-      }
-
+      const prevScrollTop = sidebarEl ? sidebarEl.scrollTop : 0;
       const rootFrag = document.createDocumentFragment();
 
-      // ---- 1. Upper Section: Pending Bubbles ----
-      const triageSec = document.createElement("section");
-      triageSec.className = "triage-section";
-      const triageHead = document.createElement("div");
-      triageHead.className = "sec-head";
-      const triageHeadLeft = document.createElement("div");
-      triageHeadLeft.className = "sec-head-left";
-      const triageTitle = document.createElement("h3");
-      triageTitle.className = "sec-title";
-      triageTitle.textContent = showBubbleTrash ? "待归类回收站 (" + ignoredBubbles.length + ")" : "待归类气泡 (" + bubbles.length + ")";
-      const memMeta = document.createElement("span");
-      memMeta.className = "meta";
-      memMeta.textContent = showBubbleTrash
-        ? "最近忽略的 20 条气泡，点击恢复可重新归类"
-        : (decisionCount > 0 ? "已记录 " + decisionCount + " 条归属参考" : "点击建议或拖拽到下方分组完成关联");
-      triageHeadLeft.append(triageTitle, memMeta);
-      triageHead.append(triageHeadLeft);
-      const triageActs = document.createElement("div");
-      triageActs.className = "sec-actions";
-      const trashBtn = document.createElement("button");
-      trashBtn.type = "button";
-      trashBtn.className = "mini-btn";
-      trashBtn.textContent = (showBubbleTrash ? "隐藏回收站" : "展示回收站") + "(" + ignoredBubbles.length + ")";
-      trashBtn.addEventListener("click", () => {
-        showBubbleTrash = !showBubbleTrash;
+      // ---- 1. Top Toolbar: Search + Borderless Actions in One Row ----
+      const toolbar = document.createElement("div");
+      toolbar.className = "sidebar-toolbar";
+
+      const searchInp = document.createElement("input");
+      searchInp.type = "search";
+      searchInp.className = "sidebar-search";
+      searchInp.placeholder = "搜索";
+      searchInp.value = sidebarQuery;
+      searchInp.addEventListener("input", () => {
+        sidebarQuery = searchInp.value;
+        const pos = searchInp.selectionStart;
         renderSidebar();
+        const nextInp = sidebarEl && sidebarEl.querySelector(".sidebar-search");
+        if (nextInp) {
+          nextInp.focus();
+          if (pos != null) try { nextInp.setSelectionRange(pos, pos); } catch {}
+        }
       });
-      triageActs.appendChild(trashBtn);
-      triageHead.append(triageActs);
-      triageSec.append(triageHead);
+      toolbar.appendChild(searchInp);
 
-      if (showBubbleTrash) {
-        if (!ignoredBubbles.length) {
-          const emptyT = document.createElement("div");
-          emptyT.className = "meta";
-          emptyT.style.padding = "6px 2px";
-          emptyT.textContent = "回收站暂无已忽略气泡";
-          triageSec.append(emptyT);
-        } else {
-          const trashRow = document.createElement("div");
-          trashRow.className = "bubble-trash-row";
-          for (const b of ignoredBubbles) {
-            const card = document.createElement("div");
-            card.className = "bubble-card ignored" + (selectedBubbleId === b.id ? " active" : "");
-            card.addEventListener("click", (ev) => {
-              if (ev.target.closest("button")) return;
-              selectedBubbleId = b.id;
-              highlightRunId = null;
-              flowPage = 1;
-              renderSidebar();
-            });
-            const top = document.createElement("div");
-            top.className = "bubble-card-top";
-            const titleEl = document.createElement("div");
-            titleEl.className = "bubble-title";
-            titleEl.textContent = b.title;
-            const runCnt = (b.runIds || []).length;
-            const cntBadge = document.createElement("span");
-            cntBadge.className = "bubble-cnt-badge";
-            setBadgeCount(cntBadge, runCnt);
-            cntBadge.title = runCnt + " 条消息";
-            top.append(titleEl, cntBadge);
-
-            const sumEl = document.createElement("div");
-            sumEl.className = "bubble-sum";
-            sumEl.textContent = b.summary || "(无摘要)";
-
-            const actions = document.createElement("div");
-            actions.className = "bubble-actions";
-            const restBtn = document.createElement("button");
-            restBtn.type = "button";
-            restBtn.className = "bubble-suggest-btn is-new";
-            restBtn.style.textAlign = "right";
-            restBtn.textContent = "恢复";
-            restBtn.addEventListener("click", async () => {
-              if (selectedBubbleId === b.id) selectedBubbleId = null;
-              await postMonitorJson("bubbles", { bubbleId: b.id, action: "restore" });
-            });
-            actions.appendChild(restBtn);
-            card.append(top, sumEl, actions);
-            trashRow.appendChild(card);
-          }
-          triageSec.append(trashRow);
-        }
-      } else if (!bubbles.length) {
-        const emptyB = document.createElement("div");
-        emptyB.className = "meta";
-        emptyB.style.padding = "6px 2px";
-        emptyB.textContent = "暂无待归类气泡";
-        triageSec.append(emptyB);
-      } else {
-        const bColsWrap = document.createElement("div");
-        bColsWrap.className = "bubble-columns";
-        const activeGroupMap = new Map(activeGroups.map((g) => [g.id, g]));
-        const folderNameMap = new Map(folders.map((f) => [f.id, f.name]));
-        const folderIdsSet = new Set(folders.map((f) => f.id));
-
-        const makeBubbleCard = (b, colKey) => {
-          const card = document.createElement("div");
-          card.className = "bubble-card" + (selectedBubbleId === b.id ? " active" : "");
-          card.draggable = true;
-          card.addEventListener("dragstart", (ev) => {
-            draggingBubbleColKey = colKey;
-            ev.dataTransfer && ev.dataTransfer.setData("text/bobber-bubble", String(b.id));
-          });
-          card.addEventListener("dragend", () => {
-            draggingBubbleColKey = null;
-          });
-          card.addEventListener("click", (ev) => {
-            if (ev.target.closest("button, select, input, form")) return;
-            selectedBubbleId = b.id;
-            highlightRunId = null;
-            flowPage = 1;
-            renderSidebar();
-          });
-
-          const top = document.createElement("div");
-          top.className = "bubble-card-top";
-          const titleEl = document.createElement("div");
-          titleEl.className = "bubble-title";
-          titleEl.textContent = b.title;
-          const runCnt = (b.runIds || []).length;
-          const cntBadge = document.createElement("span");
-          cntBadge.className = "bubble-cnt-badge";
-          setBadgeCount(cntBadge, runCnt);
-          cntBadge.title = runCnt + " 条消息";
-          top.append(titleEl, cntBadge);
-
-          const sumEl = document.createElement("div");
-          sumEl.className = "bubble-sum";
-          sumEl.textContent = b.summary || "(无摘要)";
-
-          card.append(top, sumEl);
-
-          const actions = document.createElement("div");
-          actions.className = "bubble-actions";
-
-          const topCand = (b.candidates || []).find((c) => activeGroupMap.has(c.group));
-          const linkedGroupId = topCand ? topCand.group : null;
-          if (linkedGroupId) {
-            card.addEventListener("mouseenter", () => {
-              const el = sidebarEl && sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(linkedGroupId) + '"]');
-              if (el) el.classList.add("bubble-linked-hover");
-            });
-            card.addEventListener("mouseleave", () => {
-              if (selectedBubbleId === b.id) return;
-              const el = sidebarEl && sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(linkedGroupId) + '"]');
-              if (el) el.classList.remove("bubble-linked-hover");
-            });
-          }
-          const sugBtn = document.createElement("button");
-          sugBtn.type = "button";
-          if (topCand) {
-            const targetGrp = activeGroupMap.get(topCand.group);
-            sugBtn.className = "bubble-suggest-btn";
-            sugBtn.textContent = "→ " + (targetGrp ? targetGrp.label : topCand.group);
-            sugBtn.title = (topCand.reason ? topCand.reason + "\\n" : "") + "点击并入「" + (targetGrp ? targetGrp.label : topCand.group) + "」";
-            sugBtn.addEventListener("click", async () => {
-              selectedBubbleId = null;
-              selectedGroupId = topCand.group;
-              await postMonitorJson("bubbles", { bubbleId: b.id, action: "assign", groupId: topCand.group });
-            });
-          } else {
-            sugBtn.className = "bubble-suggest-btn is-new";
-            sugBtn.textContent = "→ 新建";
-            sugBtn.title = "点击基于此气泡新建分组";
-            sugBtn.addEventListener("click", async () => {
-              selectedBubbleId = null;
-              const res = await postMonitorJson("bubbles", {
-                bubbleId: b.id,
-                action: "new_group",
-                title: b.title,
-                folderId: b.folderId || null,
-                profile: b.suggestedProfile || null,
-              });
-              if (res && res.result && res.result.groupId) {
-                selectedGroupId = res.result.groupId;
-                setGroupUrl(selectedGroupId);
-              }
-            });
-          }
-
-          const sep = document.createElement("span");
-          sep.className = "toolbar-sep";
-          sep.textContent = "|";
-
-          const ignBtn = document.createElement("button");
-          ignBtn.type = "button";
-          ignBtn.className = "bubble-ignore-btn";
-          ignBtn.textContent = "忽略";
-          ignBtn.addEventListener("click", async () => {
-            if (selectedBubbleId === b.id) selectedBubbleId = null;
-            await postMonitorJson("bubbles", { bubbleId: b.id, action: "ignore" });
-          });
-
-          actions.append(sugBtn, sep, ignBtn);
-          card.appendChild(actions);
-          return card;
-        };
-
-        const colBuckets = new Map();
-        folders.forEach((f) => colBuckets.set(f.id, []));
-        const defaultBucket = [];
-        for (const b of bubbles) {
-          if (b.folderId && folderIdsSet.has(b.folderId)) {
-            colBuckets.get(b.folderId).push(b);
-            continue;
-          }
-          const topCand = (b.candidates || []).find((c) => activeGroupMap.has(c.group));
-          const grp = topCand ? activeGroupMap.get(topCand.group) : null;
-          if (grp && grp.folderId && folderIdsSet.has(grp.folderId)) {
-            colBuckets.get(grp.folderId).push(b);
-          } else {
-            defaultBucket.push(b);
-          }
-        }
-
-        const appendBubbleCol = (colKey, colItems) => {
-          const col = document.createElement("div");
-          col.className = "bubble-col";
-          col.setAttribute("data-col-key", colKey);
-          col.addEventListener("dragover", (ev) => {
-            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-bubble") && draggingBubbleColKey !== colKey) {
-              ev.preventDefault();
-              col.classList.add("drop-over");
-            }
-          });
-          col.addEventListener("dragleave", () => col.classList.remove("drop-over"));
-          col.addEventListener("drop", async (ev) => {
-            col.classList.remove("drop-over");
-            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
-            if (bid && draggingBubbleColKey !== colKey) {
-              ev.preventDefault();
-              draggingBubbleColKey = null;
-              await postMonitorJson("bubbles", {
-                bubbleId: Number(bid),
-                action: "move_folder",
-                folderId: colKey === "__default__" ? null : colKey,
-              });
-            }
-          });
-          colItems.forEach((b) => col.appendChild(makeBubbleCard(b, colKey)));
-          bColsWrap.appendChild(col);
-        };
-
-        folders.forEach((f) => {
-          appendBubbleCol(f.id, colBuckets.get(f.id) || []);
-        });
-
-        const hasDefaultColBelow = activeGroups.some((g) => !g.folderId || !folderIdsSet.has(g.folderId)) || ungrouped.length > 0 || !folders.length;
-        if (hasDefaultColBelow || defaultBucket.length) {
-          appendBubbleCol("__default__", defaultBucket);
-        }
-
-        triageSec.append(bColsWrap);
-      }
-      rootFrag.appendChild(triageSec);
-
-      // ---- 2. Lower Section: Confirmed Folders & Requirements ----
-      const boardSec = document.createElement("section");
-      boardSec.className = "board-section";
-      const foldersRow = document.createElement("div");
-      foldersRow.className = "folders-row";
-      const boardHead = document.createElement("div");
-      boardHead.className = "sec-head";
-      const boardLeft = document.createElement("div");
-      boardLeft.className = "sec-head-left";
-      const boardTitle = document.createElement("h3");
-      boardTitle.className = "sec-title";
-      boardTitle.textContent = showArchived
-        ? "已归档的分组 (" + retiredGroups.length + ")"
-        : "已确定的分类与分组 (" + activeGroups.length + ")";
-      boardLeft.appendChild(boardTitle);
-
-      const boardActions = document.createElement("div");
-      boardActions.className = "sec-actions";
       const selGroup = selectedGroupId ? groups.find((g) => g.id === selectedGroupId && !g.isUngrouped) : null;
 
       const addFolderBtn = document.createElement("button");
       addFolderBtn.type = "button";
       addFolderBtn.className = "mini-btn";
-      addFolderBtn.textContent = "+ 分类";
+      addFolderBtn.textContent = "+分类";
+      addFolderBtn.title = "新建分类";
       addFolderBtn.addEventListener("click", async () => {
         const nameVal = await showSidebarModal({
           title: "新建分类",
           input: "",
-          placeholder: "输入新分类名称（如：websdk / portal）",
+          placeholder: "输入新分类名称（如：收件箱 / websdk / portal）",
           confirmText: "创建分类",
         });
         if (nameVal && nameVal.trim()) {
@@ -3141,7 +3078,8 @@ ${MONITOR_MD_JS}
       const addGroupBtn = document.createElement("button");
       addGroupBtn.type = "button";
       addGroupBtn.className = "mini-btn";
-      addGroupBtn.textContent = "+ 分组";
+      addGroupBtn.textContent = "+分组";
+      addGroupBtn.title = "新建分组";
       addGroupBtn.addEventListener("click", async () => {
         const defaultFolderId = selGroup && selGroup.folderId ? selGroup.folderId : "";
         const res = await showSidebarModal({
@@ -3168,27 +3106,36 @@ ${MONITOR_MD_JS}
         }
       });
 
-      boardActions.append(addFolderBtn, addGroupBtn);
+      toolbar.append(addFolderBtn, addGroupBtn);
       if (retiredGroups.length) {
         const archBtn = document.createElement("button");
         archBtn.type = "button";
         archBtn.className = "mini-btn";
-        archBtn.textContent = (showArchived ? "隐藏归档" : "展示归档") + "(" + retiredGroups.length + ")";
+        archBtn.textContent = showArchived ? "返回" : "归档";
+        archBtn.title = (showArchived ? "返回活跃分组" : "查看已归档分组") + " (" + retiredGroups.length + ")";
         archBtn.addEventListener("click", () => {
           showArchived = !showArchived;
           renderSidebar();
         });
-        boardActions.appendChild(archBtn);
+        toolbar.appendChild(archBtn);
       }
-      boardHead.append(boardLeft, boardActions);
-      boardSec.appendChild(boardHead);
+      rootFrag.appendChild(toolbar);
+
+      // ---- 3. Vertical Folder + Group Tree ----
+      const treeList = document.createElement("div");
+      treeList.className = "tree-list";
+      const q = sidebarQuery.trim().toLowerCase();
+      const matchQuery = (g) => {
+        if (!q) return true;
+        return String(g.label || "").toLowerCase().includes(q) || String(g.id || "").toLowerCase().includes(q);
+      };
 
       const folderIds = new Set(folders.map((f) => f.id));
       const makeGroupBtn = (g, folderOpts) => {
         const card = document.createElement("div");
         card.className =
           "group-card group-item" +
-          (!selectedBubbleId && g.id === selectedGroupId ? " active" : "") +
+          (!isOverviewSelected && g.id === selectedGroupId ? " active" : "") +
           (g.retired || g.archived ? " retired" : "");
         card.setAttribute("data-group-id", g.id);
         card.draggable = !g.isUngrouped;
@@ -3208,10 +3155,7 @@ ${MONITOR_MD_JS}
           });
           card.addEventListener("dragover", (ev) => {
             if (!ev.dataTransfer) return;
-            if (ev.dataTransfer.types.includes("text/bobber-bubble")) {
-              ev.preventDefault();
-              card.classList.add("drop-over");
-            } else if (folderOpts && !(g.retired || g.archived) && ev.dataTransfer.types.includes("text/bobber-group") && draggingGroupId !== g.id) {
+            if (folderOpts && !(g.retired || g.archived) && ev.dataTransfer.types.includes("text/bobber-group") && draggingGroupId !== g.id) {
               ev.preventDefault();
               const rect = card.getBoundingClientRect();
               const before = ev.clientY < rect.top + rect.height / 2;
@@ -3222,15 +3166,6 @@ ${MONITOR_MD_JS}
           card.addEventListener("dragleave", () => card.classList.remove("drop-over", "drop-before", "drop-after"));
           card.addEventListener("drop", async (ev) => {
             card.classList.remove("drop-over", "drop-before", "drop-after");
-            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
-            if (bid) {
-              ev.preventDefault();
-              ev.stopPropagation();
-              selectedBubbleId = null;
-              selectedGroupId = g.id;
-              await postMonitorJson("bubbles", { bubbleId: Number(bid), action: "assign", groupId: g.id });
-              return;
-            }
             const gid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-group");
             if (gid && gid !== g.id && folderOpts && !(g.retired || g.archived)) {
               ev.preventDefault();
@@ -3254,45 +3189,37 @@ ${MONITOR_MD_JS}
 
         const nameRow = document.createElement("div");
         nameRow.className = "group-item-name";
+        const titleWrap = document.createElement("span");
+        titleWrap.className = "group-item-title-wrap";
         const nameSpan = document.createElement("span");
+        nameSpan.className = "group-item-title-text";
         nameSpan.textContent = g.label;
-        if (!g.isUngrouped) card.title = g.label !== g.id ? g.label + "\\n" + g.id : g.label;
+        titleWrap.append(nameSpan);
+        card.title = !g.isUngrouped && g.label !== g.id ? g.label + "\\n" + g.id : g.label;
         const lanesRes = buildLanes(g);
         const running = lanesRes.runningCount;
         const seenMs = seenDoneMap[g.id] || 0;
-        const unreadDone = g.id === selectedGroupId && !selectedBubbleId
+        const unreadDone = g.id === selectedGroupId && !isOverviewSelected
           ? 0
           : lanesRes.lanes.filter((l) => l.status === "done" && l.lastMs > seenMs).length;
-        nameRow.append(nameSpan);
-        const tagIcon = g.tag ? makeShapeIcon(g.tag, 12) : null;
-        const badges = document.createElement("span");
-        badges.className = "group-item-badges";
-        if (tagIcon) badges.append(tagIcon);
-        if (unreadDone > 0) {
-          const doneSpan = document.createElement("span");
-          doneSpan.className = "badge done-unread-cnt" + (running > 0 ? " running-pulse" : "");
-          setBadgeCount(doneSpan, unreadDone);
-          doneSpan.title = running > 0
-            ? "进行中 " + running + " 轮 · 已完成未查看 " + unreadDone + " 轮"
-            : "已完成未查看 " + unreadDone + " 轮";
-          badges.append(doneSpan);
-        } else if (running > 0) {
-          const slot = document.createElement("span");
-          slot.className = "running-dot-slot";
-          slot.title = "进行中 " + running + " 轮（共 " + g.runCount + " 轮）";
+        nameRow.append(titleWrap);
+
+        const tagSpec = g.tag ? GROUP_TAG_MAP.get(g.tag) : null;
+        const activeFill = tagSpec ? tagSpec.color : "#94a3b8";
+        const idleFill = tagSpec ? tagSpec.color : "#cbd5e1";
+
+        if (running > 0 || tagSpec) {
+          const badges = document.createElement("span");
+          badges.className = "group-item-badges";
           const dotSpan = document.createElement("span");
-          dotSpan.className = "running-dot";
-          slot.append(dotSpan);
-          badges.append(slot);
+          dotSpan.className = running > 0 ? "running-dot" : "idle-dot";
+          dotSpan.style.background = running > 0 ? activeFill : idleFill;
+          dotSpan.title = (tagSpec ? tagSpec.label + " · " : "") + (running > 0 ? "进行中 " + running + " 轮" : "空闲");
+          badges.append(dotSpan);
+          nameRow.append(badges);
         }
-        nameRow.append(badges);
-
-        const lastMsg = (g.messages || []).slice().reverse().find((m) => (m.summary || m.content || "").trim());
-        const snippet = document.createElement("div");
-        snippet.className = "group-card-snippet";
-        snippet.textContent = lastMsg ? clipText(lastMsg.summary || lastMsg.content, 60) : (g.agents && g.agents.length ? [...new Set(g.agents.map(displayActor))].join(", ") : "暂无进展");
-
         card.append(nameRow);
+
         if (!g.isUngrouped) {
           card.addEventListener("contextmenu", (ev) => {
             ev.preventDefault();
@@ -3345,7 +3272,7 @@ ${MONITOR_MD_JS}
         }
         card.addEventListener("click", (ev) => {
           if (ev.target.closest("button, select, input")) return;
-          selectedBubbleId = null;
+          isOverviewSelected = false;
           selectedGroupId = g.id;
           highlightRunId = null;
           feedPinnedToBottom = true;
@@ -3359,14 +3286,23 @@ ${MONITOR_MD_JS}
         return card;
       };
 
+      const tagRank = (g) => {
+        const idx = GROUP_TAG_SHAPES.findIndex((s) => s.key === g.tag);
+        return idx >= 0 ? idx : GROUP_TAG_SHAPES.length;
+      };
+
       const renderFolderBlock = (opts) => {
-        const items = opts.items;
+        const filtered = opts.items.filter(matchQuery).slice().sort((a, b) => tagRank(a) - tagRank(b));
+        if (q && !filtered.length) return null;
+        const colKey = opts.folderId || "__default__";
+        const isCollapsed = !q && collapsedFolders.has(colKey);
+
         const sec = document.createElement("div");
-        sec.className = "folder-block";
-        sec.setAttribute("data-col-key", opts.folderId || "__default__");
+        sec.className = "tree-folder" + (!isCollapsed && filtered.length ? " is-open" : "");
+        sec.setAttribute("data-col-key", colKey);
         if (opts.droppable) {
           sec.addEventListener("dragover", (ev) => {
-            if (ev.dataTransfer && (ev.dataTransfer.types.includes("text/bobber-group") || ev.dataTransfer.types.includes("text/bobber-bubble"))) {
+            if (ev.dataTransfer && ev.dataTransfer.types.includes("text/bobber-group")) {
               ev.preventDefault();
               sec.classList.add("drop-over");
             }
@@ -3378,35 +3314,35 @@ ${MONITOR_MD_JS}
             if (gid) {
               ev.preventDefault();
               await postMonitorJson("groups", { action: "move", groupId: gid, folderId: opts.folderId });
-              return;
-            }
-            const bid = ev.dataTransfer && ev.dataTransfer.getData("text/bobber-bubble");
-            if (bid) {
-              ev.preventDefault();
-              const bObj = bubbles.find((x) => x.id === Number(bid));
-              if (!bObj) return;
-              selectedBubbleId = null;
-              const res = await postMonitorJson("bubbles", {
-                bubbleId: bObj.id,
-                action: "new_group",
-                title: bObj.title,
-                folderId: opts.folderId || null,
-                profile: bObj.suggestedProfile || null,
-              });
-              if (res && res.result && res.result.groupId) {
-                selectedGroupId = res.result.groupId;
-                setGroupUrl(selectedGroupId);
-              }
             }
           });
         }
 
         const head = document.createElement("div");
-        head.className = "folder-head";
+        head.className = "tree-folder-head";
+        head.title = opts.name + " (" + filtered.length + ")";
+        const left = document.createElement("span");
+        left.className = "tree-folder-left";
+        const caret = document.createElement("span");
+        caret.className = "tree-caret";
+        caret.innerHTML = isCollapsed
+          ? '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 3.5h4.2l1.4 1.6h6.9v7.65H1.75V3.5z"/></svg>'
+          : '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 3.5h4.2l1.4 1.6h6.4v2H3.1l-1.35 5.65V3.5z"/><path d="M3.1 7.1h11.15l-1.2 5.65H1.75L3.1 7.1z"/></svg>';
         const titleEl = document.createElement("span");
-        titleEl.className = "folder-title" + (opts.muted ? " muted" : "");
-        titleEl.textContent = opts.name + " (" + items.length + ")";
-        head.appendChild(titleEl);
+        titleEl.className = "tree-folder-name";
+        titleEl.textContent = opts.name;
+        left.append(caret, titleEl);
+        const cntEl = document.createElement("span");
+        cntEl.className = "tree-folder-cnt";
+        cntEl.textContent = String(filtered.length);
+        head.append(left, cntEl);
+        head.addEventListener("click", () => {
+          if (collapsedFolders.has(colKey)) collapsedFolders.delete(colKey);
+          else collapsedFolders.add(colKey);
+          saveCollapsedFolders();
+          renderSidebar();
+        });
+
         if (opts.editableFolder) {
           const f = opts.editableFolder;
           head.addEventListener("contextmenu", (ev) => {
@@ -3441,20 +3377,29 @@ ${MONITOR_MD_JS}
         }
 
         sec.appendChild(head);
-        if (items.length) {
-          const grid = document.createElement("div");
-          grid.className = "group-grid";
-          items.forEach((g) => grid.appendChild(makeGroupBtn(g, opts)));
-          sec.appendChild(grid);
+        if (!isCollapsed && filtered.length) {
+          const list = document.createElement("div");
+          list.className = "tree-group-list";
+          filtered.forEach((g) => list.appendChild(makeGroupBtn(g, opts)));
+          sec.appendChild(list);
         }
         return sec;
       };
 
       if (showArchived) {
-        const archGrid = document.createElement("div");
-        archGrid.className = "group-grid archived-grid";
-        retiredGroups.forEach((g) => archGrid.appendChild(makeGroupBtn(g, null)));
-        foldersRow.appendChild(archGrid);
+        const archItems = retiredGroups.filter(matchQuery);
+        const archList = document.createElement("div");
+        archList.className = "tree-group-list archived-standalone";
+        archItems.forEach((g) => archList.appendChild(makeGroupBtn(g, null)));
+        if (!archItems.length) {
+          const emp = document.createElement("div");
+          emp.className = "meta";
+          emp.style.padding = "8px 4px";
+          emp.textContent = "暂无已归档分组";
+          treeList.appendChild(emp);
+        } else {
+          treeList.appendChild(archList);
+        }
       } else {
         folders.forEach((f) => {
           const items = activeGroups.filter((g) => g.folderId === f.id);
@@ -3466,7 +3411,7 @@ ${MONITOR_MD_JS}
             editableFolder: f,
             muted: false,
           });
-          if (blk) foldersRow.appendChild(blk);
+          if (blk) treeList.appendChild(blk);
         });
 
         const defaultItems = [...activeGroups.filter((g) => !g.folderId || !folderIds.has(g.folderId)), ...ungrouped];
@@ -3479,51 +3424,15 @@ ${MONITOR_MD_JS}
             editableFolder: null,
             muted: true,
           });
-          if (blk) foldersRow.appendChild(blk);
+          if (blk) treeList.appendChild(blk);
         }
       }
 
-      boardSec.appendChild(foldersRow);
-      rootFrag.appendChild(boardSec);
+      rootFrag.appendChild(treeList);
       if (sidebarEl) {
         sidebarEl.replaceChildren(rootFrag);
-        if (selectedBubbleId) {
-          const selB = bubbles.find((x) => x.id === selectedBubbleId);
-          const selTop = selB && (selB.candidates || []).find((c) => activeGroups.some((ag) => ag.id === c.group));
-          if (selTop) {
-            const linkedEl = sidebarEl.querySelector('.group-card[data-group-id="' + CSS.escape(selTop.group) + '"]');
-            if (linkedEl) linkedEl.classList.add("bubble-linked-hover");
-          }
-        }
-        foldersRow.scrollLeft = prevFoldersScrollLeft;
-        sidebarEl.querySelectorAll(".bubble-col[data-col-key]").forEach((el) => {
-          const st = prevBubbleColScrollTop.get(el.getAttribute("data-col-key"));
-          if (st) el.scrollTop = st;
-        });
-        sidebarEl.querySelectorAll(".folder-block[data-col-key] .group-grid").forEach((el) => {
-          const k = el.parentElement && el.parentElement.getAttribute("data-col-key");
-          const st = k ? prevFolderColScrollTop.get(k) : 0;
-          if (st) el.scrollTop = st;
-        });
-        const nextBubbleCols = sidebarEl.querySelector(".bubble-columns");
-        if (nextBubbleCols) {
-          nextBubbleCols.scrollLeft = prevBubbleScrollLeft;
-          let syncingScroll = false;
-          nextBubbleCols.addEventListener("scroll", () => {
-            if (syncingScroll) return;
-            syncingScroll = true;
-            foldersRow.scrollLeft = nextBubbleCols.scrollLeft;
-            syncingScroll = false;
-          });
-          foldersRow.addEventListener("scroll", () => {
-            if (syncingScroll) return;
-            syncingScroll = true;
-            nextBubbleCols.scrollLeft = foldersRow.scrollLeft;
-            syncingScroll = false;
-          });
-        }
+        sidebarEl.scrollTop = prevScrollTop;
       }
-      fitFolderRows();
       renderSelectedGroup();
       if (inspectorMode === "usage") renderUsagePane();
     }
@@ -3613,7 +3522,7 @@ ${MONITOR_MD_JS}
     if (composeFormEl) {
       composeFormEl.addEventListener("submit", async (ev) => {
         ev.preventDefault();
-        if (!composeInputEl || composeInputEl.disabled || !selectedGroupId || selectedBubbleId) return;
+        if (!composeInputEl || composeInputEl.disabled || !selectedGroupId || isOverviewSelected) return;
         const text = composeInputEl.value.trim();
         if (!text) return;
         composeInputEl.value = "";
@@ -3653,7 +3562,7 @@ ${MONITOR_MD_JS}
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.type === "table" && msg.data && Array.isArray(msg.data.tables)) {
           const ts = msg.data.tables;
-          if (ts.includes("messages") || ts.includes("agents") || ts.includes("groups") || ts.includes("token_usage") || ts.includes("folders") || ts.includes("bubbles") || ts.includes("triage_decisions")) {
+          if (ts.includes("messages") || ts.includes("agents") || ts.includes("groups") || ts.includes("token_usage") || ts.includes("folders")) {
             scheduleRefresh();
           }
         }
@@ -3909,109 +3818,6 @@ export async function runGateway(opts: { port?: number } = {}) {
                 },
               );
               return json({ ok: true, live: buildLiveSequences(name) });
-            } catch (e) {
-              return json({ error: (e as Error).message }, 400);
-            }
-          }
-
-          const bubblesMatch = /^\/monitor\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/bubbles$/.exec(pathname);
-          if (bubblesMatch && req.method === "POST") {
-            const name = decodeURIComponent(bubblesMatch[1]!);
-            try {
-              const body: any = await req.json().catch(() => ({}));
-              const bubbleId = Number(body.bubbleId ?? body.id);
-              const action = String(body.action ?? "") as "assign" | "new_group" | "ignore" | "move_folder" | "restore";
-              if (!Number.isFinite(bubbleId) || bubbleId <= 0) return json({ error: "invalid bubbleId" }, 400);
-              if (!["assign", "new_group", "ignore", "move_folder", "restore"].includes(action)) return json({ error: "invalid bubble action" }, 400);
-              if (action === "move_folder" || action === "restore") {
-                const db = openDb(paths(name).db);
-                try {
-                  if (action === "move_folder") {
-                    const fid = body.folderId ? String(body.folderId) : null;
-                    db.run(`UPDATE bubbles SET folder_id = ?, candidates = '[]', updated_at = ? WHERE id = ?`, [fid, now(), bubbleId]);
-                  } else {
-                    db.run(`UPDATE bubbles SET status = 'pending', updated_at = ? WHERE id = ?`, [now(), bubbleId]);
-                  }
-                } finally {
-                  db.close();
-                }
-                return json({ ok: true, live: buildLiveSequences(name) });
-              }
-              const result = await callDaemonOrLocal(
-                name,
-                "bubble/resolve",
-                {
-                  bubbleId,
-                  action,
-                  groupId: body.groupId ? String(body.groupId) : undefined,
-                  title: body.title ? String(body.title) : undefined,
-                  folderId: body.folderId ? String(body.folderId) : null,
-                  profile: body.profile ? String(body.profile) : null,
-                  wake: body.wake !== false,
-                },
-                (db) => {
-                  const b = getBubble(db, bubbleId);
-                  if (!b) throw new Error(`unknown bubble: ${bubbleId}`);
-                  let candidates: BubbleCandidate[] = [];
-                  try {
-                    const p = JSON.parse(b.candidates || "[]");
-                    if (Array.isArray(p)) candidates = p;
-                  } catch {}
-                  const aiTopGroup = candidates[0]?.group ?? null;
-                  let runIds: number[] = [];
-                  try {
-                    const p = JSON.parse(b.run_ids || "[]");
-                    if (Array.isArray(p)) runIds = p.map(Number).filter(Number.isFinite);
-                  } catch {}
-                  if (action === "ignore") {
-                    db.run(`UPDATE bubbles SET status = 'ignored', updated_at = ? WHERE id = ?`, [now(), b.id]);
-                    recordTriageDecision(db, {
-                      source: b.source,
-                      bubbleTitle: b.title,
-                      eventExcerpt: truncate(b.summary, 240),
-                      aiTopGroup,
-                      action: "ignore",
-                    });
-                    return;
-                  }
-                  let targetGroupId: string;
-                  let targetGroupTitle: string;
-                  if (action === "new_group") {
-                    const created = createGroup(db, {
-                      id: body.groupId ? String(body.groupId) : undefined,
-                      title: String(body.title ?? "").trim() || b.title,
-                      folderId: body.folderId ? String(body.folderId) : null,
-                    });
-                    targetGroupId = created.id;
-                    targetGroupTitle = created.title;
-                  } else {
-                    const gid = normalizeGroupId(String(body.groupId ?? ""), { stripNewPrefix: true });
-                    if (!gid) throw new Error("missing groupId");
-                    archiveGroup(db, gid, false);
-                    const row = db.query(`SELECT title FROM groups WHERE id = ?`).get(gid) as { title: string } | null;
-                    targetGroupId = gid;
-                    targetGroupTitle = row?.title || gid;
-                  }
-                  for (const rid of runIds) {
-                    db.run(`UPDATE messages SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
-                    db.run(`UPDATE token_usage SET group_id = ? WHERE run_id = ?`, [targetGroupId, rid]);
-                  }
-                  db.run(
-                    `UPDATE bubbles SET status = 'assigned', assigned_group_id = ?, updated_at = ? WHERE id = ?`,
-                    [targetGroupId, now(), b.id],
-                  );
-                  recordTriageDecision(db, {
-                    source: b.source,
-                    bubbleTitle: b.title,
-                    eventExcerpt: truncate(b.summary, 240),
-                    aiTopGroup,
-                    action,
-                    chosenGroupId: targetGroupId,
-                    chosenGroupTitle: targetGroupTitle,
-                  });
-                },
-              );
-              return json({ ok: true, result, live: buildLiveSequences(name) });
             } catch (e) {
               return json({ error: (e as Error).message }, 400);
             }
