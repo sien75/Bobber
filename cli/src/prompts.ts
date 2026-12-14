@@ -1,4 +1,4 @@
-// Prompt templates for router, super and agents. All plain text; only router/super output is JSON.
+// Prompt templates for group-chat router and agents. All plain text; only chat-router output is JSON.
 
 export function groupRouterDecisionInstructions(userRole = "user"): string {
   const role = userRole.trim() || "user";
@@ -11,32 +11,21 @@ export function groupRouterDecisionInstructions(userRole = "user"): string {
   );
 }
 
+export const ROUTER_CHAT_SYSTEM = `You are the group-chat router. Follow # Group Rules and inspect # Current run first.
+Pick ONE next target from # Team members (<role> or human userRole) or "stop" when silently done.
+Output JSON only: {"to": "<choice>", "reason": "<brief reason>"}`;
+
 export function stripAgentSuffix(actor: string): string {
   const s = actor.startsWith("agent:") ? actor.slice(6) : actor;
   const m = /^([a-zA-Z][\w-]*)-\d+$/.exec(s);
   return m ? m[1]! : s;
 }
-export const ROUTER_DECISION_INSTRUCTIONS =
-  "You are the router (dispatcher). Follow the # Router Rules if/else rules and check # Current run first. " +
-  "Pick ONE next target: reuse a running agent or create new:<profile> for an unhandled inbound event; " +
-  'pick "stop" if an agent already replied in # Current run and no further step is needed; ' +
-  'pick "super" if unsure or if agent retirement / trigger changes / complex instructions are needed.';
-
-export const SUPER_SYSTEM = `You are the supervisor. The dispatcher could not decide the next step.
-Based on the state below, decide ONE target:
-- <agent name>: hand the task to an existing active agent.
-- new:<profile>: create a new agent from a profile and hand the task to it.
-- stop: nothing more to do, noise/irrelevant, or cannot proceed further.
-You may also assign or create an execution group ("group": "<existing_group_id>" or "new:<group_id>", plus an optional short human-readable "group_title" when creating or updating a group), retire agents ("retire") or whole groups ("retire_group"), and add or remove triggers.
-Do not do the work yourself. Output JSON only:
-{"to": "...", "message": "...", "reason": "...", "group": "<group_id | new:<group_id>>", "group_title": "<short title>", "retire": ["<agent name>"], "retire_group": ["<group_id>"], "trigger_add": [{"name": "...", "type": "cron|interval|stream|webhook|watch", "spec": {}}], "trigger_rm": ["<trigger name>"]}
-Only "to" and "reason" are required; all other fields are optional.
-Trigger spec: cron {"expr": "*/5 * * * *", "text": "..."}; interval {"every": "5m", "command": "..."}; stream {"command": "..."}; webhook {"path": "..."}; watch {"path": "..."}.`;
 
 export interface Profile {
   name: string;
   text: string;
   brief: string; // first non-empty line
+  kind?: string;
   scope?: "group" | "global";
   contextFiles?: string[];
 }
@@ -49,47 +38,6 @@ export interface HistoryLine {
 
 export function formatHistory(lines: HistoryLine[]): string {
   return lines.map((l) => `${l.from} → ${l.to}: ${l.text}`).join("\n") || "(none)";
-}
-
-export function routerInput(args: {
-  routerDoc: string;
-  running: { name: string; profile: string; brief: string; groupId?: string | null; groupSummary?: string }[];
-  profiles: Profile[];
-  hop: number;
-  runId: number;
-  groupId?: string | null;
-  groupContext?: HistoryLine[];
-  currentRun: HistoryLine[];
-}): string {
-  const running =
-    args.running
-      .map((a) => {
-        if (a.groupId) {
-          const tail = a.groupSummary ? ` | last: ${a.groupSummary}` : "";
-          return `- ${a.name} (${a.profile}) [group: ${a.groupId}]: ${a.brief}${tail}`;
-        }
-        return `- ${a.name} (${a.profile}): ${a.brief}`;
-      })
-      .join("\n") || "(none)";
-  const profiles = args.profiles.map((p) => `- ${p.name}: ${p.brief}`).join("\n") || "(none)";
-  const groupSection =
-    args.groupId && args.groupContext?.length
-      ? `\n# Group context (group_id=${args.groupId})\n${formatHistory(args.groupContext)}\n`
-      : "";
-  const runHeader = args.groupId
-    ? `# Current run (run_id=${args.runId}, group_id=${args.groupId}, hop=${args.hop})`
-    : `# Current run (run_id=${args.runId}, hop=${args.hop})`;
-  return `# Router Rules
-${args.routerDoc}
-
-# Running agents
-${running}
-
-# Profiles
-${profiles}
-${groupSection}
-${runHeader}
-${formatHistory(args.currentRun)}`;
 }
 
 export function groupRouterInput(args: {
@@ -123,74 +71,6 @@ ${members}
 ${ctxSection}
 # Current run (run_id=${args.runId}, hop=${args.hop})
 ${formatHistory(args.currentRun)}`;
-}
-
-export function superInput(args: {
-  routerDoc: string;
-  superDoc?: string;
-  instanceContext?: string;
-  profiles: Profile[];
-  agents: { name: string; profile: string; status: string; last_active_at: string; group_id?: string | null }[];
-  triggers: { name: string; type: string; spec: string; enabled: number; group_id?: string | null }[];
-  activeGroups?: { id: string; title?: string; folder?: string | null; agents: string[]; summary: string }[];
-  hop: number;
-  escalation: number;
-  runId?: number;
-  groupId?: string | null;
-  currentRun?: HistoryLine[];
-  history: HistoryLine[];
-  why: string;
-}): string {
-  const profiles = args.profiles.map((p) => `## ${p.name}\n${p.text}`).join("\n\n") || "(none)";
-  const agents =
-    args.agents
-      .map((a) => {
-        const g = a.group_id ? ` [group: ${a.group_id}]` : "";
-        return `- ${a.name} (${a.profile})${g}: ${a.status}, last active ${a.last_active_at}`;
-      })
-      .join("\n") || "(none)";
-  const triggers =
-    args.triggers
-      .map((t) => {
-        const g = t.group_id ? ` [group: ${t.group_id}]` : "";
-        return `- ${t.name}${g}: ${t.type} ${t.spec}${t.enabled ? "" : " (disabled)"}`;
-      })
-      .join("\n") || "(none)";
-  const groupsSection =
-    args.activeGroups && args.activeGroups.length
-      ? `\n# Active groups\n${args.activeGroups
-          .map((g) => {
-            const label = g.title && g.title !== g.id ? ` "${g.title}"` : "";
-            const folder = g.folder ? ` [${g.folder}]` : "";
-            const ag = g.agents.length ? ` (agents: ${g.agents.join(", ")})` : "";
-            return `- ${g.id}${label}${folder}${ag}${g.summary ? `: ${g.summary}` : ""}`;
-          })
-          .join("\n")}\n`
-      : "";
-  const runHeader = args.groupId
-    ? `# Current run (run_id=${args.runId}, group_id=${args.groupId}, hop=${args.hop})`
-    : `# Current run (run_id=${args.runId}, hop=${args.hop})`;
-  const current =
-    args.runId !== undefined ? `\n${runHeader}\n${formatHistory(args.currentRun ?? [])}\n` : "\n";
-  const superPolicySection = args.superDoc ? `# Super Rules\n${args.superDoc}\n\n` : "";
-  const ctxSection = args.instanceContext ? `# Instance Context\n${args.instanceContext}\n\n` : "";
-  const historySection = args.history.length
-    ? `\n# Recent messages (hop ${args.hop}, escalation ${args.escalation})\n${formatHistory(args.history)}\n`
-    : `\n# Dispatch meta\nhop ${args.hop}, escalation ${args.escalation}\n`;
-  return `${superPolicySection}${ctxSection}# Router Rules
-${args.routerDoc}
-
-# Profiles
-${profiles}
-
-# Agents
-${agents}
-
-# Triggers
-${triggers}
-${groupsSection}${current}${historySection}
-# Why escalated
-${args.why || "(no reason given)"}`;
 }
 
 export function routerDispatchPrompt(
@@ -240,9 +120,9 @@ export function agentBootstrap(
   const replyRule = groupChat
     ? `# Reply rule
 - Speak naturally like a real teammate chatting (human tone; NO robotic boilerplate, NO pleasantries).
-- Strictly keep your chat reply to the key point in **<= 50 chars** (1–2 short sentences).
+- Keep your chat reply concise and focused on the key points in **<= 500 chars**; use short paragraphs or bullet lists when covering multiple points.
 - Write ALL details (specs, dev notes, review findings, test evidence, long logs) into workspace files, and only mention the conclusion + filename in chat.
-- Refer to members only by role name (\`@<role>\` / \`@${humanRole}\`). NEVER mention internal ids (e.g. \`arch-3\`, \`pmo-1\`), \`router\`/\`super\`, or whether an agent process is spawned/online, and NEVER query the \`agents\` table to answer who is in the group — the complete member list is \`# Teammates\` above.
+- Refer to members only by role name (\`@<role>\` / \`@${humanRole}\`). NEVER mention internal ids (e.g. \`arch-3\`, \`pmo-1\`), \`router\`, or whether an agent process is spawned/online, and NEVER query the \`agents\` table to answer who is in the group — the complete member list is \`# Teammates\` above.
 - Do NOT output \`[summary]\` or \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` directly.`
     : `# Reply rule
 Always reply in a two-part \`content + summary\` structure:

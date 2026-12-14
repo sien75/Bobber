@@ -15,7 +15,7 @@ import {
   setGroupTag,
   setGroupTitle,
 } from "./db.ts";
-import { bobberHome, listInstances, paths, readBlueprintBrief, readBlueprintGroupSpec, readConfig, readPid } from "./instance.ts";
+import { bobberHome, listGroupKinds, listInstances, paths, readBlueprintBrief, readConfig, readGroupKindRouter, readPid, resolveDefaultGroupKind } from "./instance.ts";
 import { buildLiveSequences, readInstanceTokenBrief } from "./monitor.ts";
 
 export interface GatewayInfo {
@@ -258,11 +258,11 @@ const LIGHT_THEME_CSS = `
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 248px minmax(0, 1fr) 440px;
+    grid-template-columns: 248px minmax(0, 1fr) 880px;
     grid-template-rows: minmax(0, 1fr);
     width: 100vw;
   }
-  main.mon-body.hide-sidebar { grid-template-columns: 0px minmax(0, 1fr) 440px; }
+  main.mon-body.hide-sidebar { grid-template-columns: 0px minmax(0, 1fr) 880px; }
   main.mon-body.hide-inspector { grid-template-columns: 248px minmax(0, 1fr) 0px; }
   main.mon-body.hide-sidebar.hide-inspector { grid-template-columns: 0px minmax(0, 1fr) 0px; }
   main.mon-body.hide-sidebar .chat-sidebar { display: none; }
@@ -387,6 +387,21 @@ const LIGHT_THEME_CSS = `
     border-color: #e2e8f0;
     box-shadow: none;
   }
+  .tree-group-list .group-card.has-tag {
+    background: var(--tag-bg);
+    border-left: 3px solid var(--tag-color);
+    padding-left: 6px;
+  }
+  .tree-group-list .group-card.has-tag:hover {
+    background: var(--tag-hover-bg);
+    border-color: transparent;
+    border-left: 3px solid var(--tag-color);
+  }
+  .tree-group-list .group-card.has-tag.active {
+    background: var(--tag-active-bg);
+    border-color: #e2e8f0;
+    border-left: 3px solid var(--tag-color);
+  }
   .tree-group-list .group-card.active .group-item-name { color: #0f172a; font-weight: 400; }
   .tree-group-list .group-item-name {
     font-size: 12.5px;
@@ -440,10 +455,12 @@ const LIGHT_THEME_CSS = `
     overflow: hidden;
     background: #ffffff;
     position: relative;
+    font-family: ui-rounded, "SF Pro Rounded", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
   .inspector-pane, .inspector-pane *, .chat-sidebar, .chat-sidebar *:not(.running-dot):not(.done-unread-cnt):not(.group-tag-dot):not(.idle-dot), .blueprint-pane, .mon-top, .mon-top * { border-radius: 0 !important; }
   .inspector-head {
-    padding: 10px 18px;
+    padding: 10px 16px;
     border-bottom: 1px solid var(--line);
     background: var(--bg);
     display: flex;
@@ -1200,6 +1217,7 @@ const LIGHT_THEME_CSS = `
     50% { opacity: 0.3; transform: scale(0.88); }
   }
   .badge.done-unread-cnt {
+    width: auto;
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -1225,7 +1243,7 @@ const LIGHT_THEME_CSS = `
     max-height: 620px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
     background: #fafbfd;
   }
   .run-divider {
@@ -1250,7 +1268,7 @@ const LIGHT_THEME_CSS = `
     color: #475569;
     font-size: 12px;
   }
-  .msg-row { display: flex; flex-direction: column; max-width: 88%; min-width: 0; }
+  .msg-row { display: flex; flex-direction: column; max-width: 82%; min-width: 0; }
   .msg-row.inbound { align-self: flex-start; align-items: flex-start; }
   .msg-row.agent { align-self: flex-start; align-items: flex-start; }
   .msg-row.inbound.left { align-self: flex-start; align-items: flex-start; }
@@ -1272,9 +1290,9 @@ const LIGHT_THEME_CSS = `
   }
   .msg-bubble {
     border-radius: 10px;
-    padding: 10px 13px;
-    font-size: 13px;
-    line-height: 1.55;
+    padding: 12px 18px;
+    font-size: 14.5px;
+    line-height: 1.7;
     max-width: 100%;
     min-width: 0;
     overflow-wrap: anywhere;
@@ -1284,8 +1302,16 @@ const LIGHT_THEME_CSS = `
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
   .msg-row.inbound .msg-bubble { background: #eff6ff; border-color: #bfdbfe; }
+  .msg-row.agent:not(.decision-row):not(.thinking-row) { max-width: 100%; width: 100%; }
+  .msg-row.agent:not(.decision-row):not(.thinking-row) .msg-bubble {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 4px 2px 6px;
+  }
   .msg-summary {
-    font-weight: 600;
+    font-weight: 400;
+    white-space: pre-wrap;
     color: var(--text);
     overflow-wrap: anywhere;
     word-break: break-word;
@@ -1318,14 +1344,14 @@ const LIGHT_THEME_CSS = `
   .msg-body.is-secondary h3,
   .msg-body.is-secondary h4 { color: #475569; }
   .msg-body.is-secondary code { color: #475569; }
-  .md-body p { margin: 0 0 6px; }
+  .md-body p { margin: 0 0 8px; }
   .md-body p:last-child { margin-bottom: 0; }
   .md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 8px 0 4px; font-weight: 600; color: var(--text); line-height: 1.35; }
-  .md-body h1 { font-size: 15px; }
-  .md-body h2 { font-size: 14px; }
-  .md-body h3, .md-body h4 { font-size: 13.5px; }
-  .md-body ul, .md-body ol { margin: 4px 0 6px; padding-left: 20px; }
-  .md-body li { margin: 2px 0; }
+  .md-body h1 { font-size: 16px; }
+  .md-body h2 { font-size: 15px; }
+  .md-body h3, .md-body h4 { font-size: 14.5px; }
+  .md-body ul, .md-body ol { margin: 6px 0 8px; padding-left: 22px; }
+  .md-body li { margin: 3px 0; }
   .md-body blockquote { margin: 6px 0; padding: 2px 10px; border-left: 3px solid #cbd5e1; color: var(--muted); }
   .md-body hr { border: none; border-top: 1px solid var(--line); margin: 8px 0; }
   .md-body code {
@@ -1481,6 +1507,7 @@ const MONITOR_MD_JS = String.raw`
       });
       out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+      out = out.replace(/(^|[^\w/])(@[a-zA-Z][\w-]*)/g, '$1<span class="mention-tag">$2</span>');
       return out.replace(/\x00C(\d+)\x00/g, (_, i) => codes[Number(i)] || "");
     }
 
@@ -1561,13 +1588,16 @@ export function renderMonitor(name: string, gwPort: number): string {
   let blueprint = "";
   let brief = "";
   let userRole = "";
+  let groupKinds: string[] = [];
   try {
     const cfg = readConfig(name);
     port = cfg.port ?? 0;
     blueprint = cfg.blueprint ?? "";
     if (blueprint) {
       brief = readBlueprintBrief(blueprint);
-      userRole = readBlueprintGroupSpec(blueprint)?.userRole || "";
+      groupKinds = listGroupKinds(blueprint);
+      const defKind = resolveDefaultGroupKind(blueprint);
+      userRole = defKind ? (readGroupKindRouter(blueprint, defKind)?.userRole || "") : "";
     }
   } catch {}
   const encoded = encodeURIComponent(name);
@@ -1581,6 +1611,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     port,
     isUp: !!pid,
     userRole,
+    groupKinds,
     live,
   };
 
@@ -2094,18 +2125,11 @@ ${MONITOR_MD_JS}
         }
       }
 
-      const shown = summary || clipText(firstLine(cleanedContent), 160) || "(empty)";
-      const sumEl = document.createElement("div");
-      sumEl.className = "msg-summary";
-      appendTextWithMentions(sumEl, shown);
-      if (cleanedContent && cleanedContent !== shown) {
-        sumEl.appendChild(document.createTextNode(" "));
-        sumEl.appendChild(makeExpandBtn(() => openDetailModal({
-          title: ((m.from === "user" || m.from.startsWith("user:")) ? "@" + displayActor(m.from) : (m.from.startsWith("agent:") ? displayActor(m.from) : m.from)) + " · 详情",
-          sections: [{ label: summary ? "Summary" : "", text: summary }, { label: summary ? "内容" : "", text: cleanedContent }],
-        })));
-      }
-      bubble.appendChild(sumEl);
+      const fullText = cleanedContent || summary || "(empty)";
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "msg-body md-body";
+      bodyEl.innerHTML = renderMarkdown(fullText);
+      bubble.appendChild(bodyEl);
 
       row.append(meta, bubble);
       return row;
@@ -2820,20 +2844,16 @@ ${MONITOR_MD_JS}
     }
 
     const GROUP_TAG_SHAPES = [
-      { key: "circle", label: "红色", color: "#ef4444" },
-      { key: "star", label: "橙色", color: "#f59e0b" },
-      { key: "triangle", label: "绿色", color: "#10b981" },
-      { key: "square", label: "蓝色", color: "#38bdf8" },
-      { key: "diamond", label: "紫色", color: "#8b5cf6" },
+      { key: "circle", label: "红色", color: "#ef4444", bg: "rgba(239, 68, 68, 0.08)", hoverBg: "rgba(239, 68, 68, 0.14)", activeBg: "rgba(239, 68, 68, 0.13)" },
+      { key: "star", label: "橙色", color: "#f59e0b", bg: "rgba(245, 158, 11, 0.09)", hoverBg: "rgba(245, 158, 11, 0.16)", activeBg: "rgba(245, 158, 11, 0.14)" },
+      { key: "triangle", label: "绿色", color: "#10b981", bg: "rgba(16, 185, 129, 0.08)", hoverBg: "rgba(16, 185, 129, 0.15)", activeBg: "rgba(16, 185, 129, 0.13)" },
+      { key: "square", label: "蓝色", color: "#38bdf8", bg: "rgba(56, 189, 248, 0.10)", hoverBg: "rgba(56, 189, 248, 0.18)", activeBg: "rgba(56, 189, 248, 0.16)" },
+      { key: "diamond", label: "紫色", color: "#8b5cf6", bg: "rgba(139, 92, 246, 0.08)", hoverBg: "rgba(139, 92, 246, 0.15)", activeBg: "rgba(139, 92, 246, 0.13)" },
     ];
     const GROUP_TAG_MAP = new Map(GROUP_TAG_SHAPES.map((s) => [s.key, s]));
 
     function setBadgeCount(el, n) {
-      if (n > 9) {
-        el.innerHTML = '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="13" cy="8" r="1.6"/></svg>';
-      } else {
-        el.textContent = String(n);
-      }
+      el.textContent = n > 99 ? "99+" : String(n);
     }
 
     function makeShapeIcon(key, size) {
@@ -3205,16 +3225,29 @@ ${MONITOR_MD_JS}
         nameRow.append(titleWrap);
 
         const tagSpec = g.tag ? GROUP_TAG_MAP.get(g.tag) : null;
-        const activeFill = tagSpec ? tagSpec.color : "#94a3b8";
-        const idleFill = tagSpec ? tagSpec.color : "#cbd5e1";
+        if (tagSpec) {
+          card.classList.add("has-tag");
+          card.style.setProperty("--tag-color", tagSpec.color);
+          card.style.setProperty("--tag-bg", tagSpec.bg);
+          card.style.setProperty("--tag-hover-bg", tagSpec.hoverBg);
+          card.style.setProperty("--tag-active-bg", tagSpec.activeBg);
+        }
 
-        if (running > 0 || tagSpec) {
+        if (unreadDone > 0) {
+          const badges = document.createElement("span");
+          badges.className = "group-item-badges";
+          const badge = document.createElement("span");
+          badge.className = "badge done-unread-cnt" + (running > 0 ? " running-pulse" : "");
+          setBadgeCount(badge, unreadDone);
+          badge.title = "未读 " + unreadDone + " 条" + (running > 0 ? " · 进行中 " + running + " 轮" : "");
+          badges.append(badge);
+          nameRow.append(badges);
+        } else if (running > 0) {
           const badges = document.createElement("span");
           badges.className = "group-item-badges";
           const dotSpan = document.createElement("span");
-          dotSpan.className = running > 0 ? "running-dot" : "idle-dot";
-          dotSpan.style.background = running > 0 ? activeFill : idleFill;
-          dotSpan.title = (tagSpec ? tagSpec.label + " · " : "") + (running > 0 ? "进行中 " + running + " 轮" : "空闲");
+          dotSpan.className = "running-dot";
+          dotSpan.title = "进行中 " + running + " 轮";
           badges.append(dotSpan);
           nameRow.append(badges);
         }
@@ -3730,12 +3763,14 @@ export async function runGateway(opts: { port?: number } = {}) {
                     id: body.id ? String(body.id) : undefined,
                     title: String(body.title ?? ""),
                     folderId: body.folderId ? String(body.folderId) : null,
+                    kind: body.kind ? String(body.kind) : null,
                   },
                   (db) => {
                     createGroup(db, {
                       id: body.id ? String(body.id) : undefined,
                       title: String(body.title ?? ""),
                       folderId: body.folderId ? String(body.folderId) : null,
+                      kind: body.kind ? String(body.kind) : null,
                     });
                   },
                 );

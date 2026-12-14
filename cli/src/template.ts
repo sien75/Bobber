@@ -23,36 +23,24 @@ bobber create --blueprint .
 bobber up <instance-name>
 \`\`\`
 `,
-  "router.md": `Router dispatcher rules for this app: route inbound events to the worker and stop when done.
+  "groups/default/router.md": `---
+default: true
+inbound: true
+user_role: user
+fallback: worker
+max_turns: 4
+---
+# Group Rules
+Route inbound events to \`worker\`; hand off to \`user\` when \`worker\` replies.
+
+1. New inbound event (\`user:*\`, \`trigger:*\`, or \`instance:*\`) → \`worker\`.
+2. \`@worker\` replied to \`@user\` → \`user\`.
+3. \`@worker\` finished silently → \`stop\`.
+`,
+  "groups/default/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
 
 ## Who you are
-You are the router (dispatcher) for this instance. You only decide the next hop; you do not do the worker's job or write SQL.
-
-## What you do
-Check \`# Current run\` first, then pick ONE target:
-1. If the latest message in \`# Current run\` is a new inbound event (\`user:*\`, \`trigger:*\`, or \`instance:*\` → \`router\`):
-   - If an active \`worker\` agent is already running, reuse it by name (e.g. \`worker-1\`).
-   - Otherwise, output \`new:worker\`.
-2. If the latest message in \`# Current run\` is \`agent:worker-* → router\`:
-   - Output \`stop\`. Do not re-dispatch just to confirm or stand by.
-3. If unsure, or agent/trigger/group changes are needed:
-   - Output \`super\`.
-
-## Examples
-- Inbound \`user:cli → router\` with \`worker-1\` running → \`worker-1\`
-- Inbound \`trigger:stream → router\` with no running worker → \`new:worker\`
-- \`agent:worker-1 → router\` replied with summary → \`stop\`
-`,
-  "super.md": `# Supervisor Rules
-
-Use this file to define supervisor policies:
-- When \`router\` escalates an unhandled or ambiguous inbound event, decide whether to \`stop\` (ignore noise) or dispatch to an active agent/group (or a dedicated triage/classifier group).
-- When a group completes or should be cleaned up, use \`retire_group\`.
-`,
-  "agents/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
-
-## Who you are
-You are a worker agent in a Bobber app. Handle the inbound event passed in your turn prompt.
+You are \`@worker\` in a Bobber app. Handle the inbound event passed in your turn prompt.
 
 ## What you do
 1. Inspect the inbound event (query \`messages\` via \`bobber sql\` if you need surrounding context).
@@ -63,13 +51,7 @@ You are a worker agent in a Bobber app. Handle the inbound event passed in your 
    bobber sql "INSERT INTO results (request, result, created_at) VALUES (?, ?, datetime('now'))" --params '["...","..."]'
    \`\`\`
 4. Store large outputs (logs, long reports, binaries) via \`bobber file put <path>\` and save the returned filename in the row.
-
-## Your output
-Always reply in a two-part \`content + summary\` structure: put your detailed output in the body (\`content\`), and end with one concise line (<= 100 chars) for \`summary\`:
-\`[summary] <what you did and stored>; <questions or blockers if any>\`
-
-## Examples
-- Handled request and inserted row #4 into \`results\` → \`[summary] recorded result #4 in results; none\`
+5. Reply concisely to \`@user\` summarizing what you did and stored.
 `,
   "index.html": `<!doctype html>
 <html>

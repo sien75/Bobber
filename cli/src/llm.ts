@@ -1,7 +1,6 @@
-// Model calls for router and super.
-// super uses OpenAI-compatible chat completions; router only supports System-1 decision models (jev / google).
+// Model calls for router: supports System-1 decision models (jev / google) and OpenAI-compatible chat models.
 
-export type RouterProtocol = "jev" | "google";
+export type RouterProtocol = "jev" | "google" | "openai";
 
 export interface ModelConfig {
   url: string;
@@ -82,34 +81,32 @@ export function normalizeUsage(
   };
 }
 
-/** Returns null when no decision protocol applies (router disabled → everything goes to super). */
-export function resolveRouterProtocol(url: string, model: string, explicit?: string): RouterProtocol | null {
+/** Returns router protocol for URL/model; defaults to "openai" chat completions when not jev/google. */
+export function resolveRouterProtocol(url: string, model: string, explicit?: string): RouterProtocol {
   const norm = explicit?.trim().toLowerCase();
   if (norm) {
-    if (norm === "openai") return null;
+    if (norm === "openai" || norm === "chat") return "openai";
     if (norm === "jev" || norm === "systemone" || norm === "typesafe") return "jev";
     if (norm === "google" || norm === "gemini" || norm === "gemini-decision") return "google";
     throw new Error(`invalid BOBBER_ROUTER_PROTOCOL: ${explicit}`);
   }
   if (/\/decisions\/?$/i.test(url) || (/googleapis\.com/i.test(url) && /decision/i.test(model))) return "google";
   if (/\/systemone\/?$/i.test(url) || /(^|\/)jev\b/i.test(model)) return "jev";
-  return null;
+  return "openai";
 }
 
-export function modelConfig(role: "router" | "super"): ModelConfig | null {
-  const p = role === "router" ? "BOBBER_ROUTER" : "BOBBER_SUPER";
-  const url = process.env[`${p}_URL`];
-  const model = process.env[`${p}_MODEL`];
+export function modelConfig(_role: "router" = "router"): ModelConfig | null {
+  const url = process.env.BOBBER_ROUTER_URL;
+  const model = process.env.BOBBER_ROUTER_MODEL;
   if (!url || !model) return null;
   const cleanUrl = url.replace(/\/+$/, "");
-  const protocol = role === "router" ? resolveRouterProtocol(cleanUrl, model, process.env.BOBBER_ROUTER_PROTOCOL) : undefined;
-  if (role === "router" && !protocol) return null;
-  const reasoningEffort = process.env[`${p}_REASONING_EFFORT`]?.trim() || undefined;
+  const protocol = resolveRouterProtocol(cleanUrl, model, process.env.BOBBER_ROUTER_PROTOCOL);
+  const reasoningEffort = process.env.BOBBER_ROUTER_REASONING_EFFORT?.trim() || undefined;
   return {
     url: cleanUrl,
-    key: process.env[`${p}_KEY`] ?? "",
+    key: process.env.BOBBER_ROUTER_KEY ?? "",
     model,
-    ...(protocol ? { protocol } : {}),
+    protocol,
     ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 }

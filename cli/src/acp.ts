@@ -28,6 +28,7 @@ export class AcpAgent {
   private pending = new Map<number, Pending>();
   private sessionId: string | null = null;
   private buffer = "";
+  private finalBuffer = "";
   private turnUsage: TokenUsage | null = null;
   private log: WriteStream;
   private exited = false;
@@ -116,6 +117,7 @@ export class AcpAgent {
   async promptWithMeta(text: string): Promise<{ reply: string; usage: TokenUsage | null; model?: string; latencyMs: number }> {
     if (!this.sessionId) throw new Error("agent not started");
     this.buffer = "";
+    this.finalBuffer = "";
     this.turnUsage = null;
     const startedAt = Date.now();
     this.logLine(`>>> prompt (${text.length} chars)`);
@@ -136,7 +138,7 @@ export class AcpAgent {
       if (!this.exited) this.stop();
       throw e;
     }
-    const reply = this.buffer;
+    const reply = this.finalBuffer.trim() || this.buffer.trim();
     const resUsage = normalizeUsage(res?.usage ?? res?._meta?.usage, this.opts.model, "acp");
     const usage = resUsage ?? this.turnUsage;
     this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason}${usage ? `, tokens=${usage.totalTokens}` : ""})`);
@@ -222,8 +224,11 @@ export class AcpAgent {
     if (msg.method === "session/update") {
       this.touchPending();
       const u = msg.params?.update;
-      if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
+      if (u?.sessionUpdate === "tool_call" || u?.sessionUpdate === "tool_call_update") {
+        this.finalBuffer = "";
+      } else if (u?.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") {
         this.buffer += u.content.text;
+        this.finalBuffer += u.content.text;
       }
       const uUsage = normalizeUsage(u?.usage ?? u?._meta?.usage ?? msg.params?._meta?.usage, this.opts.model, "acp");
       if (uUsage) this.turnUsage = uUsage;

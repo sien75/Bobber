@@ -50,6 +50,7 @@ export interface GroupRow {
   id: string;
   title: string;
   folder_id?: string | null;
+  kind?: string | null;
   archived?: number;
   sort_order?: number;
   updated_at: string;
@@ -235,7 +236,7 @@ export function setGroupTitle(db: Database, groupId: string, title: string): { i
 
 export function createGroup(
   db: Database,
-  opts: { id?: string; title: string; folderId?: string | null },
+  opts: { id?: string; title: string; folderId?: string | null; kind?: string | null },
 ): GroupRow {
   const title = String(opts.title ?? "").trim();
   if (!title) throw new Error("group title is empty");
@@ -254,14 +255,34 @@ export function createGroup(
     const exists = db.query(`SELECT 1 FROM folders WHERE id = ?`).get(fid);
     if (!exists) throw new Error(`unknown folder: ${fid}`);
   }
+  const kind = opts.kind && String(opts.kind).trim() ? String(opts.kind).trim() : null;
   const maxRow = db.query(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM groups`).get() as { m: number } | null;
   const sortOrder = (maxRow?.m ?? -1) + 1;
   const ts = now();
   db.run(
-    `INSERT INTO groups (id, title, folder_id, archived, sort_order, updated_at) VALUES (?, ?, ?, 0, ?, ?)`,
-    [id, title, fid, sortOrder, ts],
+    `INSERT INTO groups (id, title, folder_id, kind, archived, sort_order, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)`,
+    [id, title, fid, kind, sortOrder, ts],
   );
-  return { id, title, folder_id: fid, archived: 0, sort_order: sortOrder, updated_at: ts };
+  return { id, title, folder_id: fid, kind, archived: 0, sort_order: sortOrder, updated_at: ts };
+}
+
+export function getGroupKind(db: Database, groupId: string): string | null {
+  const id = normalizeGroupId(groupId, { stripNewPrefix: true });
+  if (!id) return null;
+  const row = db.query(`SELECT kind FROM groups WHERE id = ?`).get(id) as { kind?: string | null } | null;
+  const k = row?.kind ? row.kind.trim() : "";
+  return k || null;
+}
+
+export function setGroupKind(db: Database, groupId: string, kind: string | null): void {
+  const id = normalizeGroupId(groupId, { stripNewPrefix: true });
+  if (!id) throw new Error("missing group_id");
+  const clean = kind ? kind.trim() : null;
+  db.run(
+    `INSERT INTO groups (id, title, kind, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, updated_at = excluded.updated_at`,
+    [id, id, clean, now()],
+  );
 }
 
 export function archiveGroup(db: Database, groupId: string, archived = true): void {
@@ -296,7 +317,7 @@ export function deleteGroup(db: Database, groupId: string): void {
 
 export function listDefinedGroups(db: Database): GroupRow[] {
   return db
-    .query(`SELECT id, title, folder_id, COALESCE(archived, 0) AS archived, updated_at FROM groups ORDER BY updated_at DESC`)
+    .query(`SELECT id, title, folder_id, kind, COALESCE(archived, 0) AS archived, updated_at FROM groups ORDER BY updated_at DESC`)
     .all() as GroupRow[];
 }
 
@@ -359,6 +380,7 @@ export function openDb(path: string): Database {
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       folder_id TEXT,
+      kind TEXT,
       archived INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
@@ -410,6 +432,9 @@ export function openDb(path: string): Database {
   const groupCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
   if (!groupCols.some((c) => c.name === "folder_id")) {
     db.exec(`ALTER TABLE groups ADD COLUMN folder_id TEXT`);
+  }
+  if (!groupCols.some((c) => c.name === "kind")) {
+    db.exec(`ALTER TABLE groups ADD COLUMN kind TEXT`);
   }
   if (!groupCols.some((c) => c.name === "archived")) {
     db.exec(`ALTER TABLE groups ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`);

@@ -1,40 +1,38 @@
-// Dispatch engine: every event goes to router; router may escalate to super; super's decision is final.
-// Router and super never touch data. This file is the fixed program that reads tables to build their
-// input and executes their decisions (write messages, create/retire agents, add/remove triggers, dispatch).
+// Dispatch engine: every event enters a group and is routed by that group kind's `groups/<kind>/router.md`.
+// Router never touches data. This file reads tables to build router input and executes its decisions.
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { AgentManager } from "./agents.ts";
 import {
-  archiveGroup,
+  getGroupKind,
   listDefinedGroups,
   listFolders,
   normalizeGroupId,
   now,
   recordTokenUsage,
-  setGroupTitle,
   type MessageRow,
 } from "./db.ts";
-import { readBlueprintGroupSpec, readBlueprintRouterDoc, readBlueprintSuperSpec, readConfigContextFiles, type BlueprintDoc } from "./instance.ts";
-import { chat, chatWithUsage, decideChoice, estimateTokens, modelConfig, parseJsonObject, type ChoiceResult, type TokenUsage } from "./llm.ts";
+import {
+  readGroupKindRouter,
+  resolveGroupKindForId,
+  resolveInboundGroupKind,
+  type BlueprintDoc,
+} from "./instance.ts";
+import { chatWithUsage, decideChoice, estimateTokens, modelConfig, parseJsonObject, type ChoiceResult, type TokenUsage } from "./llm.ts";
 import {
   extractExplicitSummary,
   groupRouterDecisionInstructions,
   groupRouterInput,
-  ROUTER_DECISION_INSTRUCTIONS,
+  ROUTER_CHAT_SYSTEM,
   routerDispatchPrompt,
-  routerInput,
   splitSummaryAndContent,
   stripAgentSuffix,
-  SUPER_SYSTEM,
-  superInput,
   truncate,
   type HistoryLine,
+  type Profile,
 } from "./prompts.ts";
 import type { TriggerRunner } from "./triggers.ts";
 
-export const MAX_HOPS = 20; // router/super decisions per run
-export const MAX_ESCALATIONS = 3; // escalations to super per run
+export const MAX_HOPS = 20; // router decisions per run
 export const GROUP_CONTEXT_LIMIT = 20;
 export const LINE_LIMIT = 200;
 export const ROUTER_DISPATCH_PROMPT =
@@ -44,16 +42,10 @@ export interface Decision {
   to: string;
   message: string;
   reason: string;
-  group?: string;
-  group_title?: string;
-  retire?: string[];
-  retire_group?: string[];
-  trigger_add?: { name: string; type: string; spec: any; group?: string }[];
-  trigger_rm?: string[];
 }
 
 /** Model hook (overridable in tests). */
-export type ModelFn = (role: "router" | "super", system: string, input: string) => Promise<string>;
+export type ModelFn = (role: "router", system: string, input: string) => Promise<string>;
 
 /** Decision-model hook (overridable in tests). */
 export type DecisionModelFn = (
@@ -65,11 +57,18 @@ export type DecisionModelFn = (
 export const defaultModel: ModelFn = async (role, system, input) => {
   const cfg = modelConfig(role);
   if (!cfg) throw new Error(`${role} model not configured (set BOBBER_${role.toUpperCase()}_URL and _MODEL)`);
-  return chat(cfg, system, input);
+  const res = await chatWithUsage(cfg, system, input);
+  return res.content;
 };
 
 export class Engine {
   private configDir?: () => string | null;
+  private groupDebounceMs = 0;
+  private groupActive = new Set<string>();
+  private groupPending = new Map<
+    string,
+    { msgIds: number[]; timer: ReturnType<typeof setTimeout> | null; lastAt: number }
+  >();
 
   constructor(
     private db: Database,
@@ -84,6 +83,10 @@ export class Engine {
 
   setConfigDir(fn: () => string | null) {
     this.configDir = fn;
+  }
+
+  setGroupDebounceMs(ms: number) {
+    this.groupDebounceMs = Math.max(0, ms);
   }
 
   // ---------- messages ----------
@@ -231,6 +234,43 @@ export class Engine {
     return (this.db.query(`SELECT * FROM messages WHERE id = ?`).get(runId) as MessageRow) ?? null;
   }
 
+  private inboundBatch(runId: number): MessageRow[] {
+    return this.db
+      .query(
+        `SELECT * FROM messages
+         WHERE run_id = ? AND "from" NOT IN ('router', 'super', 'system')
+         ORDER BY id ASC`,
+      )
+      .all(runId) as MessageRow[];
+  }
+
+  private buildTurnInbound(
+    runId: number,
+    hop: number,
+    isGroupSpec: boolean,
+  ): { msg: MessageRow | null; excludeBeforeId: number | null } {
+    if (hop === 1) {
+      const batch = this.inboundBatch(runId);
+      if (batch.length === 0) {
+        return { msg: this.inboundMessage(runId), excludeBeforeId: runId };
+      }
+      if (batch.length === 1) {
+        return { msg: batch[0]!, excludeBeforeId: batch[0]!.id };
+      }
+      const last = batch[batch.length - 1]!;
+      const sameSender = batch.every((m) => m.from === batch[0]!.from);
+      const mergedContent = sameSender
+        ? batch.map((m) => m.content).join("\n\n")
+        : batch.map((m) => `[${m.from}]\n${m.content}`).join("\n\n");
+      return {
+        msg: { ...last, content: mergedContent },
+        excludeBeforeId: batch[0]!.id,
+      };
+    }
+    const msg = isGroupSpec ? this.latestTurnMessage(runId) : this.inboundMessage(runId);
+    return { msg, excludeBeforeId: msg?.id ?? null };
+  }
+
   private latestTurnMessage(runId: number): MessageRow | null {
     const row = this.db
       .query(
@@ -307,14 +347,6 @@ export class Engine {
     });
   }
 
-  private routerDocText(): string {
-    return readBlueprintRouterDoc(this.blueprintDir()) || "(router.md missing)";
-  }
-
-  private superSpec() {
-    return readBlueprintSuperSpec(this.blueprintDir());
-  }
-
   /**
    * Close any runs whose latest message did not reach "stop" or "user" (e.g. left open when a previous daemon exited).
    * Safe and idempotent: appends a synthetic system -> stop record for each orphaned run_id.
@@ -353,7 +385,7 @@ export class Engine {
    * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
    */
   emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null } = {}): number {
-    const groupId = normalizeGroupId(opts.groupId);
+    const groupId = normalizeGroupId(opts.groupId) || resolveInboundGroupKind(this.blueprintDir()) || "default";
     const explicitOpt = typeof opts.summary === "string" ? opts.summary.trim() : "";
     let summary: string;
     let storedContent = content;
@@ -371,156 +403,100 @@ export class Engine {
     const id = this.record({ from, to: "router", content: storedContent, summary, group_id: groupId });
     // run_id equals the inbound message id; every hop in this dispatch shares it.
     this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
-    this.run(id, groupId).catch((e) => this.log(`dispatch run crashed (msg ${id}): ${(e as Error).stack ?? e}`));
+    this.enqueueGroupMessage(groupId, id);
     return id;
   }
 
-  private async run(runId: number, initialGroupId: string | null): Promise<void> {
-    // Loop: route → (maybe super) → execute → if dispatched to an agent, wait for its reply and route again.
-    let escalations = 0;
-    let groupId = initialGroupId;
-    for (let hop = 1; ; hop++) {
-      const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
-      const groupSpec = groupId ? readBlueprintGroupSpec(this.blueprintDir()) : null;
-      const maxHops = groupSpec?.maxTurns ?? MAX_HOPS;
-      let d: Decision;
-      let by: "router" | "super" = "router";
-      // Without a decision router configured, every hop goes straight to super (no router→super record, no escalation count).
-      const routerless = hop <= maxHops && !this.hasRouter();
-      if (hop > maxHops) {
-        d = {
-          to: "stop",
-          message: "Hit the hop limit.",
-          reason: groupSpec ? `group turn limit ${maxHops}` : `hop limit ${maxHops}`,
-        };
-      } else if (routerless) {
-        d = { to: "super", message: "", reason: "no decision router configured" };
-      } else if (groupSpec && groupId) {
-        d = await this.callGroupRouter(hop, runId, groupId, groupSpec);
-      } else {
-        d = await this.callRouter(hop, runId, groupId);
+  private enqueueGroupMessage(groupId: string, msgId: number) {
+    let entry = this.groupPending.get(groupId);
+    if (!entry) {
+      entry = { msgIds: [], timer: null, lastAt: 0 };
+      this.groupPending.set(groupId, entry);
+    }
+    entry.msgIds.push(msgId);
+    entry.lastAt = Date.now();
+    if (this.groupActive.has(groupId)) return;
+    if (this.groupDebounceMs > 0) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => this.flushGroup(groupId), this.groupDebounceMs);
+    } else {
+      this.flushGroup(groupId);
+    }
+  }
+
+  private flushGroup(groupId: string) {
+    const entry = this.groupPending.get(groupId);
+    if (!entry || entry.msgIds.length === 0 || this.groupActive.has(groupId)) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    this.groupPending.delete(groupId);
+    this.groupActive.add(groupId);
+
+    const runId = entry.msgIds[0]!;
+    if (entry.msgIds.length > 1) {
+      for (const mid of entry.msgIds.slice(1)) {
+        this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [runId, mid]);
       }
-      if (d.to === "super") {
-        if (routerless) {
-          d = await this.callSuper(hop, d.reason, escalations, runId, groupId);
-        } else {
-          escalations++;
-          this.record({ from: "router", to: "super", content: d.message, reason: d.reason, run_id: runId, group_id: groupId });
-          if (escalations > MAX_ESCALATIONS) {
-            d = { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` };
+      this.onChange("messages");
+    }
+
+    this.run(runId, groupId)
+      .catch((e) => this.log(`dispatch run crashed (msg ${runId}): ${(e as Error).stack ?? e}`))
+      .finally(() => {
+        this.groupActive.delete(groupId);
+        const pending = this.groupPending.get(groupId);
+        if (pending && pending.msgIds.length > 0) {
+          const wait = this.groupDebounceMs > 0 ? Math.max(0, this.groupDebounceMs - (Date.now() - pending.lastAt)) : 0;
+          if (wait === 0) {
+            this.flushGroup(groupId);
           } else {
-            d = await this.callSuper(hop, d.reason, escalations, runId, groupId);
+            if (pending.timer) clearTimeout(pending.timer);
+            pending.timer = setTimeout(() => this.flushGroup(groupId), wait);
           }
         }
-        by = "super";
-      }
-      const res = await this.execute(by, d, hop, escalations, runId, sawActiveKeys, groupId);
-      escalations = res.escalations;
-      groupId = res.groupId;
+      });
+  }
+
+  private async run(runId: number, groupId: string): Promise<void> {
+    // Loop: route → execute → if dispatched to an agent, wait for its reply and route again.
+    for (let hop = 1; ; hop++) {
+      const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
+      const bp = this.blueprintDir();
+      const kind = resolveGroupKindForId(bp, groupId, getGroupKind(this.db, groupId));
+      const groupSpec = kind ? readGroupKindRouter(bp, kind) : null;
+      const profiles = kind ? this.agents.profiles(kind) : this.agents.profiles();
+      const maxHops = groupSpec?.maxTurns ?? MAX_HOPS;
+      const d: Decision =
+        hop > maxHops
+          ? {
+              to: "stop",
+              message: "Hit the hop limit.",
+              reason: groupSpec ? `group turn limit ${maxHops}` : `hop limit ${maxHops}`,
+            }
+          : await this.callGroupRouter(hop, runId, groupId, groupSpec, profiles);
+      const res = await this.execute(d, runId, sawActiveKeys, groupId, kind, profiles);
       if (!res.agent) return; // stop
-      const turnMsg = groupSpec ? this.latestTurnMessage(runId) : this.inboundMessage(runId);
+      const { msg: turnMsg, excludeBeforeId } = this.buildTurnInbound(runId, hop, Boolean(groupSpec));
       const groupUserRole = groupSpec ? (groupSpec.userRole?.trim() || "user") : undefined;
-      const unread =
-        groupSpec && groupId
-          ? this.unreadGroupMessages(groupId, res.agent, turnMsg?.id ?? null, groupUserRole!)
-          : undefined;
-      const promptText =
-        res.by === "super" && res.message
-          ? res.message
-          : routerDispatchPrompt(runId, turnMsg, groupId, groupUserRole, unread);
+      const unread = groupSpec
+        ? this.unreadGroupMessages(groupId, res.agent, excludeBeforeId, groupUserRole!)
+        : undefined;
+      const promptText = routerDispatchPrompt(runId, turnMsg, groupId, groupUserRole, unread);
       await this.dispatch(res.agent, promptText, runId, groupId, hop);
     }
   }
 
-  // ---------- model calls ----------
-  /** The router only supports decision models (jev / google); without one, everything goes to super. */
-  private hasRouter(): boolean {
-    if (this.decisionModel) return true;
-    return this.model === defaultModel && !!modelConfig("router");
-  }
-
-  private async callRouter(hop: number, runId: number, groupId: string | null): Promise<Decision> {
-    const allRunning = this.agents.list();
-    const visible = groupId
-      ? allRunning.filter((a) => a.group_id === groupId || a.group_id === null)
-      : allRunning;
-    const profiles = this.agents.profiles();
-    const brief = new Map(profiles.map((p) => [p.name, p.brief]));
-    const summaryByGroup = new Map<string, string>();
-    const getGroupSummary = (gid: string) => {
-      if (!summaryByGroup.has(gid)) summaryByGroup.set(gid, this.groupSummary(gid));
-      return summaryByGroup.get(gid)!;
-    };
-
-    const input = routerInput({
-      routerDoc: this.routerDocText(),
-      running: visible.map((a) => ({
-        name: a.name,
-        profile: a.profile,
-        brief: brief.get(a.profile) ?? "",
-        groupId: a.group_id,
-        groupSummary: a.group_id ? getGroupSummary(a.group_id) : undefined,
-      })),
-      profiles,
-      hop,
-      runId,
-      groupId,
-      groupContext: groupId ? this.groupContext(groupId, runId) : undefined,
-      currentRun: this.runHistory(this.runMessages(runId)),
-    });
-
-    const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
-    {
-      const criteria: Record<string, string> = {};
-      for (const a of visible) {
-        const gLabel = a.group_id ? ` [group: ${a.group_id}${getGroupSummary(a.group_id) ? ` | last: ${getGroupSummary(a.group_id)}` : ""}]` : "";
-        criteria[a.name] = `Dispatch next step to running ${a.profile} agent "${a.name}"${gLabel}: ${brief.get(a.profile) ?? ""}`;
-      }
-      for (const p of profiles) {
-        criteria[`new:${p.name}`] = `Create a new agent from profile "${p.name}" and dispatch to it: ${p.brief}`;
-      }
-      criteria.stop = "This round is done (agent already replied in # Current run and router rules require no further step), or nothing to do.";
-      criteria.super = "Unsure, ambiguous, or new group / agent retirement / trigger changes / complex custom instructions are needed.";
-      const t0 = Date.now();
-      try {
-        const r = this.decisionModel
-          ? await this.decisionModel(input, ROUTER_DECISION_INSTRUCTIONS, criteria)
-          : await decideChoice(routerCfg!, input, ROUTER_DECISION_INSTRUCTIONS, criteria);
-        this.recordUsage({
-          runId,
-          hop,
-          groupId,
-          actor: "router",
-          model: routerCfg?.model ?? null,
-          usage: r.usage ?? null,
-          fallbackInput: input,
-          fallbackOutput: r.choice,
-          latencyMs: r.latencyMs ?? Date.now() - t0,
-        });
-        const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
-        const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
-        if (r.choice !== "super" && minConf > 0 && r.confidence < minConf) {
-          return {
-            to: "super",
-            message: "",
-            reason: `low confidence: ${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)} < ${minConf})`,
-          };
-        }
-        return {
-          to: r.choice,
-          message: "",
-          reason: `decision=${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
-        };
-      } catch (e) {
-        this.log(`router failed: ${(e as Error).message}`);
-        return { to: "super", message: "", reason: `router failed: ${(e as Error).message}` };
-      }
-    }
-  }
-
-  private async callGroupRouter(hop: number, runId: number, groupId: string, groupSpec: BlueprintDoc): Promise<Decision> {
-    const profiles = this.agents.profiles();
-    const userRole = groupSpec.userRole?.trim() || "user";
+  // ---------- router call ----------
+  private async callGroupRouter(
+    hop: number,
+    runId: number,
+    groupId: string,
+    groupSpec: BlueprintDoc | null,
+    profiles: Profile[],
+  ): Promise<Decision> {
+    const userRole = groupSpec?.userRole?.trim() || "user";
     const activeInGroup = this.agents.list().filter((a) => a.group_id === groupId || a.group_id === null);
     const activeByProfile = new Map<string, string>();
     for (const a of activeInGroup) {
@@ -541,7 +517,7 @@ export class Engine {
     const groupContext = maskLines(this.groupContext(groupId, runId));
 
     const input = groupRouterInput({
-      groupDoc: groupSpec.body,
+      groupDoc: groupSpec?.body || "",
       groupId,
       groupTitle: this.groupTitle(groupId),
       userRole,
@@ -573,220 +549,154 @@ export class Engine {
       if (lastFromAgent) {
         return { to: "stop", message: "", reason: `${why}; after agent reply → stop` };
       }
-      const tfb = lastFromTrigger ? groupSpec.triggerFallback?.trim() : "";
+      const tfb = lastFromTrigger ? groupSpec?.triggerFallback?.trim() : "";
       if (tfb && profiles.some((p) => p.name === tfb)) {
         return { to: resolveRoleTarget(tfb), message: "", reason: `${why}; trigger fallback → @${tfb}` };
       }
-      const fb = groupSpec.fallback?.trim();
+      const fb = groupSpec?.fallback?.trim();
       if (fb && profiles.some((p) => p.name === fb)) {
         return { to: resolveRoleTarget(fb), message: "", reason: `${why}; fallback → @${fb}` };
+      }
+      if (profiles.length > 0) {
+        const first = profiles[0]!.name;
+        return { to: resolveRoleTarget(first), message: "", reason: `${why}; default → @${first}` };
       }
       return { to: "stop", message: "", reason: why };
     };
 
     const instructions = groupRouterDecisionInstructions(userRole);
     const routerCfg = this.model === defaultModel ? modelConfig("router") : null;
+    const useDecision = Boolean(this.decisionModel) || routerCfg?.protocol === "jev" || routerCfg?.protocol === "google";
+    const useChat = !useDecision && (this.model !== defaultModel || routerCfg?.protocol === "openai");
+
+    if (!useDecision && !useChat) {
+      return fallbackDecision("no router model configured");
+    }
+
     const t0 = Date.now();
     try {
-      const r = this.decisionModel
-        ? await this.decisionModel(input, instructions, criteria)
-        : await decideChoice(routerCfg!, input, instructions, criteria);
-      this.recordUsage({
-        runId,
-        hop,
-        groupId,
-        actor: "router",
-        model: routerCfg?.model ?? null,
-        usage: r.usage ?? null,
-        fallbackInput: input,
-        fallbackOutput: r.choice,
-        latencyMs: r.latencyMs ?? Date.now() - t0,
-      });
-      const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
-      const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
-      if (minConf > 0 && r.confidence < minConf) {
-        return fallbackDecision(`group-router low confidence: ${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)} < ${minConf})`);
-      }
-      if (r.choice === "stop") {
+      if (useDecision) {
+        const r = this.decisionModel
+          ? await this.decisionModel(input, instructions, criteria)
+          : await decideChoice(routerCfg!, input, instructions, criteria);
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "router",
+          model: routerCfg?.model ?? null,
+          usage: r.usage ?? null,
+          fallbackInput: input,
+          fallbackOutput: r.choice,
+          latencyMs: r.latencyMs ?? Date.now() - t0,
+        });
+        const rawMin = process.env.BOBBER_ROUTER_MIN_CONFIDENCE;
+        const minConf = rawMin !== undefined && rawMin !== "" ? Number(rawMin) : 0.5;
+        if (minConf > 0 && r.confidence < minConf) {
+          return fallbackDecision(`group-router low confidence: ${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)} < ${minConf})`);
+        }
+        if (r.choice === "stop") {
+          return {
+            to: "stop",
+            message: "",
+            reason: `group-router=stop (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+          };
+        }
+        if (r.choice === userRole) {
+          return {
+            to: "user",
+            message: "",
+            reason: `group-router=@${userRole} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+          };
+        }
         return {
-          to: "stop",
+          to: resolveRoleTarget(r.choice),
           message: "",
-          reason: `group-router=stop (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
+          reason: `group-router=@${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
         };
       }
-      if (r.choice === userRole) {
-        return {
-          to: "user",
-          message: "",
-          reason: `group-router=@${userRole} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
-        };
+
+      let rawReply: string;
+      if (this.model === defaultModel && routerCfg) {
+        const res = await chatWithUsage(routerCfg, ROUTER_CHAT_SYSTEM, input);
+        rawReply = res.content;
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "router",
+          model: res.model,
+          usage: res.usage,
+          fallbackInput: `${ROUTER_CHAT_SYSTEM}\n${input}`,
+          fallbackOutput: rawReply,
+          latencyMs: res.latencyMs,
+        });
+      } else {
+        rawReply = await this.model("router", ROUTER_CHAT_SYSTEM, input);
+        this.recordUsage({
+          runId,
+          hop,
+          groupId,
+          actor: "router",
+          model: routerCfg?.model ?? null,
+          usage: null,
+          fallbackInput: `${ROUTER_CHAT_SYSTEM}\n${input}`,
+          fallbackOutput: rawReply,
+          latencyMs: Date.now() - t0,
+        });
       }
-      return {
-        to: resolveRoleTarget(r.choice),
-        message: "",
-        reason: `group-router=@${r.choice} (p=${r.probability.toFixed(2)}, conf=${r.confidence.toFixed(2)})`,
-      };
+      const parsed = normalize(parseJsonObject(rawReply));
+      const choice = parsed.to.replace(/^@/, "");
+      if (choice === "stop") {
+        return { to: "stop", message: "", reason: parsed.reason || "chat-router=stop" };
+      }
+      if (choice === "user" || choice === userRole) {
+        return { to: "user", message: "", reason: parsed.reason || `chat-router=@${userRole}` };
+      }
+      if (profiles.some((p) => p.name === choice)) {
+        return { to: resolveRoleTarget(choice), message: "", reason: parsed.reason || `chat-router=@${choice}` };
+      }
+      if (choice.startsWith("new:")) {
+        const prof = choice.slice(4);
+        if (profiles.some((p) => p.name === prof)) {
+          return { to: resolveRoleTarget(prof), message: "", reason: parsed.reason || `chat-router=@${prof}` };
+        }
+      }
+      const activeMatch = activeInGroup.find((a) => a.name === choice);
+      if (activeMatch) {
+        return { to: activeMatch.name, message: "", reason: parsed.reason || `chat-router=${activeMatch.name}` };
+      }
+      return fallbackDecision(`chat-router invalid target "${parsed.to}"`);
     } catch (e) {
       this.log(`group router failed: ${(e as Error).message}`);
       return fallbackDecision(`group router failed: ${(e as Error).message}`);
     }
   }
 
-  private async callSuper(
-    hop: number,
-    why: string,
-    escalation: number,
-    runId: number,
-    groupId: string | null,
-  ): Promise<Decision> {
-    const superSpec = this.superSpec();
-    const superDoc = superSpec.body;
-    const instanceContext = readConfigContextFiles(this.configDir?.(), superSpec.contextFiles);
-    const activeGroups = this.activeGroups();
-
-    const input = superInput({
-      routerDoc: this.routerDocText(),
-      superDoc: superDoc || undefined,
-      instanceContext: instanceContext || undefined,
-      profiles: this.agents.profiles(),
-      agents: this.agents.list(true),
-      triggers: this.triggers.list(),
-      activeGroups,
-      hop,
-      escalation,
-      runId,
-      groupId,
-      currentRun: this.runHistory(this.runMessages(runId)),
-      history: groupId ? this.groupContext(groupId, runId) : [],
-      why,
-    });
-    const superCfg = this.model === defaultModel ? modelConfig("super") : null;
-    const t0 = Date.now();
-    try {
-      let rawReply: string;
-      if (this.model === defaultModel && superCfg) {
-        const res = await chatWithUsage(superCfg, SUPER_SYSTEM, input);
-        rawReply = res.content;
-        this.recordUsage({
-          runId,
-          hop,
-          groupId,
-          actor: "super",
-          model: res.model,
-          usage: res.usage,
-          fallbackInput: `${SUPER_SYSTEM}\n${input}`,
-          fallbackOutput: rawReply,
-          latencyMs: res.latencyMs,
-        });
-      } else {
-        rawReply = await this.model("super", SUPER_SYSTEM, input);
-        this.recordUsage({
-          runId,
-          hop,
-          groupId,
-          actor: "super",
-          model: superCfg?.model ?? null,
-          usage: null,
-          fallbackInput: `${SUPER_SYSTEM}\n${input}`,
-          fallbackOutput: rawReply,
-          latencyMs: Date.now() - t0,
-        });
-      }
-      const d = normalize(parseJsonObject(rawReply));
-      if (d.to === "super") return { ...d, to: "stop", reason: `super returned "super": ${d.reason}` };
-      return d;
-    } catch (e) {
-      this.log(`super failed: ${(e as Error).message}`);
-      return { to: "stop", message: "Dispatch failed.", reason: `super failed: ${(e as Error).message}` };
-    }
-  }
-
   // ---------- execute a decision ----------
-  /** Returns the agent name to dispatch to (or null when stopped), updated escalation count, and resolved group_id. */
   private async execute(
-    by: "router" | "super",
     d: Decision,
-    hop: number,
-    escalations: number,
     runId: number,
     sawActiveKeys: Set<string>,
-    groupId: string | null,
-  ): Promise<{ agent: string | null; by: "router" | "super"; message: string; escalations: number; groupId: string | null }> {
+    groupId: string,
+    kind: string | null,
+    profiles: Profile[],
+  ): Promise<{ agent: string | null; groupId: string }> {
     const notes: string[] = [];
-    if (by === "super") {
-      if (d.group) {
-        try {
-          const g = normalizeGroupId(d.group, { stripNewPrefix: true });
-          if (g) {
-            this.bindRunGroup(runId, g);
-            groupId = g;
-            notes.push(`group=${g}`);
-          }
-        } catch (e) {
-          notes.push(`group "${d.group}" failed: ${(e as Error).message}`);
-        }
-      }
-      if (d.group_title && groupId) {
-        try {
-          const saved = setGroupTitle(this.db, groupId, d.group_title);
-          this.onChange("groups");
-          notes.push(`title=${saved.title}`);
-        } catch (e) {
-          notes.push(`group_title failed: ${(e as Error).message}`);
-        }
-      }
-      for (const name of d.retire ?? []) {
-        try {
-          this.agents.retire(name);
-          notes.push(`retired ${name}`);
-        } catch (e) {
-          notes.push(`retire ${name} failed: ${(e as Error).message}`);
-        }
-      }
-      for (const gid of d.retire_group ?? []) {
-        try {
-          const retired = this.agents.retireGroup(gid);
-          const removed = this.triggers.removeGroup(gid);
-          archiveGroup(this.db, gid, true);
-          this.onChange("groups");
-          notes.push(`retired group ${gid} (agents: ${retired.length}, triggers: ${removed.length})`);
-        } catch (e) {
-          notes.push(`retire group ${gid} failed: ${(e as Error).message}`);
-        }
-      }
-      for (const name of d.trigger_rm ?? []) {
-        try {
-          this.triggers.remove(name);
-          notes.push(`removed trigger ${name}`);
-        } catch (e) {
-          notes.push(`remove trigger ${name} failed: ${(e as Error).message}`);
-        }
-      }
-      for (const t of d.trigger_add ?? []) {
-        try {
-          const tGroup = t.group ? normalizeGroupId(t.group, { stripNewPrefix: true }) : groupId;
-          this.triggers.add(t.name, t.type, t.spec, "super", tGroup);
-          notes.push(`added trigger ${t.name}`);
-        } catch (e) {
-          notes.push(`add trigger ${t?.name} failed: ${(e as Error).message}`);
-        }
-      }
-    }
-    const reason = [d.reason, ...notes].filter(Boolean).join("; ");
+    const reason = d.reason;
 
     if (d.to === "stop" || d.to === "user") {
-      this.record({ from: by, to: d.to, content: by === "super" ? d.message : "", reason, run_id: runId, group_id: groupId });
-      return { agent: null, by, message: "", escalations, groupId };
+      this.record({ from: "router", to: d.to, content: "", reason, run_id: runId, group_id: groupId });
+      return { agent: null, groupId };
     }
 
     let agentName: string | null = null;
     let problem = "";
     if (d.to.startsWith("new:")) {
       const profileName = d.to.slice(4);
-      const profile = this.agents.profiles().find((p) => p.name === profileName);
+      const profile = profiles.find((p) => p.name === profileName) ?? this.agents.profiles().find((p) => p.name === profileName);
       const agentGroup = profile?.scope === "global" ? null : groupId;
       const key = `${profileName}::${agentGroup ?? ""}`;
-      // Coalesce concurrent cold-start `new:<profile>` decisions within the same (profile, group_id).
       const coalesced = !sawActiveKeys.has(key)
         ? this.agents.list().find((a) => a.profile === profileName && (a.group_id ?? null) === (agentGroup ?? null))
         : undefined;
@@ -795,7 +705,12 @@ export class Engine {
         notes.push(`reused ${agentName}`);
       } else {
         try {
-          agentName = this.agents.add({ profile: profileName, createdBy: by, groupId: agentGroup }).name;
+          agentName = this.agents.add({
+            profile: profileName,
+            createdBy: "router",
+            groupId: agentGroup,
+            groupKind: kind,
+          }).name;
         } catch (e) {
           problem = (e as Error).message;
         }
@@ -804,42 +719,19 @@ export class Engine {
       const row = this.agents.get(d.to);
       if (row?.status === "active") {
         agentName = row.name;
-        // Reverse-inherit group_id when a bare inbound run is routed to an already-grouped agent.
-        if (!groupId && row.group_id) {
-          this.bindRunGroup(runId, row.group_id);
-          groupId = row.group_id;
-          notes.push(`inherited group=${row.group_id}`);
-        }
-      } else problem = row ? `agent ${d.to} is retired` : `unknown target "${d.to}"`;
+      } else {
+        problem = row ? `agent ${d.to} is retired` : `unknown target "${d.to}"`;
+      }
     }
 
     if (!agentName) {
-      // Invalid target: router's mistake goes to super; super's mistake stops the run.
-      if (by === "router") {
-        escalations++;
-        this.record({
-          from: "router",
-          to: "super",
-          content: d.message,
-          reason: `${reason}; ${problem}`,
-          run_id: runId,
-          group_id: groupId,
-        });
-        const superSawKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
-        const sd =
-          escalations > MAX_ESCALATIONS
-            ? { to: "stop", message: "Escalation limit reached.", reason: `escalation limit ${MAX_ESCALATIONS}` }
-            : await this.callSuper(hop, problem, escalations, runId, groupId);
-        return this.execute("super", sd, hop, escalations, runId, superSawKeys, groupId);
-      }
-      this.record({ from: "super", to: "stop", content: d.message, reason: `${reason}; ${problem}`, run_id: runId, group_id: groupId });
-      return { agent: null, by: "super", message: "", escalations, groupId };
+      this.record({ from: "router", to: "stop", content: "", reason: [reason, problem].filter(Boolean).join("; "), run_id: runId, group_id: groupId });
+      return { agent: null, groupId };
     }
 
-    const msg = by === "super" ? d.message : "";
     const finalReason = [d.reason, ...notes].filter(Boolean).join("; ");
-    this.record({ from: by, to: `agent:${agentName}`, content: msg, reason: finalReason, run_id: runId, group_id: groupId });
-    return { agent: agentName, by, message: msg, escalations, groupId };
+    this.record({ from: "router", to: `agent:${agentName}`, content: "", reason: finalReason, run_id: runId, group_id: groupId });
+    return { agent: agentName, groupId };
   }
 
   private async dispatch(agent: string, message: string, runId: number, groupId: string | null, hop: number) {
@@ -901,16 +793,10 @@ function normalize(o: any): Decision {
   if (!o || typeof o.to !== "string" || !o.to.trim()) throw new Error("decision has no 'to'");
   let to = o.to.trim();
   if (to.startsWith("agent:")) to = to.slice(6);
-  if (["stop", "super"].includes(to.toLowerCase())) to = to.toLowerCase();
+  if (to.toLowerCase() === "stop") to = "stop";
   return {
     to,
     message: typeof o.message === "string" ? o.message : "",
     reason: typeof o.reason === "string" ? o.reason : "",
-    group: typeof o.group === "string" && o.group.trim() ? o.group.trim() : undefined,
-    group_title: typeof o.group_title === "string" && o.group_title.trim() ? o.group_title.trim() : undefined,
-    retire: Array.isArray(o.retire) ? o.retire.map(String) : undefined,
-    retire_group: Array.isArray(o.retire_group) ? o.retire_group.map(String) : undefined,
-    trigger_add: Array.isArray(o.trigger_add) ? o.trigger_add : undefined,
-    trigger_rm: Array.isArray(o.trigger_rm) ? o.trigger_rm.map(String) : undefined,
   };
 }

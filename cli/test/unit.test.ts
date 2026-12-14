@@ -13,7 +13,8 @@ class ChatRouterEngine extends BaseEngine {
   constructor(db: any, agents: any, triggers: any, blueprintDir: () => string, onChange: (t: string) => void, log: (s: string) => void, model: ModelFn) {
     super(db, agents, triggers, blueprintDir, onChange, log, model, async (state): Promise<ChoiceResult> => {
       const raw = await model("router", "", state);
-      const to = String(JSON.parse(raw).to);
+      let to = String(JSON.parse(raw).to);
+      if (to.startsWith("new:")) to = to.slice(4);
       return { choice: to, probability: 1, confidence: 1, probabilities: { [to]: 1 } };
     });
   }
@@ -113,8 +114,9 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-coalesce-"));
   try {
-    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(join(dir, "groups", "default", "router.md"), "Route inbound events to worker.");
+    writeFileSync(join(dir, "groups", "default", "worker.md"), "---\nscope: global\n---\nWorker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -133,13 +135,13 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
       // Simulate slight async delay so all concurrent cold-start emits decide `new:worker` before any add() runs
       await Bun.sleep(20);
       const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
-      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      if (currentRun.includes("@worker →")) return JSON.stringify({ to: "stop", reason: "done" });
       return JSON.stringify({ to: "new:worker", reason: "cold start" });
     });
 
-    const id1 = engine.emit("user:cli", "msg one");
-    const id2 = engine.emit("user:cli", "msg two");
-    const id3 = engine.emit("user:cli", "msg three");
+    const id1 = engine.emit("user:cli", "msg one", { groupId: "g-1" });
+    const id2 = engine.emit("user:cli", "msg two", { groupId: "g-2" });
+    const id3 = engine.emit("user:cli", "msg three", { groupId: "g-3" });
 
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
@@ -165,8 +167,8 @@ test("engine coalesces concurrent cold-start new:<profile> and propagates run_id
 });
 
 test("decision protocol resolution and jev/google REST adapters", async () => {
-  expect(resolveRouterProtocol("https://api.openai.com/v1", "gpt-5-mini")).toBeNull();
-  expect(resolveRouterProtocol("https://example.com", "any", "openai")).toBeNull();
+  expect(resolveRouterProtocol("https://api.openai.com/v1", "gpt-5-mini")).toBe("openai");
+  expect(resolveRouterProtocol("https://example.com", "any", "openai")).toBe("openai");
   expect(resolveRouterProtocol("https://zenmux.ai/api/v1", "typesafe/jev-latest")).toBe("jev");
   expect(resolveRouterProtocol("https://zenmux.ai/api/v1/systemone", "custom")).toBe("jev");
   expect(resolveRouterProtocol("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-decision-1")).toBe("google");
@@ -243,7 +245,7 @@ test("decision protocol resolution and jev/google REST adapters", async () => {
   }
 });
 
-test("engine router uses decisionModel and escalates on low confidence", async () => {
+test("engine router uses decisionModel and falls back on low confidence", async () => {
   const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -253,8 +255,10 @@ test("engine router uses decisionModel and escalates on low confidence", async (
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-decision-"));
   try {
-    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(join(dir, "groups", "default", "router.md"), "---\nfallback: fallbacker\n---\nRoute inbound events.");
+    writeFileSync(join(dir, "groups", "default", "worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "groups", "default", "fallbacker.md"), "Fallbacker: handles uncertain events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -266,7 +270,6 @@ test("engine router uses decisionModel and escalates on low confidence", async (
     agents.prompt = async (name: string) => `[summary] ${name} done`;
     const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
 
-    let superCalls = 0;
     const engine = new Engine(
       db,
       agents,
@@ -274,27 +277,23 @@ test("engine router uses decisionModel and escalates on low confidence", async (
       () => dir,
       () => {},
       () => {},
-      async (role) => {
-        if (role === "super") {
-          superCalls++;
-          return JSON.stringify({ to: "stop", reason: "super handled low confidence" });
-        }
-        throw new Error("openai router should not be called when decisionModel is set");
+      async () => {
+        throw new Error("chat router should not be called when decisionModel is set");
       },
       async (state): Promise<ChoiceResult> => {
         const currentRun = /# Current run[\s\S]*/.exec(state)?.[0] ?? "";
-        if (currentRun.includes("agent:worker-")) {
+        if (currentRun.includes("@worker →") || currentRun.includes("@fallbacker →")) {
           return { choice: "stop", probability: 0.94, confidence: 0.91, probabilities: { stop: 0.94 } };
         }
         if (currentRun.includes("UNCERTAIN")) {
           return {
-            choice: "new:worker",
+            choice: "worker",
             probability: 0.38,
             confidence: 0.35,
-            probabilities: { "new:worker": 0.38, stop: 0.32, super: 0.3 },
+            probabilities: { worker: 0.38, stop: 0.32, fallbacker: 0.3 },
           };
         }
-        return { choice: "new:worker", probability: 0.91, confidence: 0.9, probabilities: { "new:worker": 0.91 } };
+        return { choice: "worker", probability: 0.91, confidence: 0.9, probabilities: { worker: 0.91 } };
       },
     );
 
@@ -315,16 +314,17 @@ test("engine router uses decisionModel and escalates on low confidence", async (
       "agent:worker-1>router",
       "router>stop",
     ]);
-    expect(rows1[1].reason).toContain("decision=new:worker");
+    expect(rows1[1].reason).toContain("group-router=@worker");
 
     const rows2 = db.query(`SELECT "from", "to", reason FROM messages WHERE run_id = ? ORDER BY id`).all(id2) as any[];
     expect(rows2.map((r) => `${r.from}>${r.to}`)).toEqual([
       "user:cli>router",
-      "router>super",
-      "super>stop",
+      "router>agent:fallbacker-1",
+      "agent:fallbacker-1>router",
+      "router>stop",
     ]);
     expect(rows2[1].reason).toContain("low confidence");
-    expect(superCalls).toBe(1);
+    expect(rows2[1].reason).toContain("fallback → @fallbacker");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -342,7 +342,7 @@ test("createInstance requires router.md and does not fall back to sop.md", async
   try {
     mkdirSync(bpDir, { recursive: true });
     writeFileSync(join(bpDir, "sop.md"), "Legacy SOP");
-    expect(() => createInstance("no-router-1", bpDir)).toThrow(/no router\.md/);
+    expect(() => createInstance("no-router-1", bpDir)).toThrow(/no groups\/<kind>\/router\.md/);
   } finally {
     if (prev === undefined) delete process.env.BOBBER_HOME;
     else process.env.BOBBER_HOME = prev;
@@ -361,7 +361,8 @@ test("createInstance creates config/ and state/ and copies config.example", asyn
   process.env.BOBBER_HOME = home;
   try {
     mkdirSync(join(bpDir, "config.example"), { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route events.");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route events.");
     writeFileSync(join(bpDir, "config.example", "me.txt"), "alice\n");
     const cfg = createInstance("bp-1", bpDir);
     const p = paths("bp-1");
@@ -387,8 +388,9 @@ test("router receives only Current run with full untruncated content", async () 
   const { Engine } = await import("../src/engine.ts");
   const dir = mkdtempSync(join(tmpdir(), "bobber-router-scope-"));
   try {
-    writeFileSync(join(dir, "router.md"), "Route events.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(join(dir, "groups", "default", "router.md"), "Route events.");
+    writeFileSync(join(dir, "groups", "default", "worker.md"), "Worker: handles events.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -404,11 +406,11 @@ test("router receives only Current run with full untruncated content", async () 
     const engine = new ChatRouterEngine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
       routerInputs.push(input);
       const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
-      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      if (currentRun.includes("@worker →")) return JSON.stringify({ to: "stop", reason: "done" });
       return JSON.stringify({ to: "new:worker", reason: "handle" });
     });
 
-    const firstId = engine.emit("user:cli", "EARLIER_RUN_SECRET_MARKER");
+    const firstId = engine.emit("user:cli", "EARLIER_RUN_SECRET_MARKER", { groupId: "g-1" });
     const deadline1 = Date.now() + 5000;
     while (Date.now() < deadline1) {
       const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(firstId) as { n: number };
@@ -418,7 +420,7 @@ test("router receives only Current run with full untruncated content", async () 
 
     routerInputs.length = 0;
     const longMultiLine = "line-1\n" + "x".repeat(260) + "\nTAIL_MARKER_UNTRUNCATED";
-    const secondId = engine.emit("user:cli", longMultiLine);
+    const secondId = engine.emit("user:cli", longMultiLine, { groupId: "g-2" });
     const deadline2 = Date.now() + 5000;
     while (Date.now() < deadline2) {
       const stops = db.query(`SELECT COUNT(*) AS n FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(secondId) as { n: number };
@@ -428,7 +430,6 @@ test("router receives only Current run with full untruncated content", async () 
 
     expect(routerInputs.length).toBe(2);
     for (const input of routerInputs) {
-      expect(input).not.toContain("# Recent messages");
       expect(input).not.toContain("EARLIER_RUN_SECRET_MARKER");
       expect(input).toContain("# Current run");
       expect(input).toContain("TAIL_MARKER_UNTRUNCATED");
@@ -522,8 +523,8 @@ test("monitor: live sequences and gateway routes", async () => {
   process.env.BOBBER_HOME = home;
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Monitor test blueprint.\n");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Monitor test blueprint.\n");
     createInstance("mon-1", bpDir, { port: 17891 });
 
     // Seed SQLite messages with two grouped runs (req-1, req-2) and one ungrouped run
@@ -609,7 +610,7 @@ test("monitor: live sequences and gateway routes", async () => {
   }
 });
 
-test("execution groups: migration, super group assignment, router reverse-inheritance, isolation, global scope, triggers, and retire_group", async () => {
+test("execution groups: migration, multi-kind isolation, inbound/default kind, global scope, and triggers", async () => {
   const { Database } = await import("bun:sqlite");
   const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -617,16 +618,18 @@ test("execution groups: migration, super group assignment, router reverse-inheri
   const { AgentManager } = await import("../src/agents.ts");
   const { Engine } = await import("../src/engine.ts");
   const { TriggerRunner } = await import("../src/triggers.ts");
+  const { createGroup, setGroupKind } = await import("../src/db.ts");
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-groups-"));
   try {
-    // 1. Legacy DB migration adds group_id to agents, messages, triggers
+    // 1. Legacy DB migration adds group_id and groups.kind
     const legacyDbPath = join(dir, "legacy.sqlite");
     const rawDb = new Database(legacyDbPath, { create: true });
     rawDb.exec(`
       CREATE TABLE agents (name TEXT PRIMARY KEY, profile TEXT NOT NULL, cmd TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_by TEXT NOT NULL, created_at TEXT NOT NULL, last_active_at TEXT NOT NULL);
       CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, "from" TEXT NOT NULL, "to" TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', run_id INTEGER);
       CREATE TABLE triggers (name TEXT PRIMARY KEY, type TEXT NOT NULL, spec TEXT NOT NULL, created_by TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_fired_at TEXT);
+      CREATE TABLE groups (id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at TEXT NOT NULL);
     `);
     rawDb.close();
     const migratedDb = openDb(legacyDbPath);
@@ -634,12 +637,19 @@ test("execution groups: migration, super group assignment, router reverse-inheri
       const cols = migratedDb.query(`PRAGMA table_info(${tbl})`).all() as { name: string }[];
       expect(cols.some((c) => c.name === "group_id")).toBe(true);
     }
+    const gCols = migratedDb.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
+    expect(gCols.some((c) => c.name === "kind")).toBe(true);
     migratedDb.close();
 
-    // 2. Engine group lifecycle
-    writeFileSync(join(dir, "router.md"), "Route dev tasks by execution group.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "dev.md"), "Developer: implements features.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "triage.md"), "scope: global\nTriage: shared intake agent.");
+    // 2. Multi-kind groups: inbox (inbound: true) vs dev (default: true)
+    mkdirSync(join(dir, "groups", "inbox"), { recursive: true });
+    writeFileSync(join(dir, "groups", "inbox", "router.md"), "---\ninbound: true\nfallback: classifier\n---\nRoute inbox.");
+    writeFileSync(join(dir, "groups", "inbox", "classifier.md"), "Classifier: triages inbound.");
+
+    mkdirSync(join(dir, "groups", "dev"), { recursive: true });
+    writeFileSync(join(dir, "groups", "dev", "router.md"), "---\ndefault: true\nfallback: dev\n---\nRoute dev.");
+    writeFileSync(join(dir, "groups", "dev", "dev.md"), "Developer: implements features.");
+    writeFileSync(join(dir, "groups", "dev", "triage.md"), "scope: global\nTriage: shared intake agent.");
 
     const db = openDb(":memory:");
     const agents = new AgentManager(
@@ -649,7 +659,7 @@ test("execution groups: migration, super group assignment, router reverse-inheri
       () => join(dir, "agent.log"),
       () => {},
     );
-    agents.prompt = async (name: string, _msg: string) => `[summary] ${name} done`;
+    agents.prompt = async (name: string) => `[summary] ${name} done`;
 
     let engine!: InstanceType<typeof Engine>;
     const triggers = new TriggerRunner(
@@ -662,51 +672,16 @@ test("execution groups: migration, super group assignment, router reverse-inheri
     );
 
     const routerInputs: string[] = [];
-    const superInputs: string[] = [];
-    engine = new ChatRouterEngine(db, agents, triggers, () => dir, () => {}, () => {}, async (role, _sys, input) => {
-      if (role === "router") {
-        routerInputs.push(input);
-        const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
-        if (currentRun.includes("agent:dev-") || currentRun.includes("agent:triage-")) {
-          return JSON.stringify({ to: "stop", reason: "done" });
-        }
-        if (currentRun.includes("new feature A")) return JSON.stringify({ to: "super", reason: "new group" });
-        if (currentRun.includes("new feature B")) return JSON.stringify({ to: "super", reason: "new group" });
-        if (currentRun.includes("triage check")) return JSON.stringify({ to: "new:triage", reason: "global triage" });
-        if (currentRun.includes("follow-up on A")) return JSON.stringify({ to: "dev-1", reason: "route to A's dev" });
-        if (currentRun.includes("ci passed for A")) return JSON.stringify({ to: "dev-1", reason: "ci event" });
-        if (currentRun.includes("close A")) return JSON.stringify({ to: "super", reason: "retire group A" });
-        return JSON.stringify({ to: "stop", reason: "nothing" });
+    engine = new ChatRouterEngine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
+      routerInputs.push(input);
+      const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("@dev →") || currentRun.includes("@triage →") || currentRun.includes("@classifier →")) {
+        return JSON.stringify({ to: "stop", reason: "done" });
       }
-      // super
-      superInputs.push(input);
-      const currentRun = /# Current run[\s\S]*?(?=\n# Recent messages|$)/.exec(input)?.[0] ?? "";
-      if (currentRun.includes("new feature A")) {
-        return JSON.stringify({
-          to: "new:dev",
-          group: "new:req-a",
-          message: "start A",
-          reason: "create req-a",
-          trigger_add: [{ name: "ci-a", type: "webhook", spec: { path: "ci-a" } }],
-        });
-      }
-      if (currentRun.includes("new feature B")) {
-        return JSON.stringify({
-          to: "new:dev",
-          group: "new:req-b",
-          message: "start B",
-          reason: "create req-b",
-        });
-      }
-      if (currentRun.includes("close A")) {
-        return JSON.stringify({
-          to: "stop",
-          message: "closed",
-          reason: "done with req-a",
-          retire_group: ["req-a"],
-        });
-      }
-      return JSON.stringify({ to: "stop", message: "", reason: "fallback" });
+      if (currentRun.includes("triage check")) return JSON.stringify({ to: "triage", reason: "global triage" });
+      if (currentRun.includes("new feature")) return JSON.stringify({ to: "dev", reason: "dev task" });
+      if (currentRun.includes("ci passed")) return JSON.stringify({ to: "dev", reason: "ci event" });
+      return JSON.stringify({ to: "classifier", reason: "inbox event" });
     });
 
     const waitStops = async (expectedCount: number) => {
@@ -719,53 +694,43 @@ test("execution groups: migration, super group assignment, router reverse-inheri
       throw new Error(`timed out waiting for ${expectedCount} stops`);
     };
 
-    // Concurrent cold starts in req-a and req-b create separate dev-1 and dev-2
-    const runA = engine.emit("user:cli", "new feature A");
-    const runB = engine.emit("user:cli", "new feature B");
-    await waitStops(2);
+    createGroup(db, { id: "req-a", title: "Req A", kind: "dev" });
+    createGroup(db, { id: "req-b", title: "Req B" }); // falls back to default: true -> dev
+    setGroupKind(db, "inbox", "inbox");
+
+    // Ungrouped emit lands in inbound: true group ("inbox") and only sees classifier
+    const runInbox = engine.emit("trigger:chat", "incoming chat");
+    await waitStops(1);
+    const msgsInbox = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runInbox) as { group_id: string | null }[];
+    expect(msgsInbox.every((m) => m.group_id === "inbox")).toBe(true);
+    expect(routerInputs[0]).toContain("@classifier");
+    expect(routerInputs[0]).not.toContain("@dev");
+
+    // Concurrent grouped runs in req-a and req-b create separate dev-1 and dev-2 and never see classifier
+    engine.emit("user:cli", "new feature A", { groupId: "req-a" });
+    engine.emit("user:cli", "new feature B", { groupId: "req-b" });
+    await waitStops(3);
 
     expect(agents.get("dev-1")?.group_id).toBe("req-a");
     expect(agents.get("dev-2")?.group_id).toBe("req-b");
-    const msgsA = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runA) as { group_id: string | null }[];
-    expect(msgsA.every((m) => m.group_id === "req-a")).toBe(true);
-    const msgsB = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runB) as { group_id: string | null }[];
-    expect(msgsB.every((m) => m.group_id === "req-b")).toBe(true);
+    expect(routerInputs[routerInputs.length - 1]).toContain("@dev");
+    expect(routerInputs[routerInputs.length - 1]).not.toContain("@classifier");
 
-    // Trigger added by super inside req-a inherits group_id = "req-a"
-    const trigA = triggers.list().find((t) => t.name === "ci-a");
-    expect(trigA?.group_id).toBe("req-a");
-
-    // Global-scoped agent created inside a grouped run stays group_id = null
+    // Global-scoped agent created inside req-a stays group_id = null
     const runGlobal = engine.emit("user:cli", "triage check", { groupId: "req-a" });
-    await waitStops(3);
+    await waitStops(4);
     expect(agents.get("triage-1")?.group_id).toBeNull();
     const msgsGlobal = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runGlobal) as { group_id: string | null }[];
     expect(msgsGlobal.every((m) => m.group_id === "req-a")).toBe(true);
 
-    // Bare inbound message routed by router to dev-1 reverse-inherits group_id = "req-a"
-    const runFollowUp = engine.emit("user:cli", "follow-up on A");
-    await waitStops(4);
-    const msgsFollowUp = db.query(`SELECT group_id FROM messages WHERE run_id = ?`).all(runFollowUp) as { group_id: string | null }[];
-    expect(msgsFollowUp.every((m) => m.group_id === "req-a")).toBe(true);
-
-    // Trigger firing propagates group_id = "req-a" and router hides dev-2 (req-b) while keeping triage-1 (global)
+    // Trigger firing propagates group_id = "req-a" and sees req-a context
+    triggers.add("ci-a", "webhook", { path: "ci-a" }, "cli", "req-a");
     const beforeTriggerCount = routerInputs.length;
     triggers.fireNow("ci-a", "ci passed for A");
     await waitStops(5);
     const groupedRouterInput = routerInputs[beforeTriggerCount]!;
-    expect(groupedRouterInput).toContain("dev-1 (dev) [group: req-a]");
-    expect(groupedRouterInput).toContain("triage-1 (triage)");
-    expect(groupedRouterInput).not.toContain("dev-2");
-    expect(groupedRouterInput).toContain("# Group context (group_id=req-a)");
-
-    // retire_group retires req-a agents & triggers without touching req-b or global agents
-    engine.emit("user:cli", "close A", { groupId: "req-a" });
-    await waitStops(6);
-    expect(agents.get("dev-1")?.status).toBe("retired");
-    expect(agents.get("dev-2")?.status).toBe("active");
-    expect(agents.get("triage-1")?.status).toBe("active");
-    expect(triggers.list().find((t) => t.name === "ci-a")).toBeUndefined();
-    expect(superInputs.some((s) => s.includes("# Active groups"))).toBe(true);
+    expect(groupedRouterInput).toContain("# Recent group chat");
+    expect(groupedRouterInput).toContain("@dev [online]");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -779,8 +744,10 @@ test("AgentManager.add applies agentProfiles precedence over agentDefaults", asy
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-prof-cfg-"));
   try {
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "dev.md"), "Developer.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "pm.md"), "PM.");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(join(dir, "groups", "default", "router.md"), "Route.");
+    writeFileSync(join(dir, "groups", "default", "dev.md"), "Developer.");
+    writeFileSync(join(dir, "groups", "default", "pm.md"), "PM.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -983,8 +950,9 @@ test("engine stores separate summary and content for inbound emit and agent repl
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-summary-engine-"));
   try {
-    writeFileSync(join(dir, "router.md"), "1. Inbound -> worker\n2. Worker done -> stop");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker profile");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(join(dir, "groups", "default", "router.md"), "1. Inbound -> worker\n2. Worker done -> stop");
+    writeFileSync(join(dir, "groups", "default", "worker.md"), "Worker profile");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -1000,7 +968,7 @@ test("engine stores separate summary and content for inbound emit and agent repl
     const engine = new ChatRouterEngine(db, agents, triggers, () => dir, () => {}, () => {}, async (_role, _sys, input) => {
       routerInputs.push(input);
       const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
-      if (currentRun.includes("agent:worker-")) return JSON.stringify({ to: "stop", reason: "done" });
+      if (currentRun.includes("@worker →")) return JSON.stringify({ to: "stop", reason: "done" });
       return JSON.stringify({ to: "new:worker", reason: "handle" });
     });
 
@@ -1051,8 +1019,8 @@ test("monitor HTML prioritizes summary, dims secondary content, and wraps overfl
   const prev = process.env.BOBBER_HOME;
   process.env.BOBBER_HOME = home;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route events.");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route events.");
     createInstance("demo", bpDir);
     openDb(paths("demo").db).close();
 
@@ -1094,16 +1062,16 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
   const prev = process.env.BOBBER_HOME;
   process.env.BOBBER_HOME = home;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
-    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "worker.md"), "# Worker\nDo work.");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route tasks.");
+    writeFileSync(join(bpDir, "groups", "default", "worker.md"), "# Worker\nDo work.");
     createInstance("tok-demo", bpDir);
 
     const db = openDb(paths("tok-demo").db);
     // 2. token_usage is protected by execExternalSql
     expect(() => execExternalSql(db, "INSERT INTO token_usage (ts, actor, source) VALUES ('2026-01-01', 'x', 'llm')")).toThrow(/read-only/);
 
-    // 3. Engine records router -> super -> agent -> router token usage and backfills group_id
+    // 3. Engine records router -> agent -> router token usage in group g1
     const cfg = { port: 17600, blueprint: bpDir, agentDefaults: { cmd: "echo", cwd: home }, idleRetire: "24h" };
     const agents = new AgentManager(db, "tok-demo", () => cfg, (a) => paths("tok-demo").agentLog(a), () => {});
     (agents as any).promptWithMeta = async () => ({
@@ -1115,29 +1083,27 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
       promptText: "do work",
     });
     const triggers = new TriggerRunner(db, () => bpDir, () => {}, () => {});
-    let step = 0;
-    const engine = new ChatRouterEngine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (role) => {
-      step++;
-      if (role === "router" && step === 1) return JSON.stringify({ to: "super", message: "", reason: "new task" });
-      if (role === "super") return JSON.stringify({ to: "new:worker", group: "new:g1", group_title: "Task 1", message: "run task", reason: "spawn" });
-      return JSON.stringify({ to: "stop", message: "", reason: "all done" });
+    const engine = new ChatRouterEngine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (_role, _sys, input) => {
+      const currentRun = /# Current run[\s\S]*/.exec(input)?.[0] ?? "";
+      if (currentRun.includes("@worker →")) return JSON.stringify({ to: "stop", message: "", reason: "all done" });
+      return JSON.stringify({ to: "worker", message: "", reason: "spawn" });
     });
 
-    const runId = engine.emit("user:cli", "please do work");
+    const runId = engine.emit("user:cli", "please do work", { groupId: "g1" });
     await new Promise((r) => setTimeout(r, 80));
 
     const rows = db.query(`SELECT actor, hop, group_id, input_tokens, output_tokens, total_tokens, source FROM token_usage WHERE run_id = ? ORDER BY id`).all(runId) as any[];
-    expect(rows.length).toBe(4); // router(hop1) -> super(hop1) -> agent:worker-1(hop1) -> router(hop2)
-    expect(rows.map((r) => r.actor)).toEqual(["router", "super", "agent:worker-1", "router"]);
+    expect(rows.length).toBe(3); // router(hop1) -> agent:worker-1(hop1) -> router(hop2)
+    expect(rows.map((r) => r.actor)).toEqual(["router", "agent:worker-1", "router"]);
     expect(rows.every((r) => r.group_id === "g1")).toBe(true);
-    expect(rows[2].total_tokens).toBe(620);
-    expect(rows[2].source).toBe("acp");
+    expect(rows[1].total_tokens).toBe(620);
+    expect(rows[1].source).toBe("acp");
     expect(rows[0].source).toBe("estimated");
     db.close();
 
     // 4. Monitor & Gateway aggregation
     const live = buildLiveSequences("tok-demo");
-    expect(live.usageSummary.calls).toBe(4);
+    expect(live.usageSummary.calls).toBe(3);
     expect(live.usageSummary.totalTokens).toBeGreaterThan(620);
     expect(live.usageSummary.byActor.some((a) => a.actor === "agent:worker-1" && a.totalTokens === 620)).toBe(true);
     expect(live.usageSummary.byGroup.length).toBe(1);
@@ -1147,7 +1113,7 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
       { actor: "worker", profile: "worker", harness: "echo", model: "claude-sonnet", calls: 1, inputTokens: 500, outputTokens: 120, cacheReadTokens: 100, totalTokens: 620, estimated: false },
     ]);
     expect(live.groups[0]!.tokenTotal).toBe(live.usageSummary.totalTokens);
-    expect(live.groups[0]!.runTokens[String(runId)]!.hops.length).toBe(4);
+    expect(live.groups[0]!.runTokens[String(runId)]!.hops.length).toBe(3);
 
     const brief = readInstanceTokenBrief("tok-demo");
     expect(brief).not.toBeNull();
@@ -1178,8 +1144,8 @@ test("monitor folders: create, rename, reorder, move group, and delete", async (
   const prev = process.env.BOBBER_HOME;
   process.env.BOBBER_HOME = home;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route tasks.");
     createInstance("fold-demo", bpDir);
     const db = openDb(paths("fold-demo").db);
     db.run(`INSERT INTO messages (ts, "from", "to", content, run_id, group_id) VALUES (?, 'user:cli', 'router', 'hi', 1, 'g-a')`, ["2026-12-03T10:00:00Z"]);
@@ -1220,9 +1186,9 @@ test("AgentManager.reloadProfiles syncs active agents and restarts idle procs on
   const prev = process.env.BOBBER_HOME;
   process.env.BOBBER_HOME = home;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Route tasks.");
-    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "dev.md"), "Developer.");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route tasks.");
+    writeFileSync(join(bpDir, "groups", "default", "dev.md"), "Developer.");
     createInstance("reload-cfg-demo", bpDir);
 
     const mockServer = join(home, "mock-acp.ts");
@@ -1456,7 +1422,7 @@ test("engine.closeOrphanedRuns closes interrupted runs and is idempotent", async
 });
 
 
-test("router.md + super.md split, instanceContext isolation, and super cross-run isolation", async () => {
+test("group router cross-run isolation: router sees only current run and recent group chat", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -1467,23 +1433,15 @@ test("router.md + super.md split, instanceContext isolation, and super cross-run
 
   const home = mkdtempSync(join(tmpdir(), "bobber-split-"));
   const bpDir = join(home, "bp");
-  const cfgDir = join(home, "cfg");
   try {
-    mkdirSync(bpDir, { recursive: true });
-    mkdirSync(cfgDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "Brief line.\nRoute strictly by current run.");
-    writeFileSync(join(bpDir, "super.md"), "---\ncontext:\n  - context.md\n  - missing.md\n---\nSUPER_ONLY_POLICY_TOKEN");
-    mkdirSync(join(bpDir, "agents"), { recursive: true }); writeFileSync(join(bpDir, "agents", "pm.md"), "PM role.");
-    writeFileSync(join(cfgDir, "context.md"), "PRIVATE_CONTEXT_TOKEN");
-    writeFileSync(join(cfgDir, "unreferenced.md"), "UNREFERENCED_SECRET_TOKEN");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "---\ninbound: true\n---\nRoute strictly by current run.");
+    writeFileSync(join(bpDir, "groups", "default", "pm.md"), "PM role.");
 
     const db = openDb(":memory:");
     createGroup(db, { id: "other-grp", title: "Other Group" });
     db.run(
-      `INSERT INTO messages (id, run_id, group_id, ts, "from", "to", summary, content) VALUES (1, 1, 'other-grp', '2026-12-07T10:00:00Z', 'trigger:chat', 'router', 'OLD_CROSS_RUN_LEAK', 'OLD_CROSS_RUN_LEAK')`,
-    );
-    db.run(
-      `INSERT INTO messages (id, run_id, group_id, ts, "from", "to", summary, content) VALUES (2, 1, 'other-grp', '2026-12-07T10:00:05Z', 'agent:pm-1', 'router', 'OTHER_GROUP_LATEST', 'OTHER_GROUP_LATEST')`,
+      `INSERT INTO messages (id, run_id, group_id, ts, "from", "to", summary, content) VALUES (1, 1, 'other-grp', '2026-12-07T10:00:00Z', 'trigger:chat', 'router', 'OTHER_GROUP_SECRET', 'OTHER_GROUP_SECRET')`,
     );
 
     const cfg = { blueprint: bpDir, port: 0, agentDefaults: { cmd: "echo", cwd: home }, idleRetire: "24h" };
@@ -1491,32 +1449,17 @@ test("router.md + super.md split, instanceContext isolation, and super cross-run
     const triggers = new TriggerRunner(db, () => bpDir, () => {}, () => {});
 
     let seenRouterInput = "";
-    let seenSuperInput = "";
-    const engine = new ChatRouterEngine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (role, _sys, input) => {
-      if (role === "router") {
-        seenRouterInput = input;
-        return JSON.stringify({ to: "super", reason: "ungrouped" });
-      }
-      seenSuperInput = input;
+    const engine = new ChatRouterEngine(db, agents, triggers, () => bpDir, () => {}, () => {}, async (_role, _sys, input) => {
+      seenRouterInput = input;
       return JSON.stringify({ to: "stop", reason: "done" });
     });
-    engine.setConfigDir(() => cfgDir);
 
     engine.emit("trigger:chat", "NEW_UNGROUPED_EVENT");
     await new Promise((r) => setTimeout(r, 80));
 
     expect(seenRouterInput).toContain("Route strictly by current run.");
-    expect(seenRouterInput).not.toContain("SUPER_ONLY_POLICY_TOKEN");
-    expect(seenRouterInput).not.toContain("PRIVATE_CONTEXT_TOKEN");
-
-    expect(seenSuperInput).toContain("SUPER_ONLY_POLICY_TOKEN");
-    expect(seenSuperInput).toContain("PRIVATE_CONTEXT_TOKEN");
-    expect(seenSuperInput).not.toContain("UNREFERENCED_SECRET_TOKEN");
-    expect(seenSuperInput).not.toContain("missing.md");
-    expect(seenSuperInput).toContain("NEW_UNGROUPED_EVENT");
-    expect(seenSuperInput).toContain("OTHER_GROUP_LATEST");
-    expect(seenSuperInput).not.toContain("# Recent messages");
-    expect(seenSuperInput).not.toContain("OLD_CROSS_RUN_LEAK");
+    expect(seenRouterInput).toContain("NEW_UNGROUPED_EVENT");
+    expect(seenRouterInput).not.toContain("OTHER_GROUP_SECRET");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -1539,9 +1482,10 @@ test("frontmatter context declaration: parseBlueprintDoc, readConfigContextFiles
     writeFileSync(join(home, "outside.txt"), "OUTSIDE_SECRET");
     writeFileSync(join(cfgDir, "repos.md"), "REPO_LIST_TOKEN");
     writeFileSync(join(cfgDir, "envs.md"), "ENV_LIST_TOKEN");
-    mkdirSync(join(bpDir, "agents"), { recursive: true });
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route.");
     writeFileSync(
-      join(bpDir, "agents", "dev.md"),
+      join(bpDir, "groups", "default", "dev.md"),
       "---\nscope: global\ncontext: [repos.md, ../outside.txt, envs.md]\n---\nDeveloper brief line.\n\nBody text.",
     );
 
@@ -1585,8 +1529,8 @@ test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI
   process.env.BOBBER_HOME = home;
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
-    mkdirSync(bpDir, { recursive: true });
-    writeFileSync(join(bpDir, "router.md"), "3-column monitor test.\n");
+    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "3-column monitor test.\n");
     createInstance("mon-v3", bpDir, { port: 17899 });
 
     srv = await runGateway({ port: 17520 });
@@ -1624,7 +1568,7 @@ test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI
   }
 });
 
-test("engine without a decision router sends every hop straight to super", async () => {
+test("engine without a router model uses deterministic fallback and stops after agent reply", async () => {
   const { mkdirSync, mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -1633,8 +1577,13 @@ test("engine without a decision router sends every hop straight to super", async
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-routerless-"));
   try {
-    writeFileSync(join(dir, "router.md"), "Route inbound events to worker.");
-    mkdirSync(join(dir, "agents"), { recursive: true }); writeFileSync(join(dir, "agents", "worker.md"), "Worker: handles events.");
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(
+      join(dir, "groups", "default", "router.md"),
+      "---\nfallback: worker\ntrigger_fallback: watcher\n---\nRoute inbound events.",
+    );
+    writeFileSync(join(dir, "groups", "default", "worker.md"), "Worker: handles events.");
+    writeFileSync(join(dir, "groups", "default", "watcher.md"), "Watcher: handles triggers.");
     const db = openDb(":memory:");
     const agents = new AgentManager(
       db,
@@ -1645,22 +1594,28 @@ test("engine without a decision router sends every hop straight to super", async
     );
     agents.prompt = async (name: string) => `[summary] ${name} done`;
     const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
-    const roles: string[] = [];
-    const engine = new BaseEngine(db, agents, triggers, () => dir, () => {}, () => {}, async (role, _sys, input) => {
-      roles.push(role);
-      return JSON.stringify(/agent:worker-/.test(input) ? { to: "stop", reason: "done" } : { to: "new:worker", message: "go", reason: "start" });
-    });
-    const id = engine.emit("user:cli", "hello");
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const n = db.query(`SELECT COUNT(*) AS n FROM messages WHERE "to" = 'stop'`).get() as { n: number };
-      if (n.n === 1) break;
-      await Bun.sleep(20);
+    const prevUrl = process.env.BOBBER_ROUTER_URL;
+    const prevModel = process.env.BOBBER_ROUTER_MODEL;
+    delete process.env.BOBBER_ROUTER_URL;
+    delete process.env.BOBBER_ROUTER_MODEL;
+    try {
+      const engine = new BaseEngine(db, agents, triggers, () => dir, () => {}, () => {});
+      const id1 = engine.emit("user:cli", "hello", { groupId: "g-1" });
+      const id2 = engine.emit("trigger:hook", "ping", { groupId: "g-2" });
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const n = db.query(`SELECT COUNT(*) AS n FROM messages WHERE "to" = 'stop'`).get() as { n: number };
+        if (n.n === 2) break;
+        await Bun.sleep(20);
+      }
+      const rows1 = db.query(`SELECT "from", "to" FROM messages WHERE run_id = ? ORDER BY id`).all(id1) as any[];
+      expect(rows1.map((r) => `${r.from}>${r.to}`)).toEqual(["user:cli>router", "router>agent:worker-1", "agent:worker-1>router", "router>stop"]);
+      const rows2 = db.query(`SELECT "from", "to" FROM messages WHERE run_id = ? ORDER BY id`).all(id2) as any[];
+      expect(rows2.map((r) => `${r.from}>${r.to}`)).toEqual(["trigger:hook>router", "router>agent:watcher-1", "agent:watcher-1>router", "router>stop"]);
+    } finally {
+      if (prevUrl !== undefined) process.env.BOBBER_ROUTER_URL = prevUrl;
+      if (prevModel !== undefined) process.env.BOBBER_ROUTER_MODEL = prevModel;
     }
-    expect(roles).toEqual(["super", "super"]);
-    const rows = db.query(`SELECT "from", "to" FROM messages WHERE run_id = ? ORDER BY id`).all(id) as any[];
-    expect(rows.some((r) => r.from === "router" && r.to === "super")).toBe(false);
-    expect(rows[rows.length - 1].to).toBe("stop");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1705,7 +1660,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { openDb } = await import("../src/db.ts");
-  const { readBlueprintGroupSpec } = await import("../src/instance.ts");
+  const { readGroupKindRouter } = await import("../src/instance.ts");
   const { AgentManager, loadProfiles } = await import("../src/agents.ts");
   const { TriggerRunner } = await import("../src/triggers.ts");
   const { Engine } = await import("../src/engine.ts");
@@ -1730,7 +1685,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
   expect(groupBoot).toContain("WHERE group_id = '$BOBBER_GROUP'");
   expect(groupBoot).toContain("NEVER query the `agents` table");
   expect(groupBoot).toContain("Do NOT output `[summary]`");
-  expect(groupBoot).toContain("<= 50 chars");
+  expect(groupBoot).toContain("<= 500 chars");
   expect(groupBoot).toContain("@pd");
 
   const nonGroupBoot = agentBootstrap("pm-1", "PM role.");
@@ -1738,19 +1693,18 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-group-md-"));
   try {
-    writeFileSync(join(dir, "router.md"), "Ungrouped goes to super.");
-    mkdirSync(join(dir, "agents"), { recursive: true });
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
     writeFileSync(
-      join(dir, "agents", "router.md"),
-      "---\nuser_role: pd\nfallback: arch\ntrigger_fallback: pmo\nmax_turns: 4\n---\n# Group Rules\n1. @dev -> dev\n2. fallback -> arch",
+      join(dir, "groups", "default", "router.md"),
+      "---\ndefault: true\nuser_role: pd\nfallback: arch\ntrigger_fallback: pmo\nmax_turns: 4\n---\n# Group Rules\n1. @dev -> dev\n2. fallback -> arch",
     );
-    writeFileSync(join(dir, "agents", "arch.md"), "Arch role.");
-    writeFileSync(join(dir, "agents", "pmo.md"), "PMO role.");
-    writeFileSync(join(dir, "agents", "dev.md"), "Dev role.");
+    writeFileSync(join(dir, "groups", "default", "arch.md"), "Arch role.");
+    writeFileSync(join(dir, "groups", "default", "pmo.md"), "PMO role.");
+    writeFileSync(join(dir, "groups", "default", "dev.md"), "Dev role.");
 
     expect(loadProfiles(dir).map((p) => p.name)).toEqual(["arch", "dev", "pmo"]);
 
-    const spec = readBlueprintGroupSpec(dir);
+    const spec = readGroupKindRouter(dir, "default");
     expect(spec).not.toBeNull();
     expect(spec?.userRole).toBe("pd");
     expect(spec?.fallback).toBe("arch");
@@ -1759,7 +1713,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
     expect(spec?.body).toContain("# Group Rules");
 
     const db = openDb(":memory:");
-    const cfg = { blueprint: dir, port: 7899, agentDefaults: { cmd: "mock", cwd: dir } };
+    const cfg = { blueprint: dir, port: 7899, agentDefaults: { cmd: "mock", cwd: dir }, idleRetire: "24h" };
     const mgr = new AgentManager(db, "test", () => cfg, () => join(dir, "a.log"), () => {});
     const dispatched: { agent: string; msg: string }[] = [];
     let devReplyCount = 0;
@@ -1774,7 +1728,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
       }
       return "Confirmed!";
     };
-    const triggers = new TriggerRunner(db, () => {}, () => {});
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
 
     const decisionCalls: { state: string; choices: string[] }[] = [];
     let mode: "mention-handoff" | "low-conf-user" | "low-conf-trigger" | "low-conf-agent" | "ping-pong" = "mention-handoff";
@@ -1786,7 +1740,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
       () => {},
       () => {},
       async () => '{"to":"stop","message":"","reason":"unused"}',
-      async (state, _instr, criteria) => {
+      async (state, _instr, criteria): Promise<ChoiceResult> => {
         decisionCalls.push({ state, choices: Object.keys(criteria) });
         if (mode === "mention-handoff") {
           const cur = state.split("# Current run")[1] || "";
@@ -1869,6 +1823,159 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
     expect(dispatched.length).toBe(4);
     db.close();
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("group message coalescing: debounce window and while-busy batching produce a single combined reply", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AgentManager } = await import("../src/agents.ts");
+  const { TriggerRunner } = await import("../src/triggers.ts");
+  const { Engine } = await import("../src/engine.ts");
+  const dir = mkdtempSync(join(tmpdir(), "bobber-coalesce-"));
+  try {
+    mkdirSync(join(dir, "groups", "default"), { recursive: true });
+    writeFileSync(
+      join(dir, "groups", "default", "router.md"),
+      "---\nuser_role: pd\nfallback: dev\n---\n# Group Rules\nRoute to dev",
+    );
+    writeFileSync(join(dir, "groups", "default", "dev.md"), "Dev role.");
+
+    const db = openDb(":memory:");
+    const cfg = { blueprint: dir, port: 7898, agentDefaults: { cmd: "mock", cwd: dir }, idleRetire: "24h" };
+    const mgr = new AgentManager(db, "test", () => cfg, () => join(dir, "a.log"), () => {});
+
+    const dispatched: string[] = [];
+    let releaseFirstTurn: (() => void) | null = null;
+    let blockNextTurn = false;
+    mgr.prompt = async (_name: string, msg: string) => {
+      dispatched.push(msg);
+      if (blockNextTurn) {
+        blockNextTurn = false;
+        await new Promise<void>((resolve) => {
+          releaseFirstTurn = resolve;
+        });
+      }
+      return "Ack!";
+    };
+
+    const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
+    const engine = new Engine(
+      db,
+      mgr,
+      triggers,
+      () => dir,
+      () => {},
+      () => {},
+      async () => '{"to":"stop","message":"","reason":"unused"}',
+      async (state): Promise<ChoiceResult> => {
+        const cur = state.split("# Current run")[1] || "";
+        if (cur.includes("Ack!")) {
+          return { choice: "pd", probability: 0.95, confidence: 0.95, probabilities: { pd: 0.95 } };
+        }
+        return { choice: "dev", probability: 0.95, confidence: 0.95, probabilities: { dev: 0.95 } };
+      },
+    );
+    engine.setGroupDebounceMs(40);
+
+    // 1) Debounce coalescing: 2 messages emitted within 10ms merge into 1 run and 1 agent reply
+    const id1 = engine.emit("user:monitor", "first part of question", { groupId: "g-coal" });
+    await new Promise((r) => setTimeout(r, 10));
+    const id2 = engine.emit("user:monitor", "second part of question", { groupId: "g-coal" });
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(dispatched.length).toBe(1);
+    expect(dispatched[0]).toContain("first part of question");
+    expect(dispatched[0]).toContain("second part of question");
+
+    const row1 = db.query(`SELECT run_id FROM messages WHERE id = ?`).get(id1) as { run_id: number };
+    const row2 = db.query(`SELECT run_id FROM messages WHERE id = ?`).get(id2) as { run_id: number };
+    expect(row2.run_id).toBe(row1.run_id);
+
+    const replies1 = db
+      .query(`SELECT id FROM messages WHERE run_id = ? AND "from" LIKE 'agent:%'`)
+      .all(row1.run_id);
+    expect(replies1.length).toBe(1);
+
+    // 2) While-busy queue coalescing: 2 messages sent while turn 1 is running merge into 1 follow-up turn
+    dispatched.length = 0;
+    blockNextTurn = true;
+    engine.emit("user:monitor", "initial busy message", { groupId: "g-coal" });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dispatched.length).toBe(1);
+
+    engine.emit("user:monitor", "follow-up A", { groupId: "g-coal" });
+    engine.emit("user:monitor", "follow-up B", { groupId: "g-coal" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dispatched.length).toBe(1);
+
+    releaseFirstTurn!();
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(dispatched.length).toBe(2);
+    expect(dispatched[1]).toContain("follow-up A");
+    expect(dispatched[1]).toContain("follow-up B");
+
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AcpAgent excludes pre-tool-call narration and falls back to full buffer when no trailing text", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { AcpAgent } = await import("../src/acp.ts");
+
+  const dir = mkdtempSync(join(tmpdir(), "bobber-acp-narration-"));
+  const mockServer = join(dir, "mock-acp.ts");
+  writeFileSync(
+    mockServer,
+    `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+let turn = 0;
+const emitUpdate = (update) => console.log(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update } }));
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+  } else if (msg.method === "session/new") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } }));
+  } else if (msg.method === "session/prompt") {
+    turn++;
+    if (turn === 1) {
+      emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "checking code..." } });
+      emitUpdate({ sessionUpdate: "tool_call", toolCallId: "t1", title: "grep" });
+      emitUpdate({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+      emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "writing notes..." } });
+      emitUpdate({ sessionUpdate: "tool_call", toolCallId: "t2", title: "write" });
+      emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final answer @pd" } });
+    } else {
+      emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } });
+      emitUpdate({ sessionUpdate: "tool_call", toolCallId: "t3", title: "finish" });
+    }
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }));
+  }
+});
+`,
+  );
+
+  const acp = new AcpAgent({
+    cmd: `bun ${mockServer}`,
+    cwd: dir,
+    env: {},
+    logFile: join(dir, "acp.log"),
+  });
+  try {
+    await acp.start();
+    expect(await acp.prompt("turn 1")).toBe("Final answer @pd");
+    expect(await acp.prompt("turn 2")).toBe("Done");
+  } finally {
+    acp.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });

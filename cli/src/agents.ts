@@ -3,19 +3,26 @@ import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
-import { normalizeGroupId, now, type AgentRow } from "./db.ts";
-import { parseBlueprintDoc, paths, readBlueprintGroupSpec, readConfigContextFiles, type InstanceConfig } from "./instance.ts";
+import { getGroupKind, normalizeGroupId, now, type AgentRow } from "./db.ts";
+import {
+  listGroupKinds,
+  parseBlueprintDoc,
+  paths,
+  readConfigContextFiles,
+  readGroupKindRouter,
+  resolveGroupKindForId,
+  type InstanceConfig,
+} from "./instance.ts";
 import type { TokenUsage } from "./llm.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
 
-export function loadProfiles(blueprintDir: string): Profile[] {
-  const agentsDir = join(blueprintDir, "agents");
-  if (!existsSync(agentsDir)) return [];
-  return readdirSync(agentsDir)
+function loadProfilesFromDir(dir: string, kind: string): Profile[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
     .filter((f) => /^[\w-]+\.md$/.test(f) && f !== "router.md")
     .sort()
     .map((f) => {
-      const parsed = parseBlueprintDoc(readFileSync(join(agentsDir, f), "utf8"));
+      const parsed = parseBlueprintDoc(readFileSync(join(dir, f), "utf8"));
       const text = parsed.body;
       const first = text.split("\n").find((l) => l.trim()) ?? "";
       const scope =
@@ -26,10 +33,19 @@ export function loadProfiles(blueprintDir: string): Profile[] {
         name: f.slice(0, -3),
         text,
         brief: first.replace(/^#+\s*/, "").trim(),
+        kind,
         scope,
         contextFiles: parsed.contextFiles,
       };
     });
+}
+
+export function loadProfiles(blueprintDir: string, kind?: string): Profile[] {
+  if (kind) {
+    return loadProfilesFromDir(join(blueprintDir, "groups", kind), kind);
+  }
+  const kinds = listGroupKinds(blueprintDir);
+  return kinds.flatMap((k) => loadProfilesFromDir(join(blueprintDir, "groups", k), k));
 }
 
 export class AgentManager {
@@ -47,8 +63,8 @@ export class AgentManager {
     private onChange: (table: string) => void,
   ) {}
 
-  profiles(): Profile[] {
-    return loadProfiles(this.cfg().blueprint);
+  profiles(kind?: string): Profile[] {
+    return loadProfiles(this.cfg().blueprint, kind);
   }
 
   get(name: string): AgentRow | null {
@@ -61,9 +77,29 @@ export class AgentManager {
       .all() as AgentRow[];
   }
 
-  add(opts: { profile: string; name?: string; cmd?: string; cwd?: string; model?: string | null; createdBy: string; groupId?: string | null }): AgentRow {
-    const profile = this.profiles().find((p) => p.name === opts.profile);
-    if (!profile) throw new Error(`unknown profile: ${opts.profile} (expected agents/${opts.profile}.md in blueprint dir)`);
+  add(opts: {
+    profile: string;
+    name?: string;
+    cmd?: string;
+    cwd?: string;
+    model?: string | null;
+    createdBy: string;
+    groupId?: string | null;
+    groupKind?: string | null;
+  }): AgentRow {
+    const groupId = normalizeGroupId(opts.groupId);
+    const bp = this.cfg().blueprint;
+    const kind =
+      opts.groupKind ||
+      (groupId ? resolveGroupKindForId(bp, groupId, getGroupKind(this.db, groupId)) : null);
+    const kindProfiles = kind ? this.profiles(kind) : [];
+    const profile =
+      kindProfiles.find((p) => p.name === opts.profile) ??
+      this.profiles().find((p) => p.name === opts.profile);
+    if (!profile) {
+      const where = kind ? `groups/${kind}/${opts.profile}.md` : `groups/<kind>/${opts.profile}.md`;
+      throw new Error(`unknown profile: ${opts.profile} (expected ${where} in blueprint dir)`);
+    }
     let name = opts.name;
     if (name) {
       if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid agent name: ${name}`);
@@ -73,7 +109,6 @@ export class AgentManager {
       while (this.get(`${opts.profile}-${n}`)) n++;
       name = `${opts.profile}-${n}`;
     }
-    const groupId = normalizeGroupId(opts.groupId);
     const cfg = this.cfg();
     const d = cfg.agentDefaults;
     const profOverride = cfg.agentProfiles?.[opts.profile];
@@ -151,22 +186,29 @@ export class AgentManager {
   ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
     const row = this.get(name);
     if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
-    const profile = this.profiles().find((p) => p.name === row.profile);
-    if (!profile) throw new Error(`profile file missing: agents/${row.profile}.md`);
+    const bp = this.cfg().blueprint;
+    const kind = row.group_id
+      ? resolveGroupKindForId(bp, row.group_id, getGroupKind(this.db, row.group_id))
+      : null;
+    const kindProfiles = kind ? this.profiles(kind) : this.profiles();
+    const profile =
+      kindProfiles.find((p) => p.name === row.profile) ??
+      this.profiles().find((p) => p.name === row.profile);
+    if (!profile) throw new Error(`profile file missing: groups/${kind || "<kind>"}/${row.profile}.md`);
     let proc = this.procs.get(name);
     const rt = this.resolveRuntime(row.profile);
     const nextCfgKey = this.configKey(rt);
     if (this.syncRowConfig(row, rt)) this.onChange("agents");
     const instPaths = paths(this.instance);
-    const groupSpec = row.group_id ? readBlueprintGroupSpec(this.cfg().blueprint) : null;
+    const groupSpec = kind ? readGroupKindRouter(bp, kind) : null;
     const isGroupChat = !!row.group_id && !!groupSpec;
     const userRole = groupSpec?.userRole?.trim() || "user";
     const teammates = isGroupChat
-      ? this.profiles()
+      ? kindProfiles
           .filter((p) => p.name !== row.profile)
           .map((p) => ({ name: p.name, brief: p.brief }))
       : [];
-    const groupTag = isGroupChat ? `group:${userRole}:${teammates.map((t) => t.name).join(",")}` : "";
+    const groupTag = isGroupChat ? `group:${kind}:${userRole}:${teammates.map((t) => t.name).join(",")}` : "";
     const { instanceContext, key: effectiveProfileText } = this.resolveProfileContext(profile, groupTag);
     const maxTurns = this.cfg().maxSessionTurns ?? 0;
     if (

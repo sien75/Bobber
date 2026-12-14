@@ -5,7 +5,7 @@ description: bobber 技能的中文翻译版，仅供人阅读参考，不安装
 
 # Bobber
 
-Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`router.md`、可选 `super.md`、`agents/*.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），先交给调度器（**router**，拿不准再升级给 **super**）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
+Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），由该群类型对应的 **router**（带确定性 `fallback` / `trigger_fallback`）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
 
 先确认你当前的角色：
 - **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
@@ -120,33 +120,27 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 实例级覆盖写在 `config.json` 里：agent 档案覆盖默认值，命令行显式参数优先级最高。修改后重载实例即可，空闲的 agent 会自动重启并使用新配置，无需退役（正在运行任务的 agent 在下次空闲重载时生效）。
 
 示例：
-- 蓝图：`README.md`、`router.md`、`super.md`（可选）、`agents/*.md`、`index.html`、`scripts/`、`config.example/`
+- 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`index.html`、`scripts/`、`config.example/`
 - 实例（`~/.bobber/instances/<name>/`）：`config/`（`$BOBBER_CONFIG_DIR`）、`state/`（`$BOBBER_STATE_DIR`）、`workspace/`、`config.json`、`bobber.sqlite`、`files/`、`logs/`
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
 
 ### 1. 动手前先对齐架构
-先定下两件事，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`router.md`、`super.md`、`agents/worker.md`、`index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
+先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/worker.md`、`index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
 
-1. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
-2. 终止与输出：明确停止条件和结果落盘位置，可以是 SQLite 表、页面或外部通知。
+1. **群类型隔离（`groups/<kind>/`）**：不同业务流按目录隔离（例如 `groups/inbox/` 标 `inbound: true` 承接未归组事件分拣，`groups/dev/` 标 `default: true` 承接默认工作流）。群类型持久化在 `groups.kind`（也可用 `bobber group create "<title>" --kind <kind>` 指定）。
+2. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
+3. 终止与输出：明确 `stop` / `user` 交接条件和结果落盘位置（SQLite 表、页面或外部通知）。
 
-如果有多阶段并发任务，可以用执行组按 `group_id` 隔离；对于需要预分类与人工纠偏的外部消息流，推荐建立专门的分拣组（如 `inbox`）和 `classifier` Agent，把分类大类与自进化规则持久化在 `$BOBBER_CONFIG_DIR`（通过 `context:` 自动注入），把分类结果落盘到 `workspace/groups/inbox/` 或自定义业务表；收尾时退役该组。
+### 2. 编写 `groups/<kind>/router.md`
+- **Frontmatter**：`default: true`（默认群类型）、`inbound: true`（承接未归组 `emit`/触发器的群类型）、`user_role: <name>`（默认 `user`）、`fallback: <role>`、`trigger_fallback: <role>`、`max_turns: <n>`。
+- **初始消息如何决定交给谁**：
+  - **未带 `--group` 的入站事件**：自动落入标了 `inbound: true` 的群类型（`group_id = <kind>`）；若未标注则回退到 `default: true` → `default` → 字母序第一个群类型。
+  - **带 `--group <id>` 的事件**：按优先级解析所属 `kind`：(1) SQLite `groups.kind` 记录，(2) 同名目录 `groups/<group_id>/router.md`，(3) `default: true` → `default` → 字母序第一个群类型。
+  - **群内选人**：router 只在该 `kind` 的 `<role>.md`、`<user_role>` 与 `stop` 之间选择；若未配置路由模型或置信度过低，则按 `trigger_fallback`（针对 `trigger:*`）或 `fallback`（针对用户消息）确定性兜底。
+- **正文**：纯 if/else 路由规则，仅在该群类型的 `<role>.md`、`<user_role>` 与 `stop` 之间流转；router 会看到本组最近 20 条消息与当前这一轮。
 
-示例：
-- 自动建组：`"group": "new:<id>"`
-- 退役执行组：`"retire_group": ["<id>"]`
-
-### 2. 编写 `router.md`（与可选 `super.md`）
-`router.md` 只是一张纯 if/else 的下一跳规则表，不写业务逻辑或 SQL，一轮做完立即停止。它的第 1 行是 `bobber ls` 展示的实例简介。
-
-`super.md` 可选，用来定义主管兜底派发与退役规则。`super` 会读取 `super.md`、`router.md`、活跃组和个人上下文文件，以及当前这一轮的消息。已归组时，router 和 `super` 还会额外看到该组最近 20 条消息；未归组时只看当前这一轮，不带历史，防止跨组串台。
-
-示例：
-- 路由下一跳：`<agent>`、`new:<profile>`、`stop`、`super`
-- `super` 读取的上下文文件：在 `super.md` 顶部 YAML frontmatter 中用 `context: [...]` 声明（从 `$BOBBER_CONFIG_DIR` 按需注入）
-
-### 3. 编写 `agents/<角色>.md`
-第 1 行（可选 YAML frontmatter 之后）是一句话角色简介：Router 只看这一行，每个 agent 只看自己的角色文件。如需在 session 启动时自动注入 `$BOBBER_CONFIG_DIR` 下的配置/词典，同样可在顶部 frontmatter 中声明 `context: [...]`。正文写操作步骤、缺表时建表，并且先查后写（写入前先检查已有的活跃记录）。大文件走文件存储，跨实例转发走 emit。回复末尾附一行简短摘要（不超过 100 字）。
+### 3. 编写 `groups/<kind>/<角色>.md`
+第 1 行（可选 YAML frontmatter 之后）是一句话角色简介：Router 与同组队友只看这一行，每个 agent 只看自己的角色文件及同 `kind` 队友。如需在 session 启动时自动注入 `$BOBBER_CONFIG_DIR` 下的配置/词典，同样可在顶部 frontmatter 中声明 `context: [...]`。正文写操作步骤、缺表时建表，并且先查后写（写入前先检查已有的活跃记录）。大文件走文件存储，跨实例转发走 emit。
 
 示例：
 - 建表与先查后写：`CREATE TABLE IF NOT EXISTS ...`，`INSERT`/`UPDATE` 前先 `SELECT` 已有记录
@@ -172,9 +166,9 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`
 
 ### 内置只读表与 `.env`
-`sql` 命令可以只读查询下列内置表；`.env` 用于配置 Router 与 super 的模型。
+`sql` 命令可以只读查询下列内置表；`.env` 用于配置可选的 Router 模型。
 
 示例：
-- **`messages`**（`id, ts, from, to, content, summary, reason, run_id, group_id`）：`from` = `trigger:*` / `user:fe|cli` / `instance:*` / `agent:*` / `router` / `super`；`to` = `router` / `super` / `agent:*` / `user` / `stop`。
-- **`agents`**、**`triggers`**、**`groups`**（`id, title, folder_id, archived, updated_at`）、**`folders`**、**`token_usage`**。
-- **`.env`**：`BOBBER_ROUTER_{URL,KEY,MODEL}`（`BOBBER_ROUTER_PROTOCOL`: `jev` | `google`；router 可选且只支持决策模型，不配则全部交给 super，`BOBBER_ROUTER_MIN_CONFIDENCE` 默认 `0.5`）与 `BOBBER_SUPER_{URL,KEY,MODEL}`。
+- **`messages`**（`id, ts, from, to, content, summary, reason, run_id, group_id`）：`from` = `trigger:*` / `user:fe|cli` / `instance:*` / `agent:*` / `router`；`to` = `router` / `agent:*` / `user` / `stop`。
+- **`agents`**、**`triggers`**、**`groups`**（`id, title, folder_id, kind, archived, updated_at`）、**`folders`**、**`token_usage`**。
+- **`.env`**：`BOBBER_ROUTER_{URL,KEY,MODEL}`（`BOBBER_ROUTER_PROTOCOL`: `jev` | `google` | `openai`；可选，不配则各群按 `fallback` / `trigger_fallback` 规则确定性派发，`BOBBER_ROUTER_MIN_CONFIDENCE` 默认 `0.5`）。

@@ -103,6 +103,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   );
   engine = new Engine(db, agents, triggers, () => cfg.blueprint, (t) => broadcast([t]), log, opts.model ?? defaultModel);
   engine.setConfigDir(() => p.configDir);
+  const rawDebounce = process.env.BOBBER_GROUP_DEBOUNCE_MS;
+  const parsedDebounce = rawDebounce !== undefined && rawDebounce.trim() !== "" ? Number(rawDebounce) : NaN;
+  engine.setGroupDebounceMs(Number.isFinite(parsedDebounce) ? Math.max(0, parsedDebounce) : 1500);
   const closedRuns = engine.closeOrphanedRuns("daemon restarted");
   if (closedRuns.length) log(`closed ${closedRuns.length} orphaned run(s): ${closedRuns.join(", ")}`);
   triggers.reload();
@@ -194,6 +197,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
           id: body.id ? String(body.id) : undefined,
           title: String(body.title ?? ""),
           folderId,
+          kind: body.kind ? String(body.kind) : null,
         });
         broadcast(["groups"]);
         return json(created);

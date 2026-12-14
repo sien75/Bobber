@@ -41,7 +41,7 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint dir (README.md, router.md, super.md, agents/worker.md, index.html)
+  bobber init <dir>                         scaffold a blueprint dir (README.md, groups/default/router.md, groups/default/worker.md, index.html)
   bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
@@ -60,7 +60,7 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
   bobber trigger rm <name>
   bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>] [--group <id>]
   bobber agent retire <name>
-  bobber group create "<title>" [--id <id>] [--folder <folder>]   create a group
+  bobber group create "<title>" [--id <id>] [--folder <folder>] [--kind <kind>]   create a group
   bobber group title <group_id> "<title>"   set a display title for an execution group
   bobber group tag <group_id> <star|circle|triangle|square|diamond|none>   set or clear a shape tag on a group
   bobber group archive <group_id>           archive a group (retires active agents & triggers)
@@ -290,10 +290,8 @@ async function up(name: string, foreground: boolean) {
     return;
   }
   loadEnvFile();
-  if (!process.env.BOBBER_SUPER_URL || !process.env.BOBBER_SUPER_MODEL)
-    console.warn(`warning: BOBBER_SUPER_URL / BOBBER_SUPER_MODEL not set (env or ${join(bobberHome(), ".env")})`);
   if (!process.env.BOBBER_ROUTER_URL || !process.env.BOBBER_ROUTER_MODEL)
-    console.warn("note: no decision router configured (BOBBER_ROUTER_*); every step will be decided by super");
+    console.warn("note: BOBBER_ROUTER_URL / BOBBER_ROUTER_MODEL not set; using blueprint fallback rules");
   const p = paths(name);
   mkdirSync(p.logs, { recursive: true });
   const out = openSync(p.daemonLog, "a");
@@ -548,6 +546,7 @@ async function main(argv: string[]) {
           title: need(rest[1], "<title>"),
           id: str(a, "id"),
           folderId: str(a, "folder"),
+          kind: str(a, "kind"),
         });
         return print(r);
       }

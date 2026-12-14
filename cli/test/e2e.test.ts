@@ -21,8 +21,7 @@ const env = {
   BOBBER_ROUTER_URL: llm.url,
   BOBBER_ROUTER_MODEL: "mock-router",
   BOBBER_ROUTER_PROTOCOL: "jev",
-  BOBBER_SUPER_URL: llm.url,
-  BOBBER_SUPER_MODEL: "mock-super",
+  BOBBER_GROUP_DEBOUNCE_MS: "0",
   BOBBER_TEST_CLI: CLI,
 };
 
@@ -59,7 +58,8 @@ const ended = (startId: string | number, to = "stop") => () => {
 
 beforeAll(async () => {
   ok("init", blueprintDir);
-  mkdirSync(join(blueprintDir, "agents"), { recursive: true }); writeFileSync(join(blueprintDir, "agents", "worker.md"), "Worker: handles requests.\nDo the task.");
+  mkdirSync(join(blueprintDir, "groups", "default"), { recursive: true });
+  writeFileSync(join(blueprintDir, "groups", "default", "worker.md"), "Worker: handles requests.\nDo the task.");
   ok("create", INST, "--blueprint", blueprintDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
   // port 0 is not usable for a fixed URL; pick a free one
   const cfgPath = join(home, "instances", INST, "config.json");
@@ -124,24 +124,11 @@ test("follow-up emit starts a new run and sees recent messages", async () => {
   expect(after.some((m: any) => m.from === "user:cli" && m.content === "REPLY yes go")).toBe(true);
 });
 
-test("router escalates to super; super adds a trigger and dispatches", async () => {
-  const chain = ok("emit", "ESCALATE this", "--instance", INST);
-  const msgs = await waitFor(ended(chain));
-  const path = msgs.map((m: any) => `${m.from}>${m.to}`);
-  expect(path.slice(0, 3)).toEqual(["user:cli>router", "router>super", "super>agent:worker-1"]);
-  expect(msgs[2].reason).toContain("added trigger from-super");
-  expect(msgs[2].content).toBe("escalated task");
-  const triggers = sql("SELECT * FROM triggers");
-  expect(triggers.find((t: any) => t.name === "from-super")).toMatchObject({ type: "cron", created_by: "super" });
-  ok("trigger", "rm", "from-super", "--instance", INST);
-});
-
-test("invalid router target goes to super", async () => {
+test("invalid router target stops cleanly without crashing", async () => {
   const chain = ok("emit", "BADTARGET x", "--instance", INST);
   const msgs = await waitFor(ended(chain));
-  expect(msgs[1]).toMatchObject({ from: "router", to: "super" });
-  expect(msgs[1].reason).toContain('unknown target "ghost"');
-  expect(msgs[2].from).toBe("super");
+  expect(msgs[1]).toMatchObject({ from: "router", to: "stop" });
+  expect(msgs[1].reason).toContain("unknown profile: ghost");
 });
 
 test("built-in tables are read-only through sql", () => {
@@ -197,7 +184,7 @@ test("websocket: sql, send, and table events", async () => {
 test("stream trigger fires plain + multiline envelope events, writes trigger log, and cleans up on rm", async () => {
   const pidFile = join(home, "stream.pid");
   const cmd = `echo $$ > "${pidFile}"; echo "stream-stderr-ready" >&2; echo "stream one"; printf '%s\\n' '{"event":"stream\\nmultiline"}'; exec sleep 30`;
-  ok("trigger", "add", "s1", "--type", "stream", "--command", cmd, "--instance", INST);
+  ok("trigger", "add", "s1", "--type", "stream", "--command", cmd, "--group", "stream-test", "--instance", INST);
 
   await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:s1' AND content = 'stream one'`).length);
   await waitFor(() =>
@@ -234,7 +221,8 @@ test("run_id stays consistent across hops and reload refreshes modified agent pr
   expect(msgs1.every((m: any) => m.run_id === Number(chain1))).toBe(true);
   expect(msgs1[2].summary).toContain("bootstrap=no");
 
-  mkdirSync(join(blueprintDir, "agents"), { recursive: true }); writeFileSync(join(blueprintDir, "agents", "worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
+  mkdirSync(join(blueprintDir, "groups", "default"), { recursive: true });
+  writeFileSync(join(blueprintDir, "groups", "default", "worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
   ok("reload", INST);
 
   const chain2 = ok("emit", "after reload", "--instance", INST);
@@ -263,7 +251,8 @@ test("retire agent stops routing to it", async () => {
   expect(all.find((a: any) => a.name === "worker-1").status).toBe("retired");
   const chain = ok("emit", "after retire", "--instance", INST);
   const msgs = await waitFor(ended(chain));
-  expect(msgs[1].to).toBe("agent:worker-2");
+  expect(msgs[1].to).toMatch(/^agent:worker-\d+$/);
+  expect(msgs[1].to).not.toBe("agent:worker-1");
 });
 
 test("agent env pins the instance", () => {

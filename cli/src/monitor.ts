@@ -52,6 +52,7 @@ export interface MonitorGroupSequence {
   id: string;
   label: string;
   folderId: string | null;
+  kind?: string | null;
   tag: string | null;
   isUngrouped: boolean;
   archived: boolean;
@@ -487,26 +488,28 @@ export function buildLiveSequences(
 
       const titleMap = new Map<string, string>();
       const groupFolderMap = new Map<string, string>();
+      const groupKindMap = new Map<string, string>();
       const groupTagMap = new Map<string, string>();
       const groupArchivedSet = new Set<string>();
       const groupDefinedSet = new Set<string>();
       const groupOrderMap = new Map<string, number>();
       let hasArchivedCol = false;
-      const definedGroups: { id: string; title: string; folder_id: string | null; tag: string | null; archived: number; updated_at: string }[] = [];
+      const definedGroups: { id: string; title: string; folder_id: string | null; kind: string | null; tag: string | null; archived: number; updated_at: string }[] = [];
       const hasGroupsTable = db
         .query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'groups'`)
         .get();
       if (hasGroupsTable) {
         const gCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
         const hasFolderCol = gCols.some((c) => c.name === "folder_id");
+        const hasKindCol = gCols.some((c) => c.name === "kind");
         const hasTagCol = gCols.some((c) => c.name === "tag");
         hasArchivedCol = gCols.some((c) => c.name === "archived");
         const hasSortOrderCol = gCols.some((c) => c.name === "sort_order");
         const titleRows = db
           .query(
-            `SELECT rowid, id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasTagCol ? "tag" : "NULL AS tag"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups ORDER BY ${hasSortOrderCol ? "COALESCE(sort_order, 0) ASC, rowid ASC" : "rowid ASC"}`,
+            `SELECT rowid, id, title, ${hasFolderCol ? "folder_id" : "NULL AS folder_id"}, ${hasKindCol ? "kind" : "NULL AS kind"}, ${hasTagCol ? "tag" : "NULL AS tag"}, ${hasArchivedCol ? "COALESCE(archived, 0) AS archived" : "0 AS archived"}, updated_at FROM groups ORDER BY ${hasSortOrderCol ? "COALESCE(sort_order, 0) ASC, rowid ASC" : "rowid ASC"}`,
           )
-          .all() as { rowid: number; id: string; title: string; folder_id: string | null; tag: string | null; archived: number; updated_at: string }[];
+          .all() as { rowid: number; id: string; title: string; folder_id: string | null; kind: string | null; tag: string | null; archived: number; updated_at: string }[];
         let orderIdx = 0;
         for (const t of titleRows) {
           definedGroups.push(t);
@@ -514,6 +517,7 @@ export function buildLiveSequences(
           if (t.id) groupOrderMap.set(t.id, orderIdx++);
           if (t.id && t.title) titleMap.set(t.id, t.title);
           if (t.id && t.folder_id) groupFolderMap.set(t.id, t.folder_id);
+          if (t.id && t.kind) groupKindMap.set(t.id, t.kind);
           if (t.id && t.tag) groupTagMap.set(t.id, t.tag);
           if (t.id && t.archived) groupArchivedSet.add(t.id);
         }
@@ -634,6 +638,7 @@ export function buildLiveSequences(
           id: gid,
           label: gid === "__ungrouped__" ? "未分组" : (titleMap.get(gid) || gid),
           folderId: rawFid && folderIds.has(rawFid) ? rawFid : null,
+          kind: gid === "__ungrouped__" ? null : (groupKindMap.get(gid) ?? null),
           tag: gid === "__ungrouped__" ? null : (groupTagMap.get(gid) ?? null),
           isUngrouped: gid === "__ungrouped__",
           archived: isArchived,
@@ -680,6 +685,7 @@ export function buildLiveSequences(
           id: dg.id,
           label: dg.title || dg.id,
           folderId: dg.folder_id && folderIds.has(dg.folder_id) ? dg.folder_id : null,
+          kind: dg.kind ?? null,
           tag: dg.tag ?? null,
           isUngrouped: false,
           archived: isArchived,

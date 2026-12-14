@@ -92,6 +92,8 @@ export interface BlueprintDoc {
   triggerFallback?: string;
   userRole?: string;
   maxTurns?: number;
+  isDefault?: boolean;
+  isInbound?: boolean;
 }
 
 function unquote(v: string): string {
@@ -115,6 +117,8 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   let triggerFallback: string | undefined;
   let userRole: string | undefined;
   let maxTurns: number | undefined;
+  let isDefault: boolean | undefined;
+  let isInbound: boolean | undefined;
   let inContext = false;
 
   for (const rawLine of fm.split(/\r?\n/)) {
@@ -164,6 +168,10 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
     } else if (key === "max_turns" || key === "maxTurns") {
       const n = Number(unquote(val));
       if (Number.isInteger(n) && n > 0) maxTurns = n;
+    } else if (key === "default") {
+      if (unquote(val).toLowerCase() === "true") isDefault = true;
+    } else if (key === "inbound") {
+      if (unquote(val).toLowerCase() === "true") isInbound = true;
     }
   }
 
@@ -175,32 +183,68 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
     ...(triggerFallback ? { triggerFallback } : {}),
     ...(userRole ? { userRole } : {}),
     ...(maxTurns ? { maxTurns } : {}),
+    ...(isDefault ? { isDefault } : {}),
+    ...(isInbound ? { isInbound } : {}),
   };
 }
 
-export function readBlueprintRouterDoc(blueprintDir: string): string {
-  const p = join(blueprintDir, "router.md");
-  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")).body : "";
+export function listGroupKinds(blueprintDir: string): string[] {
+  const groupsDir = join(blueprintDir, "groups");
+  if (!existsSync(groupsDir)) return [];
+  return readdirSync(groupsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && existsSync(join(groupsDir, d.name, "router.md")))
+    .map((d) => d.name)
+    .sort();
+}
+
+export function readGroupKindRouter(blueprintDir: string, kind: string): BlueprintDoc | null {
+  if (!kind) return null;
+  const p = join(blueprintDir, "groups", kind, "router.md");
+  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : null;
+}
+
+export function resolveDefaultGroupKind(blueprintDir: string): string | null {
+  const kinds = listGroupKinds(blueprintDir);
+  if (!kinds.length) return null;
+  for (const k of kinds) {
+    if (readGroupKindRouter(blueprintDir, k)?.isDefault) return k;
+  }
+  if (kinds.includes("default")) return "default";
+  return kinds[0]!;
+}
+
+export function resolveInboundGroupKind(blueprintDir: string): string | null {
+  const kinds = listGroupKinds(blueprintDir);
+  if (!kinds.length) return null;
+  for (const k of kinds) {
+    if (readGroupKindRouter(blueprintDir, k)?.isInbound) return k;
+  }
+  return resolveDefaultGroupKind(blueprintDir);
+}
+
+export function resolveGroupKindForId(blueprintDir: string, groupId: string, dbKind?: string | null): string | null {
+  if (dbKind && readGroupKindRouter(blueprintDir, dbKind)) return dbKind;
+  if (groupId && readGroupKindRouter(blueprintDir, groupId)) return groupId;
+  return resolveDefaultGroupKind(blueprintDir);
 }
 
 export function readBlueprintBrief(blueprintDir: string): string {
-  const doc = readBlueprintRouterDoc(blueprintDir);
+  const readmePath = join(blueprintDir, "README.md");
+  if (existsSync(readmePath)) {
+    const lines = readFileSync(readmePath, "utf8")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const quoteLine = lines.find((l) => l.startsWith(">"));
+    if (quoteLine) return quoteLine.replace(/^>+\s*/, "").trim();
+    const contentLine = lines.find((l) => !l.startsWith("#"));
+    if (contentLine) return contentLine;
+    if (lines[0]) return lines[0].replace(/^#+\s*/, "").trim();
+  }
+  const defKind = resolveDefaultGroupKind(blueprintDir);
+  const doc = defKind ? readGroupKindRouter(blueprintDir, defKind)?.body : "";
   if (!doc) return "";
   return doc.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-}
-
-export function readBlueprintSuperSpec(blueprintDir: string): BlueprintDoc {
-  const p = join(blueprintDir, "super.md");
-  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : { body: "", contextFiles: [] };
-}
-
-export function readBlueprintSuperDoc(blueprintDir: string): string {
-  return readBlueprintSuperSpec(blueprintDir).body;
-}
-
-export function readBlueprintGroupSpec(blueprintDir: string): BlueprintDoc | null {
-  const p = join(blueprintDir, "agents", "router.md");
-  return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : null;
 }
 
 /** Read declared relative files from $BOBBER_CONFIG_DIR safely within configDir and budget. */
@@ -239,8 +283,8 @@ export function createInstance(
   const p = paths(name);
   if (existsSync(p.config)) throw new Error(`instance already exists: ${name}`);
   const blueprintDir = resolve(blueprint);
-  if (!existsSync(join(blueprintDir, "router.md"))) {
-    throw new Error(`no router.md in ${blueprintDir}`);
+  if (listGroupKinds(blueprintDir).length === 0) {
+    throw new Error(`no groups/<kind>/router.md in ${blueprintDir}`);
   }
   mkdirSync(p.files, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
