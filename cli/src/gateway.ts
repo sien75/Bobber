@@ -15,6 +15,7 @@ import {
   setGroupTag,
   setGroupTitle,
 } from "./db.ts";
+import { listHubInstances, renderGroupDetailPage, renderHubPage } from "./hub-views.ts";
 import { bobberHome, listGroupKinds, listInstances, paths, readBlueprintBrief, readConfig, readGroupKindRouter, readPid, resolveDefaultGroupKind } from "./instance.ts";
 import { buildLiveSequences, readInstanceTokenBrief } from "./monitor.ts";
 
@@ -381,25 +382,25 @@ const LIGHT_THEME_CSS = `
     box-shadow: none;
     min-width: 0;
   }
-  .tree-group-list .group-card:hover { background: #e2e8f0; border-color: transparent; }
+  .tree-group-list .group-card:hover,
   .tree-group-list .group-card.active {
     background: #ffffff;
     border-color: #e2e8f0;
     box-shadow: none;
   }
   .tree-group-list .group-card.has-tag {
-    background: var(--tag-bg);
+    background: transparent;
     border-left: 3px solid var(--tag-color);
     padding-left: 6px;
   }
   .tree-group-list .group-card.has-tag:hover {
-    background: var(--tag-hover-bg);
+    background: var(--tag-bg);
     border-color: transparent;
     border-left: 3px solid var(--tag-color);
   }
   .tree-group-list .group-card.has-tag.active {
-    background: var(--tag-active-bg);
-    border-color: #e2e8f0;
+    background: var(--tag-bg);
+    border-color: transparent;
     border-left: 3px solid var(--tag-color);
   }
   .tree-group-list .group-card.active .group-item-name { color: #0f172a; font-weight: 400; }
@@ -1491,7 +1492,7 @@ function safeJsonScript(data: unknown): string {
   return JSON.stringify(data).replace(/</g, "\\u003c");
 }
 
-const MONITOR_MD_JS = String.raw`
+export const MONITOR_MD_JS = String.raw`
     function escHtml(s) {
       return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
@@ -1607,6 +1608,7 @@ export function renderMonitor(name: string, gwPort: number): string {
   const briefTitle = [brief, blueprint].filter(Boolean).join("\n");
 
   const payload = {
+    instanceName: name,
     encodedName: encoded,
     port,
     isUp: !!pid,
@@ -1672,6 +1674,7 @@ export function renderMonitor(name: string, gwPort: number): string {
       <form class="chat-compose" id="chat-compose" hidden>
         <textarea id="chat-compose-input" rows="3" placeholder="直接向当前分组发送指令…（可用 @角色名 指定成员；Enter 发送，Shift+Enter 换行）"></textarea>
         <div class="chat-compose-side">
+          <button type="button" class="detail-toggle-btn" id="copy-context-btn" title="复制当前分组上下文（嵌入 agy 时同步发送到宿主）">复制上下文</button>
           <button type="button" class="detail-toggle-btn" id="detail-view-toggle">展示详情</button>
           <button type="submit" class="btn primary btn-sm" id="chat-compose-submit">发送</button>
         </div>
@@ -1702,6 +1705,7 @@ export function renderMonitor(name: string, gwPort: number): string {
     const composeFormEl = document.getElementById("chat-compose");
     const composeInputEl = document.getElementById("chat-compose-input");
     const composeSubmitEl = document.getElementById("chat-compose-submit");
+    const copyContextBtn = document.getElementById("copy-context-btn");
     const detailToggleBtn = document.getElementById("detail-view-toggle");
     const wsStatusEl = document.getElementById("ws-status");
     const refreshBtn = document.getElementById("seq-refresh");
@@ -3565,6 +3569,92 @@ ${MONITOR_MD_JS}
       });
     }
 
+    function buildGroupContextText(g) {
+      if (!g) return "";
+      const inst = data.instanceName || decodeURIComponent(data.encodedName || "");
+      const gid = g.isUngrouped ? "" : String(g.id || "");
+      const label = g.isUngrouped ? "未分组消息" : String(g.label || gid || "未命名分组");
+      const metaParts = [];
+      if (gid) metaParts.push("group=" + gid);
+      if (g.folderId) metaParts.push("folder=" + g.folderId);
+      const lines = [
+        "[Bobber 上下文]",
+        "- 实例: " + inst,
+        "- 分组: " + label + (metaParts.length ? " (" + metaParts.join(", ") + ")" : ""),
+        "- 页面: " + location.origin + "/monitor/" + data.encodedName + (gid ? "?group=" + encodeURIComponent(gid) : ""),
+      ];
+      if (gid) {
+        lines.push('- 回复命令: bobber emit "<回复内容>" --instance ' + inst + " --group " + gid);
+      }
+      lines.push('- 查库命令: bobber sql "<SQL>" --instance ' + inst);
+      const msgs = Array.isArray(g.messages) ? g.messages : [];
+      const recent = msgs.slice(-5);
+      if (recent.length) {
+        lines.push("- 最近消息:");
+        recent.forEach((m, idx) => {
+          const from = displayActor(m.from);
+          const to = displayActor(m.to);
+          const body = String(m.summary || m.content || "").replace(/\\s+/g, " ").trim();
+          const clipped = body.length > 160 ? body.slice(0, 160) + "…" : body;
+          lines.push("  " + (idx + 1) + ". [" + from + " → " + to + "] " + clipped);
+        });
+      }
+      return lines.join("\\n");
+    }
+
+    async function copyPlainText(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {}
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+
+    if (copyContextBtn) {
+      let copyResetTimer = null;
+      copyContextBtn.addEventListener("click", async () => {
+        if (!currentGroup) return;
+        const text = buildGroupContextText(currentGroup);
+        if (!text) return;
+        const inst = data.instanceName || decodeURIComponent(data.encodedName || "");
+        const gid = currentGroup.isUngrouped ? "" : String(currentGroup.id || "");
+        const label = currentGroup.isUngrouped ? "未分组消息" : String(currentGroup.label || gid || "");
+        let notifiedParent = false;
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({
+              type: "bobber:context",
+              instance: inst,
+              groupId: gid,
+              label,
+              text,
+            }, "*");
+            notifiedParent = true;
+          }
+        } catch {}
+        const copied = await copyPlainText(text);
+        copyContextBtn.textContent = notifiedParent ? "已发送/复制 ✓" : (copied ? "已复制 ✓" : "复制失败");
+        if (copyResetTimer) clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyContextBtn.textContent = "复制上下文";
+        }, 1600);
+      });
+    }
+
     if (refreshBtn) {
       refreshBtn.addEventListener("click", fetchSequences);
     }
@@ -3665,6 +3755,38 @@ export async function runGateway(opts: { port?: number } = {}) {
           }
           if (pathname === "/" || pathname === "") {
             return new Response(renderIndex(server.port ?? port), {
+              headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+            });
+          }
+          if (pathname === "/hub" || pathname === "/hub/") {
+            return new Response(renderHubPage(url.searchParams.get("instance")), {
+              headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+            });
+          }
+          if (pathname === "/__hub/state") {
+            const instances = listHubInstances();
+            const reqInst = url.searchParams.get("instance");
+            const selectedInstance =
+              (reqInst && instances.find((i) => i.name === reqInst)?.name) ||
+              instances.find((i) => i.isUp)?.name ||
+              instances[0]?.name ||
+              "";
+            let live = null;
+            if (selectedInstance) {
+              try {
+                live = buildLiveSequences(selectedInstance);
+              } catch {}
+            }
+            return json({ instances, selectedInstance, live });
+          }
+          const groupDetailMatch = /^\/group\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/(.+)$/.exec(pathname);
+          if (groupDetailMatch) {
+            const name = decodeURIComponent(groupDetailMatch[1]!);
+            const gid = decodeURIComponent(groupDetailMatch[2]!);
+            if (!listInstances().includes(name)) {
+              return new Response(`instance not found: ${name}`, { status: 404 });
+            }
+            return new Response(renderGroupDetailPage(name, gid), {
               headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
             });
           }

@@ -1685,7 +1685,7 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
   expect(groupBoot).toContain("WHERE group_id = '$BOBBER_GROUP'");
   expect(groupBoot).toContain("NEVER query the `agents` table");
   expect(groupBoot).toContain("Do NOT output `[summary]`");
-  expect(groupBoot).toContain("<= 500 chars");
+  expect(groupBoot).toContain("<= 100 chars");
   expect(groupBoot).toContain("@pd");
 
   const nonGroupBoot = agentBootstrap("pm-1", "PM role.");

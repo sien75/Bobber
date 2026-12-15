@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bobber": {
+      "command": "bun",
+      "args": ["run", "${PLUGIN_ROOT}/server.ts"]
+    }
+  }
+}

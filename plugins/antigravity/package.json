@@ -1,0 +1,11 @@
+{
+  "name": "bobber-antigravity-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4"
+  }
+}

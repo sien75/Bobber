@@ -120,7 +120,7 @@ export function agentBootstrap(
   const replyRule = groupChat
     ? `# Reply rule
 - Speak naturally like a real teammate chatting (human tone; NO robotic boilerplate, NO pleasantries).
-- Keep your chat reply concise and focused on the key points in **<= 500 chars**; use short paragraphs or bullet lists when covering multiple points.
+- Summarize your key conclusion concisely in **<= 100 chars** (brief takeaway only; no long paragraphs).
 - Write ALL details (specs, dev notes, review findings, test evidence, long logs) into workspace files, and only mention the conclusion + filename in chat.
 - Refer to members only by role name (\`@<role>\` / \`@${humanRole}\`). NEVER mention internal ids (e.g. \`arch-3\`, \`pmo-1\`), \`router\`, or whether an agent process is spawned/online, and NEVER query the \`agents\` table to answer who is in the group — the complete member list is \`# Teammates\` above.
 - Do NOT output \`[summary]\` or \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` directly.`
