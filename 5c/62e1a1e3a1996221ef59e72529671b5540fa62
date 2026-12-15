@@ -1,0 +1,36 @@
+cli/src/gateway.ts
+  h_3b3d4878f5c629 18,385,392,397,402-403,1495,1611,1677,1708,3572-3657,3761-3792
+cli/src/hub-views.ts
+  h_3b3d4878f5c629 1-1849
+cli/src/prompts.ts
+  h_3b3d4878f5c629 123
+cli/test/unit.test.ts
+  h_3b3d4878f5c629 1688
+plugins/antigravity/.gitignore
+  h_3b3d4878f5c629 1-3
+plugins/antigravity/build.ts
+  h_3b3d4878f5c629 1-150
+plugins/antigravity/bun.lock
+  h_3b3d4878f5c629 1-45
+plugins/antigravity/mcp_config.json
+  h_3b3d4878f5c629 1-8
+plugins/antigravity/package.json
+  h_3b3d4878f5c629 1-11
+plugins/antigravity/plugin.json
+  h_3b3d4878f5c629 1-4
+plugins/antigravity/server.ts
+  h_3b3d4878f5c629 1-191
+plugins/antigravity/ui-entry.ts
+  h_3b3d4878f5c629 1-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "5c62e1a1e3a1996221ef59e72529671b5540fa62",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
