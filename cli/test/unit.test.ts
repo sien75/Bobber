@@ -565,11 +565,11 @@ test("monitor: live sequences and gateway routes", async () => {
     const liveData = await liveRes.json() as {
       groups: { id: string; label: string; isUngrouped: boolean; agents: string[]; messages: any[] }[];
     };
-    expect(liveData.groups.map((g) => g.id)).toEqual(["req-2", "__ungrouped__", "req-1"]);
-    expect(liveData.groups[1]!.isUngrouped).toBe(true);
-    expect(liveData.groups[2]!.isUngrouped).toBe(false);
-    expect(liveData.groups[2]!.agents).toEqual(["worker-1"]);
-    expect(liveData.groups[2]!.messages.length).toBe(3);
+    expect(liveData.groups.map((g) => g.id)).toEqual(["req-1", "req-2", "__ungrouped__"]);
+    expect(liveData.groups[2]!.isUngrouped).toBe(true);
+    expect(liveData.groups[0]!.isUngrouped).toBe(false);
+    expect(liveData.groups[0]!.agents).toEqual(["worker-1"]);
+    expect(liveData.groups[0]!.messages.length).toBe(3);
 
     const grpRes = await fetch(`${base}/group/mon-1/req-1`);
     expect(grpRes.status).toBe(200);
@@ -881,7 +881,7 @@ test("buildLiveSequences orders interleaved runs chronologically by message id a
       db2.close();
     }
     const perGroup = buildLiveSequences("demo", { limitRuns: 1 });
-    expect(perGroup.groups.map((g) => g.id)).toEqual(["__ungrouped__", "grp-a", "grp-retired"]);
+    expect(perGroup.groups.map((g) => g.id)).toEqual(["grp-retired", "grp-a", "__ungrouped__"]);
     expect(perGroup.groups.find((g) => g.id === "grp-a")?.retired).toBe(false);
     expect(perGroup.groups.find((g) => g.id === "grp-retired")?.retired).toBe(true);
     expect(perGroup.groups.find((g) => g.id === "__ungrouped__")?.retired).toBe(false);

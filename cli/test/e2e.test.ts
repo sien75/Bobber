@@ -84,9 +84,9 @@ test("ls shows the running instance", () => {
   expect(items[0].blueprint).toBe(blueprintDir);
 });
 
-test("serves index.html with window.bobber injected", async () => {
-  const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  expect(html).toContain('<script src="./__bobber/client.js"></script>');
+test("serves groups/default/index.html with window.bobber injected", async () => {
+  const html = await (await fetch(`http://127.0.0.1:${port}/groups/default/index.html`)).text();
+  expect(html).toContain('<script src="../../__bobber/client.js"></script>');
   const js = await (await fetch(`http://127.0.0.1:${port}/__bobber/client.js`)).text();
   expect(js).toContain("window.bobber");
 });
