@@ -53,7 +53,7 @@ You are \`@worker\` in a Bobber app. Handle the inbound event passed in your tur
 4. Store large outputs (logs, long reports, binaries) via \`bobber file put <path>\` and save the returned filename in the row.
 5. Reply concisely to \`@user\` summarizing what you did and stored.
 `,
-  "index.html": `<!doctype html>
+  "groups/default/index.html": `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />

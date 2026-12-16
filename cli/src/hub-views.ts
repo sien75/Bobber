@@ -386,6 +386,38 @@ export function renderHubPage(selectedInstance?: string | null): string {
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .group-card-actions {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .group-card-actions.is-disabled {
+      cursor: not-allowed;
+    }
+    .group-card-actions.is-disabled[data-tooltip]::after {
+      content: attr(data-tooltip);
+      position: absolute;
+      right: 0;
+      bottom: calc(100% + 6px);
+      padding: 4px 8px;
+      background: var(--text);
+      color: var(--bg);
+      font-size: 11px;
+      line-height: 1.3;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(2px);
+      transition: opacity .12s ease, transform .12s ease;
+      z-index: 20;
+    }
+    .group-card-actions.is-disabled[data-tooltip]:hover::after,
+    .group-card-actions.is-disabled[data-tooltip]:focus-within::after {
+      opacity: 1;
+      transform: translateY(0);
+    }
     .group-copy-btn {
       flex-shrink: 0;
       appearance: none;
@@ -398,11 +430,12 @@ export function renderHubPage(selectedInstance?: string | null): string {
       white-space: nowrap;
       transition: background .12s, color .12s;
     }
-    .group-copy-btn:hover:not(:disabled) {
+    .group-copy-btn:hover:not(:disabled):not(.is-disabled) {
       background: var(--surface);
       color: var(--text);
     }
-    .group-copy-btn:disabled {
+    .group-copy-btn:disabled,
+    .group-copy-btn.is-disabled {
       opacity: 0.32;
       color: var(--muted);
       background: transparent;
@@ -425,9 +458,16 @@ export function renderHubPage(selectedInstance?: string | null): string {
       cursor: pointer;
       transition: background .12s, color .12s;
     }
-    .group-detail-btn:hover {
+    .group-detail-btn:hover:not(:disabled):not(.is-disabled) {
       background: var(--surface);
       color: var(--text);
+    }
+    .group-detail-btn:disabled,
+    .group-detail-btn.is-disabled {
+      opacity: 0.32;
+      color: var(--muted);
+      background: transparent;
+      cursor: not-allowed;
     }
     .hub-header-right {
       display: flex;
@@ -866,7 +906,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
       const gid = g.isUngrouped ? "" : String(g.id || "");
       const encGid = encodeURIComponent(gid);
       const label = g.isUngrouped ? "未分组消息" : String(g.label || gid || "未命名分组");
-      const detailPath = gid ? "/group/" + encInst + "/" + encGid : "/monitor/" + encInst;
+      const detailPath = gid ? "/group/" + encInst + "/" + encGid : "/hub?instance=" + encInst;
       const lines = [
         "[Bobber 上下文]",
         "- 实例: " + instName,
@@ -1080,18 +1120,22 @@ export function renderHubPage(selectedInstance?: string | null): string {
           foot.appendChild(stat);
 
           const actionsWrap = document.createElement("div");
-          actionsWrap.style.display = "inline-flex";
-          actionsWrap.style.alignItems = "center";
-          actionsWrap.style.gap = "4px";
-          actionsWrap.style.flexShrink = "0";
+          actionsWrap.className = "group-card-actions" + (inst.isUp ? "" : " is-disabled");
+          if (!inst.isUp) {
+            actionsWrap.dataset.tooltip = "请先启动上方实例";
+          }
 
           const copyBtn = document.createElement("button");
           copyBtn.type = "button";
-          copyBtn.className = "group-copy-btn";
+          copyBtn.className = "group-copy-btn" + (inst.isUp ? "" : " is-disabled");
           copyBtn.textContent = "复制上下文";
-          copyBtn.disabled = !inst.isUp;
-          copyBtn.title = inst.isUp ? "复制该分组上下文" : "请先启动上方实例";
+          if (!inst.isUp) {
+            copyBtn.setAttribute("aria-disabled", "true");
+          } else {
+            copyBtn.title = "复制该分组上下文";
+          }
           copyBtn.addEventListener("click", async () => {
+            if (!inst.isUp) return;
             const text = buildGroupContextText(inst.name, g);
             try {
               if (window.parent && window.parent !== window) {
@@ -1114,11 +1158,16 @@ export function renderHubPage(selectedInstance?: string | null): string {
 
           const detailBtn = document.createElement("button");
           detailBtn.type = "button";
-          detailBtn.className = "group-detail-btn";
+          detailBtn.className = "group-detail-btn" + (inst.isUp ? "" : " is-disabled");
           detailBtn.textContent = "→";
-          detailBtn.title = "查看详情";
-          detailBtn.setAttribute("aria-label", "查看详情");
+          if (!inst.isUp) {
+            detailBtn.setAttribute("aria-disabled", "true");
+          } else {
+            detailBtn.title = "查看详情";
+          }
+          detailBtn.setAttribute("aria-label", inst.isUp ? "查看详情" : "查看详情（请先启动上方实例）");
           detailBtn.addEventListener("click", () => {
+            if (!inst.isUp) return;
             const href = "/group/" + encodeURIComponent(inst.name) + "/" + encodeURIComponent(String(g.id || "")) + "?from=hub";
             location.href = href;
           });
@@ -1231,18 +1280,18 @@ export function renderHubPage(selectedInstance?: string | null): string {
 
 export function renderGroupDetailPage(instanceName: string, groupId: string): string {
   const isUp = !!readPid(instanceName);
+  const { kind, url: blueprintUrl } = resolveGroupIndexPath(instanceName, groupId);
   let port = 0;
   let userRole = "";
   try {
     const cfg = readConfig(instanceName);
     port = cfg.port ?? 0;
     if (cfg.blueprint) {
-      const defKind = resolveDefaultGroupKind(cfg.blueprint);
-      userRole = defKind ? (readGroupKindRouter(cfg.blueprint, defKind)?.userRole || "") : "";
+      const targetKind = kind || resolveDefaultGroupKind(cfg.blueprint);
+      userRole = targetKind ? (readGroupKindRouter(cfg.blueprint, targetKind)?.userRole || "") : "";
     }
   } catch {}
   const live = buildLiveSequences(instanceName);
-  const { kind, url: blueprintUrl } = resolveGroupIndexPath(instanceName, groupId);
   const hasBlueprint = Boolean(blueprintUrl);
 
   const payload = {
@@ -1702,6 +1751,16 @@ ${MONITOR_MD_JS}
       if (activeTab === "blueprint" && data.blueprintUrl && !bpIframe.src) {
         bpIframe.src = data.blueprintUrl;
       }
+      if (activeTab === "chat") {
+        scrollChatToBottom();
+      }
+    }
+
+    function scrollChatToBottom() {
+      paneChat.scrollTop = paneChat.scrollHeight;
+      requestAnimationFrame(() => {
+        paneChat.scrollTop = paneChat.scrollHeight;
+      });
     }
 
     function fmtTime(ts) {
@@ -1735,7 +1794,9 @@ ${MONITOR_MD_JS}
         const isAgent = String(m.from || "").startsWith("agent:");
         chatListEl.appendChild(renderBubble(m, !isAgent));
       }
-      paneChat.scrollTop = paneChat.scrollHeight;
+      if (activeTab === "chat") {
+        scrollChatToBottom();
+      }
     }
 
     function renderUsage(g) {

@@ -5,7 +5,7 @@ description: bobber 技能的中文翻译版，仅供人阅读参考，不安装
 
 # Bobber
 
-Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），由该群类型对应的 **router**（带确定性 `fallback` / `trigger_fallback`）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
+Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`groups/<kind>/index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），由该群类型对应的 **router**（带确定性 `fallback` / `trigger_fallback`）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
 
 先确认你当前的角色：
 - **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
@@ -99,10 +99,11 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 |---|---|
 | 查看实例、启停或重载 | `bobber ls --json`、`bobber gateway status --json`、`bobber up \| down \| reload <name>` |
 | 查询业务数据、表结构或消息流转 | 先用 `bobber sql "SELECT name, sql FROM sqlite_master WHERE type='table'" --instance <name>` 查表结构，再查业务表或内置 `messages` / `agents` / `triggers` |
-| 查询 Token 消耗（按 Agent / 链路 / 模型） | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>`（也可看 `/monitor/<name>?tab=usage`；`source='estimated'` 表示按文本长度估算） |
+| 查询 Token 消耗（按 Agent / 链路 / 模型） | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>`（也可在 `/group/<name>/<groupId>` 中查看；`source='estimated'` 表示按文本长度估算） |
 | 管理监控台左侧自定义分类（`folders`） | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | 直接写入或修改业务数据（不走大模型） | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>`（仅限业务表；写入会自动推送刷新前端） |
-| 派发任务或发送事件让实例里的 agent 处理 | `bobber emit "<text>" --instance <name>`（经 `router` 调度给对应 agent） |
+| 向分组发送任务、事件或替用户 `@角色` 发言 | `bobber emit "<text>" --group <group_id> --instance <name>`（Bobber 群聊面板为只读，用户无法在面板里直接打字；当用户在对话里对某个 Bobber 角色说话如 `@classifier ...` 时，直接用 `bobber emit` 代为发进对应分组） |
+| 修改蓝图或配置后重载并刷新 Bobber 面板 | 修改 `router.md` / `<role>.md` / `config.json` 后执行 `bobber reload <name>`；修改 `groups/<kind>/index.html` 或网关视图后，调用 `open_bobber` 并带上变化的查询参数（如 `/group/<name>/<groupId>?r=<ts>`）强制刷新插件 `iframe` |
 | 修改实例配置或 ACP 启动命令 | 编辑 `~/.bobber/instances/<name>/config/` 下文件（格式见蓝图 `README.md` 或 `config.example/`）或 `~/.bobber/instances/<name>/config.json`（改 `config.json` 后需 `bobber reload <name>`，空闲 agent 会自动重启生效，无需 `retire`） |
 | 排查异常或管理触发器 / agent | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`、`bobber trigger add/rm`、`bobber agent add/retire` |
 
@@ -120,12 +121,12 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 实例级覆盖写在 `config.json` 里：agent 档案覆盖默认值，命令行显式参数优先级最高。修改后重载实例即可，空闲的 agent 会自动重启并使用新配置，无需退役（正在运行任务的 agent 在下次空闲重载时生效）。
 
 示例：
-- 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`index.html`、`scripts/`、`config.example/`
+- 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`groups/<kind>/index.html`、`scripts/`、`config.example/`
 - 实例（`~/.bobber/instances/<name>/`）：`config/`（`$BOBBER_CONFIG_DIR`）、`state/`（`$BOBBER_STATE_DIR`）、`workspace/`、`config.json`、`bobber.sqlite`、`files/`、`logs/`
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
 
 ### 1. 动手前先对齐架构
-先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/worker.md`、`index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
+先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/worker.md`、`groups/default/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
 
 1. **群类型隔离（`groups/<kind>/`）**：不同业务流按目录隔离（例如 `groups/inbox/` 标 `inbound: true` 承接未归组事件分拣，`groups/dev/` 标 `default: true` 承接默认工作流）。群类型持久化在 `groups.kind`（也可用 `bobber group create "<title>" --kind <kind>` 指定）。
 2. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
@@ -148,8 +149,8 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 跨实例转发：`bobber emit --instance <目标>`
 - 回复结尾：`[summary] <结果>; <问题>`
 
-### 4. 安全构建 `index.html`
-页面通过注入的 `window.bobber` 访问所有数据。运行时监控页 `/monitor/<name>` 会在中栏以 `iframe` 嵌入 `index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配中栏视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
+### 4. 安全构建 `groups/<kind>/index.html`
+页面通过注入的 `window.bobber` 访问所有数据（`bobber.sql(sql, params)` 返回 `{ rows }`）。群详情页 `/group/<instance>/<groupId>` 会按组类型以 `iframe` 嵌入 `groups/<kind>/index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
 
 示例：
 - 接口：`bobber.ready`、`bobber.groupId`、`bobber.folderId`、`bobber.embedded`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`、`bobber.workspace.ls(dir)`、`bobber.workspace.read(path)`、`bobber.workspace.url(path)`
@@ -163,7 +164,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 优先复用已有外部适配器（避免重复写脚本）：
   - **钉钉（`dws`）**：`bobber-dws`（`https://github.com/sien75/bobber-dws-adapter`，可用 `which bobber-dws` 检查）提供 `bobber-dws stream --kind group|direct`、`bobber-dws minutes` 与 `bobber-dws notify`，自动读取 `$BOBBER_CONFIG_DIR` / `$BOBBER_STATE_DIR`。
 - 周期或事件：`interval` / `cron` / `webhook` / `watch`
-- 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`
+- 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`；每次修改蓝图文件（`router.md`、`<role>.md`、`groups/<kind>/index.html`）后，都要 `bobber reload <name>` 并用 `open_bobber`（带 `?r=<ts>`）刷新 Bobber 面板。
 
 ### 内置只读表与 `.env`
 `sql` 命令可以只读查询下列内置表；`.env` 用于配置可选的 Router 模型。

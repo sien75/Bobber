@@ -440,7 +440,7 @@ test("router receives only Current run with full untruncated content", async () 
   }
 });
 
-test("gateway renders light index with /instance/<name>/ and /monitor/<name> routes", async () => {
+test("gateway renders hub at / and /hub, group detail at /group/<name>/<gid>, and drops legacy /monitor/<name> page", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -472,9 +472,12 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
     expect(indexRes.status).toBe(200);
     const indexHtml = await indexRes.text();
     expect(indexHtml).toContain("--bg: #ffffff");
-    expect(indexHtml).toContain('<a class="card-enter" href="/monitor/demo" title="进入运行时" aria-label="进入运行时">→</a>');
-    expect(indexHtml).not.toContain('运行时监控');
+    expect(indexHtml).toContain("<title>Bobber</title>");
+    expect(indexHtml).toContain("demo");
     expect(indexHtml).toContain("broken");
+
+    const hubRes = await fetch(`${base}/hub`);
+    expect(hubRes.status).toBe(200);
 
     const redirRes = await fetch(`${base}/instance/demo`, { redirect: "manual" });
     expect(redirRes.status).toBe(302);
@@ -486,15 +489,9 @@ test("gateway renders light index with /instance/<name>/ and /monitor/<name> rou
     const missingInstRes = await fetch(`${base}/instance/nope/`);
     expect(missingInstRes.status).toBe(404);
 
+    // Legacy /monitor/<name> HTML page is removed
     const monRes = await fetch(`${base}/monitor/demo`);
-    expect(monRes.status).toBe(200);
-    const monHtml = await monRes.text();
-    expect(monHtml).toContain("--bg: #ffffff");
-    expect(monHtml).toContain("<title>运行时 · demo · :17500</title>");
-    expect(monHtml).toContain("demo");
-    expect(monHtml).toContain('href="/instance/demo/"');
-    expect(monHtml).toContain('id="enter-group-btn"');
-    expect(monHtml).toContain("inspectorSubEl.textContent = subMeta;");
+    expect(monRes.status).toBe(404);
 
     const missingMonRes = await fetch(`${base}/monitor/nope`);
     expect(missingMonRes.status).toBe(404);
@@ -574,31 +571,14 @@ test("monitor: live sequences and gateway routes", async () => {
     expect(liveData.groups[2]!.agents).toEqual(["worker-1"]);
     expect(liveData.groups[2]!.messages.length).toBe(3);
 
-    const monRes = await fetch(`${base}/monitor/mon-1`);
-    expect(monRes.status).toBe(200);
-    const monHtml = await monRes.text();
-    expect(monHtml).toContain("← 返回首页");
-    expect(monHtml).toContain("执行进展");
-    expect(monHtml).toContain("id=\"flow-pane\"");
-    expect(monHtml).toContain("id=\"chat-sidebar\"");
-    expect(monHtml).toContain("id=\"chat-feed\"");
-    expect(monHtml).toContain("id=\"ws-status\"");
-    expect(monHtml).toContain("/__bobber/ws");
-    expect(monHtml).toContain("req-1");
-    expect(monHtml).toContain("req-2");
-    expect(monHtml).not.toContain("架构图");
-    expect(monHtml).not.toContain("set-arch");
-    expect(monHtml).toContain("const FLOW_PAGE_SIZE = 10;");
-    expect(monHtml).toContain("flow-pagination");
-    expect(monHtml).toContain("buildFlowStepsEl(lane)");
-    expect(monHtml).not.toContain("renderFlowDetail");
-    expect(monHtml).not.toContain("flowFilter");
-    expect(monHtml).toContain(".flow-status.running { background: #dcfce7; color: #15803d; }");
-    expect(monHtml).toContain(".flow-status.done { background: #f1f5f9; color: #64748b; }");
-    expect(monHtml).toContain("if (running > 0)");
-    const modScript = /<script type="module">([\s\S]*?)<\/script>/.exec(monHtml)?.[1] ?? "";
-    expect(modScript.length).toBeGreaterThan(100);
-    expect(() => new Function(modScript)).not.toThrow();
+    const grpRes = await fetch(`${base}/group/mon-1/req-1`);
+    expect(grpRes.status).toBe(200);
+    const grpHtml = await grpRes.text();
+    expect(grpHtml).toContain("req-1");
+    expect(grpHtml).toContain("/__bobber/ws");
+
+    const legacyMonRes = await fetch(`${base}/monitor/mon-1`);
+    expect(legacyMonRes.status).toBe(404);
 
     const assetRes = await fetch(`${base}/monitor/mon-1/asset/x.png`);
     expect(assetRes.status).toBe(404);
@@ -1007,39 +987,7 @@ test("engine stores separate summary and content for inbound emit and agent repl
   }
 });
 
-test("monitor HTML prioritizes summary, dims secondary content, and wraps overflow", async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { tmpdir } = await import("node:os");
-  const { createInstance, paths } = await import("../src/instance.ts");
-  const { renderMonitor } = await import("../src/gateway.ts");
-
-  const home = mkdtempSync(join(tmpdir(), "bobber-mon-html-"));
-  const bpDir = join(home, "bp");
-  const prev = process.env.BOBBER_HOME;
-  process.env.BOBBER_HOME = home;
-  try {
-    mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
-    writeFileSync(join(bpDir, "groups", "default", "router.md"), "Route events.");
-    createInstance("demo", bpDir);
-    openDb(paths("demo").db).close();
-
-    const html = renderMonitor("demo", 17599);
-    expect(html).toContain(".msg-body.is-secondary");
-    expect(html).toContain("overflow-wrap: anywhere;");
-    expect(html).toContain("white-space: pre-wrap;");
-    // Both inbound and agent messages should render summary when present (no !isInbound gate)
-    expect(html).not.toContain("if (!isInbound && summary");
-    // System routing line should not append detailed reason/group info inline
-    expect(html).not.toContain("reasonPart");
-  } finally {
-    if (prev === undefined) delete process.env.BOBBER_HOME;
-    else process.env.BOBBER_HOME = prev;
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
-test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, and monitor aggregation", async () => {
+test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, and hub aggregation", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
@@ -1049,7 +997,7 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
   const { Engine } = await import("../src/engine.ts");
   const { normalizeUsage } = await import("../src/llm.ts");
   const { buildLiveSequences, readInstanceTokenBrief } = await import("../src/monitor.ts");
-  const { renderIndex, renderMonitor } = await import("../src/gateway.ts");
+  const { renderGroupDetailPage, renderHubPage } = await import("../src/hub-views.ts");
 
   // 1. normalizeUsage handles OpenAI, Anthropic, and ACP formats
   const oa = normalizeUsage({ prompt_tokens: 100, completion_tokens: 25, total_tokens: 125, prompt_tokens_details: { cached_tokens: 40 } }, "gpt-4o", "llm");
@@ -1119,11 +1067,10 @@ test("token_usage: normalizeUsage, read-only guard, engine full-link tracking, a
     expect(brief).not.toBeNull();
     expect(brief!.totalTokens).toBe(live.usageSummary.totalTokens);
 
-    const monHtml = renderMonitor("tok-demo", 17600);
-    expect(monHtml).toContain("Token 消耗");
-    expect(monHtml).toContain("renderUsagePane");
-    const gwHtml = renderIndex(17600);
-    expect(gwHtml).toContain("tok");
+    const grpHtml = renderGroupDetailPage("tok-demo", "g1");
+    expect(grpHtml).toContain("Token 消耗");
+    const hubHtml = renderHubPage("tok-demo");
+    expect(hubHtml).toContain("tok-demo");
   } finally {
     if (prev === undefined) delete process.env.BOBBER_HOME;
     else process.env.BOBBER_HOME = prev;
@@ -1554,12 +1501,9 @@ test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI
     const gJson: any = await gRes.json();
     expect(gJson.live.groups.some((g: any) => g.id === "inbox" && g.label === "消息分拣" && g.folderId === fid)).toBe(true);
 
-    const monHtml = await (await fetch(`${base}/monitor/mon-v3`)).text();
-    expect(monHtml).toContain("blueprint-frame");
-    expect(monHtml).toContain("sidebar-search");
-    expect(monHtml).not.toContain("待归类气泡");
-    const modScript = /<script type="module">([\s\S]*?)<\/script>/.exec(monHtml)?.[1] ?? "";
-    expect(() => new Function(modScript)).not.toThrow();
+    const grpHtml = await (await fetch(`${base}/group/mon-v3/inbox`)).text();
+    expect(grpHtml).toContain("消息分拣");
+    expect((await fetch(`${base}/monitor/mon-v3`)).status).toBe(404);
   } finally {
     srv?.stop(true);
     if (prev === undefined) delete process.env.BOBBER_HOME;

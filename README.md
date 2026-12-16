@@ -16,7 +16,7 @@ Events such as cron schedules, webhooks, file changes, and streams wake up off-t
 ### 2. Structured results—glance at a board instead of chat logs
 Agents write structured output into the app's own SQLite tables, and your custom `index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
 
-An app is a plain-language blueprint (`groups/<kind>/router.md` + `groups/<kind>/<role>.md` + `index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
+An app is a plain-language blueprint (`groups/<kind>/router.md` + `groups/<kind>/<role>.md` + `groups/<kind>/index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
 
 ---
 
@@ -102,7 +102,7 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 
 ![Bobber Architecture](plans/architecture-en.jpg)
 
-1. **Blueprint defines the app**: write `groups/<kind>/router.md` (routing rules + frontmatter `default`/`inbound`/`fallback`/`user_role`), `groups/<kind>/<role>.md` (role instructions), and `index.html` (read-only live UI) in plain natural language.
+1. **Blueprint defines the app**: write `groups/<kind>/router.md` (routing rules + frontmatter `default`/`inbound`/`fallback`/`user_role`), `groups/<kind>/<role>.md` (role instructions), and `groups/<kind>/index.html` (live group UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Group-isolated routing**: each group resolves its `kind` (`groups/<kind>/router.md`) and routes only among that kind's roles, with deterministic `fallback` / `trigger_fallback` when uncertain or unconfigured. A round ends at `stop` or `user`.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `config.example/`), while per-instance `config/`, `state/`, `files/`, SQLite, and logs live in `~/.bobber/instances/<name>/` and are read live by your blueprint's `index.html` frontend via `window.bobber`.
