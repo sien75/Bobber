@@ -1,0 +1,16 @@
+cli/test/e2e.test.ts
+  h_3b3d4878f5c629 87-89
+cli/test/unit.test.ts
+  h_3b3d4878f5c629 568-572,884
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "b82c8b54d9fdacb7259a445f6b7191e30e8663ff",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
