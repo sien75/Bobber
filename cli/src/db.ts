@@ -1,5 +1,7 @@
 // SQLite store: built-in tables (agents / messages / triggers) + user business tables.
 import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 export const BUILTIN_TABLES = [
   "agents",
@@ -340,6 +342,7 @@ export function now(): string {
 }
 
 export function openDb(path: string): Database {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA busy_timeout = 5000;");

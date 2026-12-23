@@ -27,19 +27,21 @@ export function instanceDir(name: string): string {
 
 export function paths(name: string) {
   const dir = instanceDir(name);
+  const storageDir = join(dir, "storage");
   return {
     dir,
     config: join(dir, "config.json"),
-    db: join(dir, "bobber.sqlite"),
-    files: join(dir, "files"),
-    logs: join(dir, "logs"),
-    configDir: join(dir, "config"),
-    stateDir: join(dir, "state"),
+    knowledgeDir: join(dir, "knowledge"),
     workspaceDir: join(dir, "workspace"),
-    pid: join(dir, "daemon.pid"),
-    daemonLog: join(dir, "logs", "daemon.log"),
-    agentLog: (agent: string) => join(dir, "logs", `agent-${agent}.log`),
-    triggerLog: (trigger: string) => join(dir, "logs", `trigger-${trigger}.log`),
+    storageDir,
+    db: join(storageDir, "bobber.sqlite"),
+    pid: join(storageDir, "daemon.pid"),
+    files: join(storageDir, "files"),
+    logs: join(storageDir, "logs"),
+    stateDir: join(storageDir, "state"),
+    daemonLog: join(storageDir, "logs", "daemon.log"),
+    agentLog: (agent: string) => join(storageDir, "logs", `agent-${agent}.log`),
+    triggerLog: (trigger: string) => join(storageDir, "logs", `trigger-${trigger}.log`),
   };
 }
 
@@ -87,12 +89,9 @@ function nextPort(): number {
 export interface BlueprintDoc {
   body: string;
   contextFiles: string[];
-  scope?: "group" | "global";
   fallback?: string;
-  triggerFallback?: string;
   userRole?: string;
   maxTurns?: number;
-  isDefault?: boolean;
   isInbound?: boolean;
 }
 
@@ -104,7 +103,7 @@ function unquote(v: string): string {
   return s;
 }
 
-/** Parse optional YAML frontmatter (`context`, `scope`) from a blueprint markdown file. */
+/** Parse optional YAML frontmatter from a blueprint markdown file. */
 export function parseBlueprintDoc(raw: string): BlueprintDoc {
   const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
   if (!m) return { body: raw.trim(), contextFiles: [] };
@@ -112,12 +111,9 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   const fm = m[1]!;
   const body = raw.slice(m[0].length).trim();
   const contextFiles: string[] = [];
-  let scope: "group" | "global" | undefined;
   let fallback: string | undefined;
-  let triggerFallback: string | undefined;
   let userRole: string | undefined;
   let maxTurns: number | undefined;
-  let isDefault: boolean | undefined;
   let isInbound: boolean | undefined;
   let inContext = false;
 
@@ -153,23 +149,15 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
         const item = unquote(val);
         if (item) contextFiles.push(item);
       }
-    } else if (key === "scope") {
-      const s = unquote(val).toLowerCase();
-      if (s === "global" || s === "group") scope = s;
     } else if (key === "fallback") {
       const fb = unquote(val);
       if (fb) fallback = fb;
-    } else if (key === "trigger_fallback" || key === "triggerFallback") {
-      const tfb = unquote(val);
-      if (tfb) triggerFallback = tfb;
     } else if (key === "user_role" || key === "userRole") {
       const ur = unquote(val);
       if (ur) userRole = ur;
     } else if (key === "max_turns" || key === "maxTurns") {
       const n = Number(unquote(val));
       if (Number.isInteger(n) && n > 0) maxTurns = n;
-    } else if (key === "default") {
-      if (unquote(val).toLowerCase() === "true") isDefault = true;
     } else if (key === "inbound") {
       if (unquote(val).toLowerCase() === "true") isInbound = true;
     }
@@ -178,12 +166,9 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   return {
     body,
     contextFiles,
-    scope,
     ...(fallback ? { fallback } : {}),
-    ...(triggerFallback ? { triggerFallback } : {}),
     ...(userRole ? { userRole } : {}),
     ...(maxTurns ? { maxTurns } : {}),
-    ...(isDefault ? { isDefault } : {}),
     ...(isInbound ? { isInbound } : {}),
   };
 }
@@ -206,9 +191,6 @@ export function readGroupKindRouter(blueprintDir: string, kind: string): Bluepri
 export function resolveDefaultGroupKind(blueprintDir: string): string | null {
   const kinds = listGroupKinds(blueprintDir);
   if (!kinds.length) return null;
-  for (const k of kinds) {
-    if (readGroupKindRouter(blueprintDir, k)?.isDefault) return k;
-  }
   if (kinds.includes("default")) return "default";
   return kinds[0]!;
 }
@@ -247,14 +229,14 @@ export function readBlueprintBrief(blueprintDir: string): string {
   return doc.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 }
 
-/** Read declared relative files from $BOBBER_CONFIG_DIR safely within configDir and budget. */
-export function readConfigContextFiles(
-  configDir: string | null | undefined,
+/** Read declared relative files from $BOBBER_KNOWLEDGE_DIR safely within knowledgeDir and budget. */
+export function readKnowledgeContextFiles(
+  knowledgeDir: string | null | undefined,
   files: string[],
   maxChars = 24_000,
 ): string {
-  if (!configDir || !files.length || !existsSync(configDir)) return "";
-  const base = resolve(configDir);
+  if (!knowledgeDir || !files.length || !existsSync(knowledgeDir)) return "";
+  const base = resolve(knowledgeDir);
   const parts: string[] = [];
   let total = 0;
   for (const rel of files) {
@@ -286,14 +268,14 @@ export function createInstance(
   if (listGroupKinds(blueprintDir).length === 0) {
     throw new Error(`no groups/<kind>/router.md in ${blueprintDir}`);
   }
-  mkdirSync(p.files, { recursive: true });
+  mkdirSync(p.storageDir, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
-  mkdirSync(p.configDir, { recursive: true });
   mkdirSync(p.stateDir, { recursive: true });
+  mkdirSync(p.knowledgeDir, { recursive: true });
   mkdirSync(p.workspaceDir, { recursive: true });
-  const exampleConfigDir = join(blueprintDir, "config.example");
-  if (existsSync(exampleConfigDir)) {
-    cpSync(exampleConfigDir, p.configDir, { recursive: true, force: false, errorOnExist: false });
+  const exampleKnowledgeDir = join(blueprintDir, "knowledge.example");
+  if (existsSync(exampleKnowledgeDir)) {
+    cpSync(exampleKnowledgeDir, p.knowledgeDir, { recursive: true, force: false, errorOnExist: false });
   }
   const cfg: InstanceConfig = {
     blueprint: blueprintDir,

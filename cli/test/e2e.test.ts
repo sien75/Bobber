@@ -144,7 +144,7 @@ test("file put stores name-hash", async () => {
   writeFileSync(f, "# report");
   const stored = ok("file", "put", f, "--instance", INST);
   expect(stored).toMatch(/^report-[0-9a-f]{6}\.md$/);
-  expect(existsSync(join(home, "instances", INST, "files", stored))).toBe(true);
+  expect(existsSync(join(home, "instances", INST, "storage", "files", stored))).toBe(true);
   const body = await (await fetch(`http://127.0.0.1:${port}/__bobber/files/${stored}`)).text();
   expect(body).toBe("# report");
 });
@@ -154,11 +154,11 @@ test("webhook and interval triggers fire events", async () => {
   await fetch(`http://127.0.0.1:${port}/hooks/deploy`, { method: "POST", body: "deployed v2" });
   await waitFor(() => sql(`SELECT * FROM messages WHERE "from" = 'trigger:hook' AND content = 'deployed v2'`).length);
 
-  ok("trigger", "add", "tick", "--type", "interval", "--every", "1s", "--command", "echo ping:$BOBBER_CONFIG_DIR:$BOBBER_STATE_DIR", "--instance", INST);
+  ok("trigger", "add", "tick", "--type", "interval", "--every", "1s", "--command", "echo ping:$BOBBER_KNOWLEDGE_DIR:$BOBBER_WORKSPACE_DIR:$BOBBER_STATE_DIR", "--instance", INST);
   const tickMsg = await waitFor(() =>
     sql(`SELECT content FROM messages WHERE "from" = 'trigger:tick'`)[0]?.content as string | undefined,
   );
-  expect(tickMsg).toBe(`ping:${join(home, "instances", INST, "config")}:${join(home, "instances", INST, "state")}`);
+  expect(tickMsg).toBe(`ping:${join(home, "instances", INST, "knowledge")}:${join(home, "instances", INST, "workspace")}:${join(home, "instances", INST, "storage", "state")}`);
   ok("trigger", "rm", "tick", "--instance", INST);
   ok("trigger", "rm", "hook", "--instance", INST);
 });
@@ -178,6 +178,28 @@ test("websocket: sql, send, and table events", async () => {
   await waitFor(ended(r2.result.id));
   const first = msgsSince(r2.result.id)[0];
   expect(first.from).toBe("user:fe");
+
+  const knDir = join(home, "instances", INST, "knowledge", "arch");
+  const wsDir = join(home, "instances", INST, "workspace", "req-1");
+  mkdirSync(knDir, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(join(knDir, "arch.json"), '{"nodes":1}');
+  writeFileSync(join(wsDir, "notes.md"), "hello session");
+
+  ws.send(JSON.stringify({ id: 3, op: "knowledge.ls", path: "arch" }));
+  const r3 = await waitFor(() => inbox.find((m) => m.id === 3));
+  expect(r3.result.map((x: any) => x.path)).toEqual(["arch/arch.json"]);
+
+  ws.send(JSON.stringify({ id: 4, op: "knowledge.read", path: "arch/arch.json" }));
+  const r4 = await waitFor(() => inbox.find((m) => m.id === 4));
+  expect(r4.result).toBe('{"nodes":1}');
+  expect(await (await fetch(`http://127.0.0.1:${port}/__bobber/knowledge/arch/arch.json`)).text()).toBe('{"nodes":1}');
+
+  ws.send(JSON.stringify({ id: 5, op: "workspace.read", path: "req-1/notes.md" }));
+  const r5 = await waitFor(() => inbox.find((m) => m.id === 5));
+  expect(r5.result).toBe("hello session");
+  expect(await (await fetch(`http://127.0.0.1:${port}/__bobber/workspace/req-1/notes.md`)).text()).toBe("hello session");
+
   ws.close();
 });
 

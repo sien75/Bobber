@@ -67,6 +67,12 @@ export const CLIENT_JS = `(() => {
     off: (type, cb) => { listeners[type] = (listeners[type] || []).filter((f) => f !== cb); },
     /** URL for a file stored with "bobber file put". */
     fileUrl: (path) => basePath + "/__bobber/files/" + String(path).replace(/^\\/?files\\//, "").split("/").map(encodeURIComponent).join("/"),
+    /** Read-only access to files inside the instance's knowledge/ directory. */
+    knowledge: {
+      ls: (path = "") => call("knowledge.ls", { path }),
+      read: (path) => call("knowledge.read", { path }),
+      url: (path) => basePath + "/__bobber/knowledge/" + String(path).replace(/^\\/+/, "").split("/").map(encodeURIComponent).join("/"),
+    },
     /** Read-only access to files inside the instance's workspace/ directory. */
     workspace: {
       ls: (path = "") => call("workspace.ls", { path }),

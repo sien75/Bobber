@@ -62,7 +62,6 @@ export const defaultModel: ModelFn = async (role, system, input) => {
 };
 
 export class Engine {
-  private configDir?: () => string | null;
   private groupDebounceMs = 0;
   private groupActive = new Set<string>();
   private groupPending = new Map<
@@ -80,10 +79,6 @@ export class Engine {
     private model: ModelFn = defaultModel,
     private decisionModel?: DecisionModelFn,
   ) {}
-
-  setConfigDir(fn: () => string | null) {
-    this.configDir = fn;
-  }
 
   setGroupDebounceMs(ms: number) {
     this.groupDebounceMs = Math.max(0, ms);
@@ -543,15 +538,10 @@ export class Engine {
 
     const latestNonSys = [...rawRunMsgs].reverse().find((m) => m.from !== "router" && m.from !== "super" && m.from !== "system");
     const lastFromAgent = !!latestNonSys?.from.startsWith("agent:");
-    const lastFromTrigger = !!latestNonSys?.from.startsWith("trigger:");
 
     const fallbackDecision = (why: string): Decision => {
       if (lastFromAgent) {
         return { to: "stop", message: "", reason: `${why}; after agent reply → stop` };
-      }
-      const tfb = lastFromTrigger ? groupSpec?.triggerFallback?.trim() : "";
-      if (tfb && profiles.some((p) => p.name === tfb)) {
-        return { to: resolveRoleTarget(tfb), message: "", reason: `${why}; trigger fallback → @${tfb}` };
       }
       const fb = groupSpec?.fallback?.trim();
       if (fb && profiles.some((p) => p.name === fb)) {
@@ -694,8 +684,7 @@ export class Engine {
     let problem = "";
     if (d.to.startsWith("new:")) {
       const profileName = d.to.slice(4);
-      const profile = profiles.find((p) => p.name === profileName) ?? this.agents.profiles().find((p) => p.name === profileName);
-      const agentGroup = profile?.scope === "global" ? null : groupId;
+      const agentGroup = groupId;
       const key = `${profileName}::${agentGroup ?? ""}`;
       const coalesced = !sawActiveKeys.has(key)
         ? this.agents.list().find((a) => a.profile === profileName && (a.group_id ?? null) === (agentGroup ?? null))

@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { loadProfiles } from "./agents.ts";
-import { paths, readConfig } from "./instance.ts";
+import { listGroupKinds, paths, readConfig, resolveDefaultGroupKind } from "./instance.ts";
 
 export interface MonitorChatMessage {
   id: number;
@@ -142,6 +142,8 @@ export interface MonitorLiveSequences {
   folders: MonitorFolder[];
   groups: MonitorGroupSequence[];
   profiles: string[];
+  groupKinds: string[];
+  defaultGroupKind: string | null;
   usageSummary: UsageSummary;
 }
 
@@ -195,6 +197,8 @@ export function buildLiveSequences(
 ): MonitorLiveSequences {
   const cfg = readConfig(name);
   const profiles = loadProfiles(cfg.blueprint).map((p) => p.name);
+  const groupKinds = listGroupKinds(cfg.blueprint);
+  const defaultGroupKind = resolveDefaultGroupKind(cfg.blueprint);
   const rawLimit = opts.limitRuns ?? 50;
   const limitRuns = Math.max(1, Math.min(200, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
   const rawMaxMsgs = opts.maxMessages ?? 200;
@@ -718,5 +722,5 @@ export function buildLiveSequences(
     }
   }
 
-  return { updatedAt: new Date().toISOString(), folders, groups, profiles, usageSummary };
+  return { updatedAt: new Date().toISOString(), folders, groups, profiles, groupKinds, defaultGroupKind, usageSummary };
 }

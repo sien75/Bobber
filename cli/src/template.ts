@@ -13,7 +13,7 @@ Check these dependencies before running \`bobber create\` / \`bobber up\`:
 | **Environment** | OS / runtime (e.g. macOS, Python 3.10+, Bun) | \`uname -s && bun --version\` |
 | **CLI Tools** | Required CLIs (e.g. \`agy\`, \`gh\`, \`jq\`) | \`which agy\` |
 | **Auth & Permissions** | Required logins, OAuth scopes, API keys / env vars | e.g. \`gh auth status\` |
-| **Instance Config** | Files to fill in \`~/.bobber/instances/<name>/config/\` | Copy/edit from \`config.example/\` |
+| **Instance Knowledge** | Files to fill in \`~/.bobber/instances/<name>/knowledge/\` | Copy/edit from \`knowledge.example/\` |
 | **Related Instances / Skills** | Other Bobber instances or skills (if any) | \`bobber ls\` |
 
 ## Quick Start
@@ -24,7 +24,6 @@ bobber up <instance-name>
 \`\`\`
 `,
   "groups/default/router.md": `---
-default: true
 inbound: true
 user_role: user
 fallback: worker

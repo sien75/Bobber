@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { getGroupKind, openDb } from "./db.ts";
 import { MONITOR_MD_JS } from "./gateway.ts";
 import { listInstances, paths, readBlueprintBrief, readConfig, readGroupKindRouter, readPid, resolveDefaultGroupKind, resolveGroupKindForId } from "./instance.ts";
-import { buildLiveSequences, type LiveSequencesData } from "./monitor.ts";
+import { buildLiveSequences, type MonitorLiveSequences } from "./monitor.ts";
 
 function escHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -127,7 +127,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
     instances.find((i) => i.isUp)?.name ||
     instances[0]?.name ||
     "";
-  let initialLive: LiveSequencesData | null = null;
+  let initialLive: MonitorLiveSequences | null = null;
   if (initialInst) {
     try {
       initialLive = buildLiveSequences(initialInst);
@@ -1238,25 +1238,43 @@ export function renderHubPage(selectedInstance?: string | null): string {
     addGroupBtn.addEventListener("click", async () => {
       if (!currentInstanceObj()) return;
       const folders = state.live && Array.isArray(state.live.folders) ? state.live.folders : [];
+      const groupKinds = state.live && Array.isArray(state.live.groupKinds) ? state.live.groupKinds : [];
+      const defaultKind = (state.live && state.live.defaultGroupKind) || groupKinds[0] || "";
+      const fields = [
+        { name: "title", label: "分组标题（必填）", placeholder: "输入分组标题", required: true },
+      ];
+      if (groupKinds.length > 0) {
+        fields.push({
+          name: "kind",
+          label: "分组类型",
+          type: "select",
+          value: defaultKind,
+          options: groupKinds.map((k) => ({
+            value: k,
+            label: k === defaultKind ? k + "（默认）" : k,
+          })),
+        });
+      }
+      fields.push(
+        { name: "id", label: "英文短名（可选）", placeholder: "留空自动生成" },
+        {
+          name: "folderId",
+          label: "所属分类",
+          type: "select",
+          value: "",
+          options: [{ value: "", label: "默认分类" }, ...folders.map((f) => ({ value: f.id, label: f.name }))],
+        },
+      );
       const res = await openModal({
         title: "新建分组",
         confirmText: "创建分组",
-        fields: [
-          { name: "title", label: "分组标题（必填）", placeholder: "输入分组标题", required: true },
-          { name: "id", label: "英文短名（可选）", placeholder: "留空自动生成" },
-          {
-            name: "folderId",
-            label: "所属分类",
-            type: "select",
-            value: "",
-            options: [{ value: "", label: "默认分类" }, ...folders.map((f) => ({ value: f.id, label: f.name }))],
-          },
-        ],
+        fields,
       });
       if (res && res.title && res.title.trim()) {
         await postMonitorApi("groups", {
           action: "create",
           title: res.title.trim(),
+          kind: (res.kind || "").trim() || undefined,
           id: (res.id || "").trim() || undefined,
           folderId: res.folderId || null,
         });

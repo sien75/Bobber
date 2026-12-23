@@ -271,10 +271,12 @@ export class TriggerRunner {
     };
     if (this.opts.instance) {
       const p = paths(this.opts.instance);
-      mkdirSync(p.configDir, { recursive: true });
+      mkdirSync(p.knowledgeDir, { recursive: true });
+      mkdirSync(p.workspaceDir, { recursive: true });
       mkdirSync(p.stateDir, { recursive: true });
       base.BOBBER_INSTANCE_DIR = p.dir;
-      base.BOBBER_CONFIG_DIR = p.configDir;
+      base.BOBBER_KNOWLEDGE_DIR = p.knowledgeDir;
+      base.BOBBER_WORKSPACE_DIR = p.workspaceDir;
       base.BOBBER_STATE_DIR = p.stateDir;
     }
     return base;

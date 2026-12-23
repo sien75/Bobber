@@ -8,7 +8,7 @@ import {
   listGroupKinds,
   parseBlueprintDoc,
   paths,
-  readConfigContextFiles,
+  readKnowledgeContextFiles,
   readGroupKindRouter,
   resolveGroupKindForId,
   type InstanceConfig,
@@ -25,16 +25,11 @@ function loadProfilesFromDir(dir: string, kind: string): Profile[] {
       const parsed = parseBlueprintDoc(readFileSync(join(dir, f), "utf8"));
       const text = parsed.body;
       const first = text.split("\n").find((l) => l.trim()) ?? "";
-      const scope =
-        parsed.scope === "global" || /^\s*(?:<!--\s*)?scope\s*:\s*global(?:\s*-->)?\s*$/im.test(text)
-          ? "global"
-          : "group";
       return {
         name: f.slice(0, -3),
         text,
         brief: first.replace(/^#+\s*/, "").trim(),
         kind,
-        scope,
         contextFiles: parsed.contextFiles,
       };
     });
@@ -175,7 +170,7 @@ export class AgentManager {
 
   private resolveProfileContext(profile: Profile, groupTag?: string): { instanceContext: string; key: string } {
     const instPaths = paths(this.instance);
-    const instanceContext = readConfigContextFiles(instPaths.configDir, profile.contextFiles ?? []);
+    const instanceContext = readKnowledgeContextFiles(instPaths.knowledgeDir, profile.contextFiles ?? []);
     const key = [profile.text, instanceContext, groupTag ?? ""].filter(Boolean).join("\n\0");
     return { instanceContext, key };
   }
@@ -223,7 +218,8 @@ export class AgentManager {
     }
     let text = message;
     if (!proc || !proc.alive) {
-      mkdirSync(instPaths.configDir, { recursive: true });
+      mkdirSync(instPaths.knowledgeDir, { recursive: true });
+      mkdirSync(instPaths.workspaceDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
       proc = new AcpAgent({
         cmd: rt.cmd,
@@ -235,7 +231,8 @@ export class AgentManager {
           BOBBER_AGENT: name,
           BOBBER_GROUP: row.group_id ?? "",
           BOBBER_INSTANCE_DIR: instPaths.dir,
-          BOBBER_CONFIG_DIR: instPaths.configDir,
+          BOBBER_KNOWLEDGE_DIR: instPaths.knowledgeDir,
+          BOBBER_WORKSPACE_DIR: instPaths.workspaceDir,
           BOBBER_STATE_DIR: instPaths.stateDir,
         },
         logFile: this.logFor(name),
