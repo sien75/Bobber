@@ -66,7 +66,7 @@ export class Engine {
   private groupActive = new Set<string>();
   private groupPending = new Map<
     string,
-    { msgIds: number[]; timer: ReturnType<typeof setTimeout> | null; lastAt: number }
+    { queue: { id: number; role?: string }[]; timer: ReturnType<typeof setTimeout> | null; lastAt: number }
   >();
 
   constructor(
@@ -379,7 +379,14 @@ export class Engine {
   /**
    * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
    */
-  emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null } = {}): number {
+  emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null; to?: string } = {}): number {
+    const role = opts.to;
+    if (role !== undefined) {
+      const id = normalizeGroupId(opts.groupId);
+      if (!id) throw new Error("--to requires --group");
+      if (typeof role !== "string" || !role.trim()) throw new Error("missing target role");
+      this.checkDirectRole(id, role);
+    }
     const groupId = normalizeGroupId(opts.groupId) || resolveInboundGroupKind(this.blueprintDir()) || "default";
     const explicitOpt = typeof opts.summary === "string" ? opts.summary.trim() : "";
     let summary: string;
@@ -398,20 +405,32 @@ export class Engine {
     const id = this.record({ from, to: "router", content: storedContent, summary, group_id: groupId });
     // run_id equals the inbound message id; every hop in this dispatch shares it.
     this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
-    this.enqueueGroupMessage(groupId, id);
+    this.enqueueGroupMessage(groupId, id, role);
     return id;
   }
 
-  private enqueueGroupMessage(groupId: string, msgId: number) {
+  private checkDirectRole(groupId: string, role: string) {
+    if (!this.db.query("SELECT 1 FROM groups WHERE id = ? AND archived = 0").get(groupId)) {
+      throw new Error(`unknown or archived group: ${groupId}`);
+    }
+    const bp = this.blueprintDir();
+    const kind = resolveGroupKindForId(bp, groupId, getGroupKind(this.db, groupId));
+    if (!kind || role === (readGroupKindRouter(bp, kind)?.userRole || "user") ||
+        !this.agents.profiles(kind).some((p) => p.name === role)) {
+      throw new Error(`unknown agent role in ${groupId}: ${role}`);
+    }
+  }
+
+  private enqueueGroupMessage(groupId: string, msgId: number, role?: string) {
     let entry = this.groupPending.get(groupId);
     if (!entry) {
-      entry = { msgIds: [], timer: null, lastAt: 0 };
+      entry = { queue: [], timer: null, lastAt: 0 };
       this.groupPending.set(groupId, entry);
     }
-    entry.msgIds.push(msgId);
+    entry.queue.push({ id: msgId, role });
     entry.lastAt = Date.now();
     if (this.groupActive.has(groupId)) return;
-    if (this.groupDebounceMs > 0) {
+    if (!role && this.groupDebounceMs > 0) {
       if (entry.timer) clearTimeout(entry.timer);
       entry.timer = setTimeout(() => this.flushGroup(groupId), this.groupDebounceMs);
     } else {
@@ -421,29 +440,33 @@ export class Engine {
 
   private flushGroup(groupId: string) {
     const entry = this.groupPending.get(groupId);
-    if (!entry || entry.msgIds.length === 0 || this.groupActive.has(groupId)) return;
+    if (!entry || entry.queue.length === 0 || this.groupActive.has(groupId)) return;
     if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = null;
     }
-    this.groupPending.delete(groupId);
+    // Direct messages are FIFO barriers. Only consecutive routed messages coalesce.
+    const role = entry.queue[0]!.role;
+    const nextDirect = entry.queue.findIndex((m) => m.role !== undefined);
+    const batch = entry.queue.splice(0, role ? 1 : nextDirect < 0 ? entry.queue.length : nextDirect);
+    if (!entry.queue.length) this.groupPending.delete(groupId);
     this.groupActive.add(groupId);
 
-    const runId = entry.msgIds[0]!;
-    if (entry.msgIds.length > 1) {
-      for (const mid of entry.msgIds.slice(1)) {
+    const runId = batch[0]!.id;
+    if (batch.length > 1) {
+      for (const { id: mid } of batch.slice(1)) {
         this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [runId, mid]);
       }
       this.onChange("messages");
     }
 
-    this.run(runId, groupId)
+    this.run(runId, groupId, role)
       .catch((e) => this.log(`dispatch run crashed (msg ${runId}): ${(e as Error).stack ?? e}`))
       .finally(() => {
         this.groupActive.delete(groupId);
         const pending = this.groupPending.get(groupId);
-        if (pending && pending.msgIds.length > 0) {
-          const wait = this.groupDebounceMs > 0 ? Math.max(0, this.groupDebounceMs - (Date.now() - pending.lastAt)) : 0;
+        if (pending && pending.queue.length > 0) {
+          const wait = pending.queue.some((m) => m.role) ? 0 : Math.max(0, this.groupDebounceMs - (Date.now() - pending.lastAt));
           if (wait === 0) {
             this.flushGroup(groupId);
           } else {
@@ -454,7 +477,7 @@ export class Engine {
       });
   }
 
-  private async run(runId: number, groupId: string): Promise<void> {
+  private async run(runId: number, groupId: string, role?: string): Promise<void> {
     // Loop: route → execute → if dispatched to an agent, wait for its reply and route again.
     for (let hop = 1; ; hop++) {
       const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
@@ -463,23 +486,37 @@ export class Engine {
       const groupSpec = kind ? readGroupKindRouter(bp, kind) : null;
       const profiles = kind ? this.agents.profiles(kind) : this.agents.profiles();
       const maxHops = groupSpec?.maxTurns ?? MAX_HOPS;
-      const d: Decision =
+      let direct: Decision | undefined;
+      if (role) {
+        try {
+          this.checkDirectRole(groupId, role);
+          const existing = this.agents.list().find((a) => a.group_id === groupId && a.profile === role);
+          direct = { to: existing?.name ?? `new:${role}`, message: "", reason: `explicit --to ${role}` };
+        } catch (e) {
+          direct = { to: "stop", message: "", reason: (e as Error).message };
+        }
+      }
+      const d: Decision = direct ?? (
         hop > maxHops
           ? {
               to: "stop",
               message: "Hit the hop limit.",
               reason: groupSpec ? `group turn limit ${maxHops}` : `hop limit ${maxHops}`,
             }
-          : await this.callGroupRouter(hop, runId, groupId, groupSpec, profiles);
+          : await this.callGroupRouter(hop, runId, groupId, groupSpec, profiles));
       const res = await this.execute(d, runId, sawActiveKeys, groupId, kind, profiles);
       if (!res.agent) return; // stop
       const { msg: turnMsg, excludeBeforeId } = this.buildTurnInbound(runId, hop, Boolean(groupSpec));
       const groupUserRole = groupSpec ? (groupSpec.userRole?.trim() || "user") : undefined;
-      const unread = groupSpec
+      const unread = groupSpec && !role
         ? this.unreadGroupMessages(groupId, res.agent, excludeBeforeId, groupUserRole!)
         : undefined;
       const promptText = routerDispatchPrompt(runId, turnMsg, groupId, groupUserRole, unread);
       await this.dispatch(res.agent, promptText, runId, groupId, hop);
+      if (role) {
+        this.record({ from: "router", to: "stop", content: "", reason: "direct turn finished", run_id: runId, group_id: groupId });
+        return;
+      }
     }
   }
 

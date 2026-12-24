@@ -322,3 +322,20 @@ test("log shows daemon log", () => {
   expect(ok("log", "--instance", INST)).toContain("daemon started");
   expect(ok("log", "--agent", "worker-1", "--instance", INST)).toContain("session:");
 });
+
+test("emit --to validates before recording and bypasses the router for a single turn", async () => {
+  ok("group", "create", "Direct", "--id", "direct", "--kind", "default", "--instance", INST);
+  const emit = (...args: string[]) => cli("emit", "BADTARGET direct", "--instance", INST, ...args);
+  expect(emit("--to", "worker").code).not.toBe(0);
+  expect(emit("--group", "missing", "--to", "worker").code).not.toBe(0);
+  expect(emit("--group", "direct", "--to", "unknown").code).not.toBe(0);
+  expect(sql("SELECT id FROM messages WHERE group_id IN ('missing','direct')")).toHaveLength(0);
+  const id = ok("emit", "BADTARGET direct", "--group", "direct", "--to", "worker", "--instance", INST);
+  const messages = (await waitFor(ended(id))).filter((m: any) => m.run_id === Number(id));
+  expect(messages[1].reason).toContain("explicit --to worker");
+  expect(messages[1].to).toMatch(/^agent:worker-/);
+  expect(messages[2].from).toBe(messages[1].to);
+  expect(messages[3].reason).toBe("direct turn finished");
+  ok("group", "archive", "direct", "--instance", INST);
+  expect(emit("--group", "direct", "--to", "worker").code).not.toBe(0);
+});

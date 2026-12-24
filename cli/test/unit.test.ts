@@ -1860,6 +1860,29 @@ test("group message coalescing: debounce window and while-busy batching produce 
     expect(dispatched[1]).toContain("follow-up A");
     expect(dispatched[1]).toContain("follow-up B");
 
+    // A busy group must never merge explicit deliveries with each other or a routed batch.
+    writeFileSync(join(dir, "groups", "default", "audit.md"), "Audit role.");
+    db.run("INSERT OR IGNORE INTO groups(id,title,kind,updated_at) VALUES ('g-coal','Group','default','now')");
+    const deliveries: string[] = [];
+    mgr.prompt = async (agent, msg) => {
+      deliveries.push(agent);
+      dispatched.push(msg);
+      return "Ack!";
+    };
+    const direct = (text: string, to: string) => engine.emit("instance:test", text, { groupId: "g-coal", to });
+    expect(() => direct("invalid", "pd")).toThrow("unknown agent role");
+    engine.emit("user:monitor", "routed only", { groupId: "g-coal" });
+    direct("audit only", "audit");
+    direct("dev only", "dev");
+    direct("audit again", "audit");
+    await Bun.sleep(120);
+    expect(deliveries.map((name) => name.split("-")[0])).toEqual(["dev", "audit", "dev", "audit"]);
+    expect(deliveries[1]).toBe(deliveries[3]);
+    expect(dispatched[3]).toContain("audit only");
+    expect(dispatched[3]).not.toContain("dev only");
+    expect(dispatched[4]).not.toContain("audit only");
+    expect(dispatched[5]).toContain("audit again");
+
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

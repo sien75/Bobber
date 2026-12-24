@@ -49,7 +49,7 @@ Instances
   bobber gateway [up|down|status] [--port <n>]
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
-  bobber emit "<text>" [--summary "<text>"] [--group <id>]  send an event to the router (supports cross-instance --instance)
+  bobber emit "<text>" [--summary "<text>"] [--group <id> [--to <role>]]  route normally or directly dispatch one turn (--instance supported)
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
   bobber trigger add <name> --type interval --every 5m --command "<cmd>" [--group <id>]
@@ -466,6 +466,7 @@ async function main(argv: string[]) {
       const r = await call(inst, "emit", {
         text,
         from,
+        to: str(a, "to"),
         ...(str(a, "summary") ? { summary: str(a, "summary") } : {}),
         ...(str(a, "group") ? { group: str(a, "group") } : {}),
       });
