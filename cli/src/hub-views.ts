@@ -925,8 +925,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
           const from = displayActor(m.from);
           const to = displayActor(m.to);
           const body = String(m.summary || m.content || "").replace(/\\s+/g, " ").trim();
-          const clipped = body.length > 160 ? body.slice(0, 160) + "…" : body;
-          lines.push("  " + (idx + 1) + ". [" + from + " → " + to + "] " + clipped);
+          lines.push("  " + (idx + 1) + ". [" + from + " → " + to + "] " + body);
         });
       }
       return lines.join("\\n");

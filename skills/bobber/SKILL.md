@@ -79,15 +79,15 @@ bobber log [--agent <name> | --trigger <name>]  # read-only check of recent logs
 
 *(Lifecycle commands like `init/create/rm/up/down/reload` and `agent add/retire` are disabled inside an agent.)*
 
-### End every reply
+### Reply summaries
 
-Finish every reply with a single line (at most 100 chars):
+In group chat, you can add a final summary line. Outside group chat, include it in every reply. Aim for 500 characters or fewer. Bobber keeps longer summaries in full and uses the full reply when the summary is omitted.
 
 ```text
 [summary] <progress/result>; <questions or requests>
 ```
 
-If you need another capability or want to report a blocker, state it clearly in this line. Do not plan other agents' work.
+Include any request for help or blocker in the summary. Keep group handoffs in the message body using `@role`. Do not plan other agents' work.
 
 ---
 
@@ -104,6 +104,7 @@ When the user asks you to inspect, operate, or tweak an existing Bobber instance
 | Directly insert, update, or delete app state (no LLM turn) | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>` (business tables only; writes broadcast live to the frontend) |
 | Send a task, message, or `@role` chat to a group | `bobber emit "<text>" --group <group_id> --instance <name>` (the Bobber UI group chat is read-only; whenever the user addresses a Bobber role like `@classifier ...` or asks to message a group, forward it directly via `bobber emit`) |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | Dispatch one turn to an agent role in an existing, unarchived group without model routing. Returns the queued message ID, not a completion receipt. |
+| `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | Choose the first role, then resume group routing in the same run. The first turn counts toward `max_turns`. Further handoffs require a working router model. If routing fails, the run stops after the agent reply. |
 | Reload & refresh Bobber UI after blueprint/config edits | Run `bobber reload <name>` (for `router.md` / `<role>.md` / `config.json`), then call `open_bobber` with a cache-busting query param (e.g. `/group/<name>/<groupId>?r=<ts>`) so the plugin iframe reloads even when already on the same path |
 | Change instance-specific knowledge or ACP runner | Edit files in `~/.bobber/instances/<name>/knowledge/` (see the blueprint's `README.md` or `knowledge.example/`) or `~/.bobber/instances/<name>/config.json` (run `bobber reload <name>`, idle agents restart automatically; no `retire` needed) |
 | Debug failures or manage triggers / agents | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`, `bobber trigger add/rm`, `bobber agent add/retire` |

@@ -94,6 +94,7 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 | `bobber up \| down \| reload <name>` | Start, stop, or reload an instance |
 | `bobber emit "<text>" --instance <name>` | Send an event to an instance |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | Dispatch one turn to an agent role in an existing, unarchived group without model routing. Returns the queued message ID, not a completion receipt. |
+| `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | Choose the first role, then resume group routing in the same run. The first turn counts toward `max_turns`. Further handoffs require a working router model. If routing fails, the run stops after the agent reply. |
 | `bobber sql "<query>" --instance <name>` | Query or update business tables directly |
 | `bobber log --instance <name>` | Inspect recent trigger and agent logs |
 

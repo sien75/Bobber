@@ -79,15 +79,15 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 
 *（`init/create/rm/up/down/reload` 和 `agent add/retire` 在 agent 内被禁用。）*
 
-### 收尾格式
+### 回复摘要
 
-每次回复末尾必须附上一行总结（不超过 100 字）：
+群聊中可以在末尾另起一行写摘要，非群聊每次回复都要附上。摘要建议控制在 500 字以内，超出仍完整保留。省略摘要时，Bobber 使用完整回复作为摘要。
 
 ```text
 [summary] <进度或结果>; <问题或请求>
 ```
 
-如果需要其他能力配合或遇到卡点，直接写在这一行里。不要替其他 agent 规划工作。
+在摘要中说明需要的协助或遇到的阻碍。群内交接请在正文中使用 `@角色`。不要替其他 agent 规划工作。
 
 ---
 
@@ -104,6 +104,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 | 直接写入或修改业务数据（不走大模型） | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>`（仅限业务表；写入会自动推送刷新前端） |
 | 向分组发送任务、事件或替用户 `@角色` 发言 | `bobber emit "<text>" --group <group_id> --instance <name>`（Bobber 群聊面板为只读，用户无法在面板里直接打字；当用户在对话里对某个 Bobber 角色说话如 `@classifier ...` 时，直接用 `bobber emit` 代为发进对应分组） |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | 向已有且未归档组的指定 Agent 角色派发一轮，跳过模型路由。返回消息入队 ID，执行结果需另查。 |
+| `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | 指定首轮角色，回复后在同一轮任务中恢复组路由。首轮计入 `max_turns`。需要配置路由模型才能继续交接，路由不可用时按组员回复后的兜底规则停止。 |
 | 修改蓝图或配置后重载并刷新 Bobber 面板 | 修改 `router.md` / `<role>.md` / `config.json` 后执行 `bobber reload <name>`；修改 `groups/<kind>/index.html` 或网关视图后，调用 `open_bobber` 并带上变化的查询参数（如 `/group/<name>/<groupId>?r=<ts>`）强制刷新插件 `iframe` |
 | 修改实例长期知识或 ACP 启动命令 | 编辑 `~/.bobber/instances/<name>/knowledge/` 下文件（格式见蓝图 `README.md` 或 `knowledge.example/`）或 `~/.bobber/instances/<name>/config.json`（改 `config.json` 后需 `bobber reload <name>`，空闲 agent 会自动重启生效，无需 `retire`） |
 | 排查异常或管理触发器 / agent | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`、`bobber trigger add/rm`、`bobber agent add/retire` |
@@ -148,7 +149,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 建表与先查后写：`CREATE TABLE IF NOT EXISTS ...`，`INSERT`/`UPDATE` 前先 `SELECT` 已有记录
 - 大文件：`bobber file put`
 - 跨实例转发：`bobber emit --instance <目标>`
-- 回复结尾：`[summary] <结果>; <问题>`
+- 群聊回复可在末尾另起一行写 `[summary] <结果>；<问题>`。
 
 ### 4. 安全构建 `groups/<kind>/index.html`
 页面通过注入的 `window.bobber` 访问所有数据（`bobber.sql(sql, params)` 返回 `{ rows }`）。群详情页 `/group/<instance>/<groupId>` 会按组类型以 `iframe` 嵌入 `groups/<kind>/index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。

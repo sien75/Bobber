@@ -116,17 +116,18 @@ export function agentBootstrap(
         `- @${humanRole} [human]: The human owner — mention @${humanRole} when answering, asking for approval, or reporting completion.`,
       ].join("\n")}`
     : "";
+  const summaryGuidance = "Aim for 500 characters or fewer. Longer summaries are allowed.";
   const replyRule = groupChat
     ? `# Reply rule
 - Speak naturally like a real teammate chatting (human tone; NO robotic boilerplate, NO pleasantries).
-- Summarize your key conclusion concisely in **<= 100 chars** (brief takeaway only; no long paragraphs).
+- Keep the chat reply concise. You may add a separate final line starting with \`[summary]\` for the summary. ${summaryGuidance}
 - Write ALL details (specs, dev notes, review findings, test evidence, long logs) into workspace files, and only mention the conclusion + filename in chat.
 - Refer to members only by role name (\`@<role>\` / \`@${humanRole}\`). NEVER mention internal ids (e.g. \`arch-3\`, \`pmo-1\`), \`router\`, or whether an agent process is spawned/online, and NEVER query the \`agents\` table to answer who is in the group — the complete member list is \`# Teammates\` above.
-- Do NOT output \`[summary]\` or \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` directly.`
+- Do NOT output \`next=\` tags. To hand off or reply to someone, mention \`@<role>\` or \`@${humanRole}\` in the message body.`
     : `# Reply rule
 Always reply in a two-part \`content + summary\` structure:
 1. Write your detailed findings, actions, or response in the body (this becomes \`content\`).
-2. End with a single concise line (≤100 chars) starting with \`[summary]\` (this becomes \`summary\`, shown on the flow graph and at the top of your message):
+2. End with a single summary line starting with \`[summary]\`. ${summaryGuidance}
 [summary] <progress/result>; <questions or requests>
 Next steps are decided by the dispatcher.`;
   const identityLine = groupChat
@@ -162,25 +163,14 @@ export function extractExplicitSummary(text: string): { summary: string; content
   return null;
 }
 
-/** Split an agent reply into separate { summary, content }, falling back to extractSummary when no [summary] line exists. */
+/** Without an explicit summary, keep the full reply in both fields. */
 export function splitSummaryAndContent(reply: string): { summary: string; content: string } {
   const explicit = extractExplicitSummary(reply);
   if (explicit) return explicit;
-  return { summary: extractSummary(reply), content: reply.trim() };
+  const content = reply.trim();
+  return { summary: content, content };
 }
 
-/** Extract the trailing "[summary] ..." line; fall back to the last 200 chars. */
 export function extractSummary(reply: string): string {
-  const lines = reply.trim().split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /^\s*\[summary\]\s*(.*)$/i.exec(lines[i]!);
-    if (m) return m[1]!.trim();
-  }
-  const t = reply.trim();
-  return t.length > 200 ? t.slice(-200) : t;
-}
-
-export function truncate(s: string, n: number): string {
-  s = s.replace(/\s+/g, " ").trim();
-  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  return splitSummaryAndContent(reply).summary;
 }

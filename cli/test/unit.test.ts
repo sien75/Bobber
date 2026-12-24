@@ -45,7 +45,10 @@ test("json extraction", () => {
 
 test("summary extraction", () => {
   expect(extractSummary("work\n[summary] did it; none\n")).toBe("did it; none");
-  expect(extractSummary("x".repeat(300))).toHaveLength(200);
+  const long = "开始" + "摘要🚀".repeat(550) + "结束";
+  expect(extractSummary(long)).toBe(long);
+  expect(splitSummaryAndContent(long)).toEqual({ summary: long, content: long });
+  expect(splitSummaryAndContent(`正文\n[summary] ${long}`)).toEqual({ summary: long, content: "正文" });
 });
 
 test("sql guard", () => {
@@ -939,7 +942,8 @@ test("engine stores separate summary and content for inbound emit and agent repl
       () => join(dir, "agent.log"),
       () => {},
     );
-    agents.prompt = async () => "Detailed analysis line 1\nDetailed analysis line 2\n[summary] analyzed PR #42";
+    const agentSummary = "analyzed PR #42 " + "结论".repeat(600) + " through_id=42";
+    agents.prompt = async () => `Detailed analysis line 1\nDetailed analysis line 2\n[summary] ${agentSummary}`;
     const triggers = new TriggerRunner(db, () => dir, () => {}, () => {});
 
     const routerInputs: string[] = [];
@@ -971,15 +975,25 @@ test("engine stores separate summary and content for inbound emit and agent repl
     const agentRow = db
       .query(`SELECT summary, content FROM messages WHERE run_id = ? AND "from" LIKE 'agent:%'`)
       .get(runId) as { summary: string; content: string };
-    expect(agentRow.summary).toBe("analyzed PR #42");
+    expect(agentRow.summary).toBe(agentSummary);
     expect(agentRow.content).toBe("Detailed analysis line 1\nDetailed analysis line 2");
 
     // Router receives both summary and full content
     expect(routerInputs.length).toBe(2);
     expect(routerInputs[0]).toContain("[summary] 群消息 · 追音：请看下 PR #42");
     expect(routerInputs[0]).toContain("conversation_id=cid123 msg_id=m1");
-    expect(routerInputs[1]).toContain("[summary] analyzed PR #42");
+    expect(routerInputs[1]).toContain(`[summary] ${agentSummary}`);
     expect(routerInputs[1]).toContain("Detailed analysis line 1");
+
+    const longInbound = "事件".repeat(600) + "尾部";
+    const nextId = engine.emit("trigger:chat", longInbound);
+    const nextDeadline = Date.now() + 5000;
+    while (Date.now() < nextDeadline && !db.query(`SELECT 1 FROM messages WHERE run_id = ? AND "to" = 'stop'`).get(nextId)) {
+      await Bun.sleep(20);
+    }
+    expect(db.query("SELECT summary FROM messages WHERE id = ?").get(nextId)).toEqual({ summary: longInbound });
+    expect(routerInputs[2]!.split("# Current run")[0]).toContain(agentSummary);
+    expect(routerInputs[2]).toContain(longInbound);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1627,12 +1641,15 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
   expect(groupBoot).toContain("- @pd [human]:");
   expect(groupBoot).toContain("WHERE group_id = '$BOBBER_GROUP'");
   expect(groupBoot).toContain("NEVER query the `agents` table");
-  expect(groupBoot).toContain("Do NOT output `[summary]`");
-  expect(groupBoot).toContain("<= 100 chars");
+  expect(groupBoot).toContain("You may add a separate final line starting with `[summary]`");
+  expect(groupBoot).toContain("Do NOT output `next=`");
   expect(groupBoot).toContain("@pd");
 
   const nonGroupBoot = agentBootstrap("pm-1", "PM role.");
   expect(nonGroupBoot).toContain("(internal id: pm-1)");
+  for (const prompt of [groupBoot, nonGroupBoot]) {
+    expect(prompt).toContain("Aim for 500 characters or fewer. Longer summaries are allowed.");
+  }
 
   const dir = mkdtempSync(join(tmpdir(), "bobber-group-md-"));
   try {
@@ -1763,6 +1780,13 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
     engine.emit("user:monitor", "loop test", { groupId: "g-1" });
     await new Promise((r) => setTimeout(r, 80));
     expect(dispatched.length).toBe(4);
+    dispatched.length = 0;
+    db.run("INSERT OR IGNORE INTO groups(id,title,kind,updated_at) VALUES ('g-1','Group','default','now')");
+    const routedId = engine.emit("instance:test", "loop test", { groupId: "g-1", to: "dev", routeAfter: true });
+    await Bun.sleep(80);
+    expect(dispatched.length).toBe(4);
+    expect(db.query("SELECT reason FROM messages WHERE run_id=? ORDER BY id DESC LIMIT 1").get(routedId))
+      .toEqual({ reason: "group turn limit 4" });
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1871,9 +1895,10 @@ test("group message coalescing: debounce window and while-busy batching produce 
     };
     const direct = (text: string, to: string) => engine.emit("instance:test", text, { groupId: "g-coal", to });
     expect(() => direct("invalid", "pd")).toThrow("unknown agent role");
+    expect(() => engine.emit("instance:test", "invalid", { groupId: "g-coal", routeAfter: true })).toThrow("requires --to");
     engine.emit("user:monitor", "routed only", { groupId: "g-coal" });
-    direct("audit only", "audit");
-    direct("dev only", "dev");
+    const firstDirect = direct("audit only", "audit");
+    const resume = engine.emit("instance:test", "dev only", { groupId: "g-coal", to: "dev", routeAfter: true });
     direct("audit again", "audit");
     await Bun.sleep(120);
     expect(deliveries.map((name) => name.split("-")[0])).toEqual(["dev", "audit", "dev", "audit"]);
@@ -1882,6 +1907,9 @@ test("group message coalescing: debounce window and while-busy batching produce 
     expect(dispatched[3]).not.toContain("dev only");
     expect(dispatched[4]).not.toContain("audit only");
     expect(dispatched[5]).toContain("audit again");
+    const lastTarget = db.query('SELECT "to" FROM messages WHERE run_id = ? ORDER BY id DESC LIMIT 1');
+    expect(lastTarget.get(firstDirect)).toEqual({ to: "stop" });
+    expect(lastTarget.get(resume)).toEqual({ to: "user" });
 
     db.close();
   } finally {

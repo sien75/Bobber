@@ -94,6 +94,7 @@ EOF
 | `bobber up \| down \| reload <name>` | 启动、停止或重载实例 |
 | `bobber emit "<text>" --instance <name>` | 向指定实例发送一条事件 |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | 向已有且未归档组的指定 Agent 角色派发一轮，跳过模型路由。返回消息入队 ID，执行结果需另查。 |
+| `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | 指定首轮角色，回复后在同一轮任务中恢复组路由。首轮计入 `max_turns`。需要配置路由模型才能继续交接，路由不可用时按组员回复后的兜底规则停止。 |
 | `bobber sql "<query>" --instance <name>` | 直接查询或更新业务表 |
 | `bobber log --instance <name>` | 查看最近的触发器与 agent 日志 |
 

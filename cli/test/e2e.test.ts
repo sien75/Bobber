@@ -326,6 +326,8 @@ test("log shows daemon log", () => {
 test("emit --to validates before recording and bypasses the router for a single turn", async () => {
   ok("group", "create", "Direct", "--id", "direct", "--kind", "default", "--instance", INST);
   const emit = (...args: string[]) => cli("emit", "BADTARGET direct", "--instance", INST, ...args);
+  expect(emit("--group", "direct", "--route-after").code).not.toBe(0);
+  expect(emit("--group", "direct", "--to", "worker", "--route-after=false").code).not.toBe(0);
   expect(emit("--to", "worker").code).not.toBe(0);
   expect(emit("--group", "missing", "--to", "worker").code).not.toBe(0);
   expect(emit("--group", "direct", "--to", "unknown").code).not.toBe(0);
@@ -338,4 +340,24 @@ test("emit --to validates before recording and bypasses the router for a single 
   expect(messages[3].reason).toBe("direct turn finished");
   ok("group", "archive", "direct", "--instance", INST);
   expect(emit("--group", "direct", "--to", "worker").code).not.toBe(0);
+});
+
+test("emit --to --route-after skips only the first routing decision and keeps handoffs in one run", async () => {
+  const dir = join(blueprintDir, "groups", "handoff");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "router.md"), "---\nmax_turns: 4\n---\nRoute follow-up requests to helper.");
+  writeFileSync(join(dir, "lead.md"), "Lead: requests evidence, then reports.");
+  writeFileSync(join(dir, "helper.md"), "Helper: returns evidence.");
+  ok("group", "create", "Handoff", "--id", "handoff", "--kind", "handoff", "--instance", INST);
+  const start = llm.calls.length;
+  const id = Number(ok("emit", "--group", "handoff", "--to", "lead", "--route-after", "--instance", INST, "--", "HANDOFF"));
+  const messages = (await waitFor(ended(id, "user"))).filter((m: any) => m.run_id === id);
+  expect(messages.filter((m: any) => m.from === "router").map((m: any) => m.to)).toEqual([
+    "agent:lead-1", "agent:helper-1", "agent:lead-1", "user",
+  ]);
+  expect(messages[1].reason).toBe("explicit --to lead --route-after");
+  const decisions = llm.calls.slice(start).filter(c => c.user.includes(`# Current run (run_id=${id},`));
+  expect(decisions).toHaveLength(3);
+  expect(decisions[0]!.user).toContain(`# Current run (run_id=${id}, hop=2)`);
+  expect(decisions[0]!.user).toContain("@lead → router:");
 });

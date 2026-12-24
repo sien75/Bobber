@@ -187,7 +187,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         if (!text) throw new Error("empty text");
         const from = /^(user|instance|agent):[\w-]+$/.test(body.from ?? "") ? body.from : "user:cli";
         const summary = typeof body.summary === "string" ? body.summary : undefined;
-        return json({ id: engine.emit(from, text, { groupId: body.group, summary, to: body.to }) });
+        return json({ id: engine.emit(from, text, { groupId: body.group, summary, to: body.to, routeAfter: body.routeAfter }) });
       }
       case "agent/add":
         return json(agents.add({ profile: body.profile, name: body.name, cmd: body.cmd, cwd: body.cwd, createdBy: body.createdBy || "user", groupId: body.group }));

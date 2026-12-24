@@ -49,7 +49,8 @@ Instances
   bobber gateway [up|down|status] [--port <n>]
 
 Inside an instance (--instance <name> or BOBBER_INSTANCE)
-  bobber emit "<text>" [--summary "<text>"] [--group <id> [--to <role>]]  route normally or directly dispatch one turn (--instance supported)
+  bobber emit "<text>" [--summary "<text>"] [--group <id> [--to <role> [--route-after]]] [--instance <name>]
+    --to dispatches one turn directly. Add --route-after to resume group routing after that reply.
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
   bobber trigger add <name> --type interval --every 5m --command "<cmd>" [--group <id>]
@@ -77,7 +78,7 @@ interface Args {
   _: string[];
   flags: Record<string, string | boolean | string[]>;
 }
-const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground", "ignored"]);
+const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground", "ignored", "route-after"]);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -458,6 +459,9 @@ async function main(argv: string[]) {
       return;
     }
     case "emit": {
+      const routeAfter = a.flags["route-after"];
+      if (routeAfter !== undefined && routeAfter !== true) throw new Error("--route-after takes no value");
+      if (routeAfter && !str(a, "to")) throw new Error("--route-after requires --to");
       const inst = str(a, "instance") || resolveInstance();
       const text = need(rest.join(" ").trim() || undefined, '"<text>"');
       const from = inAgent()
@@ -467,6 +471,7 @@ async function main(argv: string[]) {
         text,
         from,
         to: str(a, "to"),
+        routeAfter,
         ...(str(a, "summary") ? { summary: str(a, "summary") } : {}),
         ...(str(a, "group") ? { group: str(a, "group") } : {}),
       });

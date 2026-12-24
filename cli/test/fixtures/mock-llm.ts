@@ -40,6 +40,10 @@ function routerDecide(input: string) {
     }
   }
   const from = lastHop.split(" → ")[0]!;
+  if (currentRun.includes("HANDOFF")) {
+    if (from === "@helper") return { to: "lead", reason: "return evidence" };
+    if (from === "@lead") return { to: currentRun.includes("@helper →") ? "user" : "helper", reason: "follow-up" };
+  }
   if (from.startsWith("agent:") || from === "@worker") {
     return { to: "stop", reason: "agent done" };
   }
