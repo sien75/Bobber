@@ -1,0 +1,48 @@
+AGENTS.md
+  h_3b3d4878f5c629 41
+README-zh.md
+  h_3b3d4878f5c629 29,107-108
+README.md
+  h_3b3d4878f5c629 29,107-108
+cli/src/agents.ts
+  h_3b3d4878f5c629 11,173,221-222,234-235
+cli/src/daemon.ts
+  h_3b3d4878f5c629 3,69-112,128-129,389-398,440-444
+cli/src/db.ts
+  h_3b3d4878f5c629 3-4,345
+cli/src/engine.ts
+  h_3b3d4878f5c629 687
+cli/src/frontend-client.ts
+  h_3b3d4878f5c629 70-75
+cli/src/hub-views.ts
+  h_3b3d4878f5c629 6,130,1241-1267,1271,1277
+cli/src/instance.ts
+  h_3b3d4878f5c629 30,34,36-44,106,232-234,238-239,271,274,276-278
+cli/src/monitor.ts
+  h_3b3d4878f5c629 5,145-146,200-201,725
+cli/src/prompts.ts
+  h_3b3d4878f5c629 140
+cli/src/template.ts
+  h_3b3d4878f5c629 16
+cli/src/triggers.ts
+  h_3b3d4878f5c629 274-275,278-279
+cli/test/e2e.test.ts
+  h_3b3d4878f5c629 147,157,161,181-202
+cli/test/unit.test.ts
+  h_3b3d4878f5c629 107,119,154,157,162-163,166,356-357,366,369,372-373,375-378,380,600,631,637,664,683,708,1413,1418,1423,1426,1428-1429,1434,1445,1447-1448,1453,1524,1554,1564,1568-1570,1642,1746,1751
+skills/bobber-zh/SKILL.md
+  h_3b3d4878f5c629 8,25,35,107,124-125,136,140,144,156,165,175
+skills/bobber/SKILL.md
+  h_3b3d4878f5c629 8,25,35,107,119-120,126,130,134,138,142,149-150,156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "11e9e31ea99be0fdeb2348b73cd188c7cab8deb0",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
