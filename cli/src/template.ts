@@ -36,7 +36,11 @@ Route inbound events to \`worker\`; hand off to \`user\` when \`worker\` replies
 2. \`@worker\` replied to \`@user\` → \`user\`.
 3. \`@worker\` finished silently → \`stop\`.
 `,
-  "groups/default/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
+  "groups/default/tables/results.sql": `CREATE TABLE IF NOT EXISTS results (
+  id INTEGER PRIMARY KEY, request TEXT, result TEXT, created_at TEXT
+);
+`,
+  "groups/default/roles/worker.md": `General worker: handles one inbound event end to end and records the outcome in \`results\`.
 
 ## Who you are
 You are \`@worker\` in a Bobber app. Handle the inbound event passed in your turn prompt.
@@ -46,13 +50,12 @@ You are \`@worker\` in a Bobber app. Handle the inbound event passed in your tur
 2. Complete the requested task.
 3. Persist the outcome in the \`results\` table (read existing rows first if deduplicating or merging):
    \`\`\`bash
-   bobber sql "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, request TEXT, result TEXT, created_at TEXT)"
    bobber sql "INSERT INTO results (request, result, created_at) VALUES (?, ?, datetime('now'))" --params '["...","..."]'
    \`\`\`
 4. Store large outputs (logs, long reports, binaries) via \`bobber file put <path>\` and save the returned filename in the row.
 5. Reply concisely to \`@user\` summarizing what you did and stored.
 `,
-  "groups/default/index.html": `<!doctype html>
+  "groups/default/views/index.html": `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />

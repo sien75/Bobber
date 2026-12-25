@@ -14,9 +14,9 @@ English version: [README.md](README.md)
 定时、webhook、文件变化、流式消息等事件一来，就自动唤起现成的 ACP agent（`agy`、`opencode` 等）并自动路由下一步，不用你一句句去催。每一次调度决策和 agent 对话，都能在运行时监控里回放。
 
 ### 2. 结果进表，看看板不翻聊天记录
-agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `index.html` 看板实时读表展示。状态与结论集中在一页里，不用再去翻聊天记录拼凑上下文。
+agent 的结构化产出直接写进应用自己的 SQLite 表，你定制的 `views/index.html` 看板实时读表展示。状态与结论集中在一页里，不用再去翻聊天记录拼凑上下文。
 
-一个应用就是一份用大白话写成的蓝图（`groups/<kind>/router.md` + `groups/<kind>/<role>.md` + `groups/<kind>/index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
+一个应用就是一份用大白话写成的蓝图（`groups/<kind>/router.md` + `groups/<kind>/roles/<role>.md` + `groups/<kind>/views/index.html`），由你的 coding agent 借助 Bobber skill 帮你写好，作为本地 daemon 运行。
 
 ---
 
@@ -104,7 +104,18 @@ EOF
 
 ![Bobber 架构图](plans/architecture.jpg)
 
-1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `groups/<kind>/router.md`（群类型路由规则，含 `default`/`inbound`/`fallback`/`user_role` 配置）、`groups/<kind>/<角色>.md`（角色职责）和 `groups/<kind>/index.html`（群专属实时前端界面）。
+1. **蓝图（Blueprint）定义应用**：用纯自然语言编写 `groups/<kind>/router.md`（群类型路由规则，含 `default`/`inbound`/`fallback`/`user_role` 配置）、`groups/<kind>/roles/<角色>.md`（角色职责）和 `groups/<kind>/views/index.html`（群专属实时前端界面）。
 2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）以及跨实例 `bobber emit`。
 3. **按群类型隔离路由**：每个群按 `kind` 匹配对应 `groups/<kind>/router.md`，仅在该群类型的角色间流转；拿不准或未配路由模型时按 `fallback` 兜底，本轮结束于 `stop` 或 `user`。
-4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `knowledge.example/`），每个实例在 `~/.bobber/instances/<name>/` 下固定为干净的 4 项（`config.json`、`knowledge/` 长期记忆、`workspace/` 短期会话工作区，以及收纳 SQLite、`daemon.pid`、`state/`、`logs/`、`files/` 的 `storage/`），蓝图目录下的 `index.html` 通过注入的 `window.bobber` 实时读取展示。
+4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `knowledge.example/`），每个实例在 `~/.bobber/instances/<name>/` 下固定为干净的 4 项（`config.json`、`knowledge/` 长期记忆、`workspace/` 短期会话工作区，以及收纳 SQLite、`daemon.pid`、`state/`、`logs/`、`files/` 的 `storage/`），蓝图目录下的 `views/index.html` 通过注入的 `window.bobber` 实时读取展示。
+
+## 群目录与视图复用
+
+每个群类型保留一个 `router.md`。角色、业务表和视图分别放入 `roles/*.md`、`tables/*.sql`、`views/*.html`。启动和重载时，在同一实例的 SQLite 库内按群类型和文件名顺序执行建表脚本。每张表一个文件，使用 `CREATE TABLE IF NOT EXISTS`，索引使用 `CREATE INDEX IF NOT EXISTS`。脚本失败则整批回滚，已有表不会自动迁移。没有 `roles/` 或 `views/index.html` 时分别回退到原来的角色目录或入口。
+
+群页面打开 `views/index.html`。在任意视图内用 `await bobber.mount("./graph.html", "#canvas")` 复用同组 HTML，也可以跨组。挂载保留调用方的群上下文，使用 Shadow DOM 隔离样式。只挂载可信蓝图中的单文件 HTML，使用内联普通脚本、局部 document 查询和 addEventListener。顶层函数自动可用，异步初始化可定义 `async function ready()`，挂载会等待它完成。
+
+```js
+const graph = await bobber.mount("../../arch/views/graph.html", "#canvas");
+graph.highlightPath(["client", "gateway", "decision"]);
+```

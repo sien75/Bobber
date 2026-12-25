@@ -14,9 +14,9 @@ Tell your coding agent something like *"watch my PRs, review each one, and give 
 Events such as cron schedules, webhooks, file changes, and streams wake up off-the-shelf ACP agents (`agy`, `opencode`, …) and route each step automatically, so you don't have to prompt them yourself. The runtime monitor lets you replay every routing decision and every agent conversation.
 
 ### 2. Structured results—glance at a board instead of chat logs
-Agents write structured output into the app's own SQLite tables, and your custom `index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
+Agents write structured output into the app's own SQLite tables, and your custom `views/index.html` dashboard renders them live. Status and decisions live in one view—no scrolling through chat transcripts to piece together what happened.
 
-An app is a plain-language blueprint (`groups/<kind>/router.md` + `groups/<kind>/<role>.md` + `groups/<kind>/index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
+An app is a plain-language blueprint (`groups/<kind>/router.md` + `groups/<kind>/roles/<role>.md` + `groups/<kind>/views/index.html`), written by your coding agent through the Bobber skill and run as a local daemon.
 
 ---
 
@@ -104,7 +104,18 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 
 ![Bobber Architecture](plans/architecture-en.jpg)
 
-1. **Blueprint defines the app**: write `groups/<kind>/router.md` (routing rules + frontmatter `default`/`inbound`/`fallback`/`user_role`), `groups/<kind>/<role>.md` (role instructions), and `groups/<kind>/index.html` (live group UI) in plain natural language.
+1. **Blueprint defines the app**: write `groups/<kind>/router.md` (routing rules + frontmatter `default`/`inbound`/`fallback`/`user_role`), `groups/<kind>/roles/<role>.md` (role instructions), and `groups/<kind>/views/index.html` (live group UI) in plain natural language.
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Group-isolated routing**: each group resolves its `kind` (`groups/<kind>/router.md`) and routes only among that kind's roles, with deterministic `fallback` when uncertain or unconfigured. A round ends at `stop` or `user`.
-4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `knowledge.example/`), while each instance in `~/.bobber/instances/<name>/` keeps a clean 4-part layout (`config.json`, `knowledge/`, `workspace/`, and `storage/` for SQLite, `daemon.pid`, `state/`, `logs/`, and `files/`), read live by your blueprint's `index.html` frontend via `window.bobber`.
+4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `knowledge.example/`), while each instance in `~/.bobber/instances/<name>/` keeps a clean 4-part layout (`config.json`, `knowledge/`, `workspace/`, and `storage/` for SQLite, `daemon.pid`, `state/`, `logs/`, and `files/`), read live by your blueprint's `views/index.html` frontend via `window.bobber`.
+
+## Group directories and reusable views
+
+Keep one `router.md` per group kind. Put roles in `roles/*.md`, app tables in `tables/*.sql`, and views in `views/*.html`. Startup and reload apply schemas in kind and filename order in the instance's shared SQLite database. Use one file per table with `CREATE TABLE IF NOT EXISTS` and optional `CREATE INDEX IF NOT EXISTS`. Errors roll back the batch. Existing schemas are never migrated automatically. Missing `roles/` and `views/index.html` fall back independently to the legacy role directory and entry page.
+
+Groups open `views/index.html`. Use `await bobber.mount("./graph.html", "#canvas")` for a sibling view or use a relative path across groups. Mounted views inherit the caller's group and use Shadow DOM for style isolation. Mount only trusted single-file HTML with inline classic scripts, local document queries and addEventListener. Top-level functions are available automatically. Define `async function ready()` if mounting should wait for initialization.
+
+```js
+const graph = await bobber.mount("../../arch/views/graph.html", "#canvas");
+graph.highlightPath(["client", "gateway", "decision"]);
+```

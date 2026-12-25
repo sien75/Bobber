@@ -1,3 +1,5 @@
+import { MOUNT_JS } from "./mount.ts";
+
 // window.bobber, injected into the user's index.html. Plain JS served at /__bobber/client.js.
 export const CLIENT_JS = `(() => {
   const listeners = {};
@@ -50,7 +52,9 @@ export const CLIENT_JS = `(() => {
   const folderId = qs.get("folder") || null;
   const embedded = qs.get("embed") === "1" || (function () { try { return window.self !== window.top; } catch { return true; } })();
 
+  ${MOUNT_JS}
   window.bobber = {
+    mount: (path, target) => mount(location.href, document, [], path, target),
     ready,
     /** Group ID from ?group= query parameter, or null. */
     groupId,

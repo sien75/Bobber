@@ -5,7 +5,7 @@ description: bobber 技能的中文翻译版，仅供人阅读参考，不安装
 
 # Bobber
 
-Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`groups/<kind>/index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），由该群类型对应的 **router**（带确定性 `fallback`）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
+Bobber 是一个常驻运行的多 agent **应用（App）**运行时。你用静态**蓝图（Blueprint：`groups/<kind>/router.md`、`groups/<kind>/roles/<role>.md`、`groups/<kind>/views/index.html`、脚本）**定义应用，再拉起一个或多个**实例（Instance：独立 daemon + SQLite 数据目录）**接收各类事件（`stream`、`interval`、`cron`、`webhook`、`watch` 触发器、用户消息、agent 回复、跨实例转发），由该群类型对应的 **router**（带确定性 `fallback`）判断下一步交给谁，再把任务派给 ACP agent（`agy acp`、`opencode acp` 等）。所有记录都存在 SQLite 里，前端直接读表展示。
 
 先确认你当前的角色：
 - **你正在运行中的 Bobber 应用实例里干活**（首条消息说明了你是 Bobber app 中的 agent，或环境变量 `BOBBER_AGENT` 已设置）-> 读 **「作为 agent」**。
@@ -41,10 +41,9 @@ bobber sql 'SELECT id, run_id, "from", "to", summary, content FROM messages ORDE
 
 ### 存结果（先查后写）
 
-按你所在角色文件里的约定建表和写入。对于有状态的跟踪表、聚类话题表或分类表，**写入前必须先 `SELECT` 已有活跃记录**，把同一主题的后续消息合并进去，避免重复建单：
+按 tables/ 的表结构和角色约定写入。对于有状态的跟踪表、聚类话题表或分类表，**写入前必须先 `SELECT` 已有活跃记录**，把同一主题的后续消息合并进去，避免重复建单：
 
 ```bash
-bobber sql "CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY, pr TEXT, verdict TEXT, risks TEXT, report TEXT)"
 bobber sql "SELECT id, pr, verdict FROM reviews ORDER BY id DESC LIMIT 20"
 bobber sql "INSERT INTO reviews (pr, verdict, risks) VALUES (?, ?, ?)" --params '["#12","ok","none"]'
 ```
@@ -105,7 +104,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 | 向分组发送任务、事件或替用户 `@角色` 发言 | `bobber emit "<text>" --group <group_id> --instance <name>`（Bobber 群聊面板为只读，用户无法在面板里直接打字；当用户在对话里对某个 Bobber 角色说话如 `@classifier ...` 时，直接用 `bobber emit` 代为发进对应分组） |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | 向已有且未归档组的指定 Agent 角色派发一轮，跳过模型路由。返回消息入队 ID，执行结果需另查。 |
 | `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | 指定首轮角色，回复后在同一轮任务中恢复组路由。首轮计入 `max_turns`。需要配置路由模型才能继续交接，路由不可用时按组员回复后的兜底规则停止。 |
-| 修改蓝图或配置后重载并刷新 Bobber 面板 | 修改 `router.md` / `<role>.md` / `config.json` 后执行 `bobber reload <name>`；修改 `groups/<kind>/index.html` 或网关视图后，调用 `open_bobber` 并带上变化的查询参数（如 `/group/<name>/<groupId>?r=<ts>`）强制刷新插件 `iframe` |
+| 修改蓝图或配置后重载并刷新 Bobber 面板 | 修改 `router.md` / `<role>.md` / `config.json` 后执行 `bobber reload <name>`；修改 `groups/<kind>/views/index.html` 或网关视图后，调用 `open_bobber` 并带上变化的查询参数（如 `/group/<name>/<groupId>?r=<ts>`）强制刷新插件 `iframe` |
 | 修改实例长期知识或 ACP 启动命令 | 编辑 `~/.bobber/instances/<name>/knowledge/` 下文件（格式见蓝图 `README.md` 或 `knowledge.example/`）或 `~/.bobber/instances/<name>/config.json`（改 `config.json` 后需 `bobber reload <name>`，空闲 agent 会自动重启生效，无需 `retire`） |
 | 排查异常或管理触发器 / agent | `bobber log [--trigger <t> \| --agent <a>] --instance <name>`、`bobber trigger add/rm`、`bobber agent add/retire` |
 
@@ -123,12 +122,12 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 实例级覆盖写在 `config.json` 里：agent 档案覆盖默认值，命令行显式参数优先级最高。修改后重载实例即可，空闲的 agent 会自动重启并使用新配置，无需退役（正在运行任务的 agent 在下次空闲重载时生效）。
 
 示例：
-- 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/<role>.md`、`groups/<kind>/index.html`、`scripts/`、`knowledge.example/`
+- 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/roles/<role>.md`、`groups/<kind>/views/index.html`、`scripts/`、`knowledge.example/`
 - 实例（`~/.bobber/instances/<name>/`）：外层固定 4 项 —— `config.json`、`knowledge/`（`$BOBBER_KNOWLEDGE_DIR`，内部子目录由各蓝图自由组织）、`workspace/`（`$BOBBER_WORKSPACE_DIR`，Agent 默认 `cwd`，内部子目录自由组织）、`storage/`（`bobber.sqlite`、`daemon.pid`、`state/` → `$BOBBER_STATE_DIR`、`logs/`、按需创建的 `files/`）。`knowledge/` 对前端只读开放，凭据/密钥一律放 `storage/state/` 或 `~/.bobber/.env`。
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
 
 ### 1. 动手前先对齐架构
-先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/worker.md`、`groups/default/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
+先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/roles/worker.md`, `groups/default/tables/results.sql`、`groups/default/views/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
 
 1. **群类型隔离（`groups/<kind>/`）**：不同业务流按目录隔离（例如 `groups/inbox/` 标 `inbound: true` 承接未归组事件分拣，`groups/dev/` 标 `default: true` 承接默认工作流）。群类型持久化在 `groups.kind`（也可用 `bobber group create "<title>" --kind <kind>` 指定）。
 2. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
@@ -142,17 +141,27 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
   - **群内选人**：router 只在该 `kind` 的 `<role>.md`、`<user_role>` 与 `stop` 之间选择；若未配置路由模型或置信度过低，则按 `fallback` 确定性兜底。
 - **正文**：纯 if/else 路由规则，仅在该群类型的 `<role>.md`、`<user_role>` 与 `stop` 之间流转；router 会看到本组最近 20 条消息与当前这一轮。
 
-### 3. 编写 `groups/<kind>/<角色>.md`
+### 3. 编写 `groups/<kind>/roles/<角色>.md`
 第 1 行（可选 YAML frontmatter 之后）是一句话角色简介：Router 与同组队友只看这一行，每个 agent 只看自己的角色文件及同 `kind` 队友。如需在 session 启动时自动注入 `$BOBBER_KNOWLEDGE_DIR` 下的配置/词典，同样可在顶部 frontmatter 中声明 `context: [file1, sub/file2]`。正文写操作步骤、缺表时建表，并且先查后写（写入前先检查已有的活跃记录）。大文件走文件存储，跨实例转发走 emit。
 
 示例：
-- 建表与先查后写：`CREATE TABLE IF NOT EXISTS ...`，`INSERT`/`UPDATE` 前先 `SELECT` 已有记录
+- 写明表名，`INSERT`/`UPDATE` 前先 `SELECT` 已有记录
 - 大文件：`bobber file put`
 - 跨实例转发：`bobber emit --instance <目标>`
 - 群聊回复可在末尾另起一行写 `[summary] <结果>；<问题>`。
 
-### 4. 安全构建 `groups/<kind>/index.html`
-页面通过注入的 `window.bobber` 访问所有数据（`bobber.sql(sql, params)` 返回 `{ rows }`）。群详情页 `/group/<instance>/<groupId>` 会按组类型以 `iframe` 嵌入 `groups/<kind>/index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
+### 4. 安全构建 `groups/<kind>/views/index.html`
+
+每个群类型保留一个 `router.md`。角色、业务表和视图分别放入 `roles/*.md`、`tables/*.sql`、`views/*.html`。启动和重载时，在同一实例的 SQLite 库内按群类型和文件名顺序执行建表脚本。每张表一个文件，使用 `CREATE TABLE IF NOT EXISTS`，索引使用 `CREATE INDEX IF NOT EXISTS`。脚本失败则整批回滚，已有表不会自动迁移。没有 `roles/` 或 `views/index.html` 时分别回退到原来的角色目录或入口。
+
+群页面打开 `views/index.html`。在任意视图内用 `await bobber.mount("./graph.html", "#canvas")` 复用同组 HTML，也可以跨组。挂载保留调用方的群上下文，使用 Shadow DOM 隔离样式。只挂载可信蓝图中的单文件 HTML，使用内联普通脚本、局部 document 查询和 addEventListener。顶层函数自动可用，异步初始化可定义 `async function ready()`，挂载会等待它完成。
+
+```js
+const graph = await bobber.mount("../../arch/views/graph.html", "#canvas");
+graph.highlightPath(["client", "gateway", "decision"]);
+```
+
+页面通过注入的 `window.bobber` 访问所有数据（`bobber.sql(sql, params)` 返回 `{ rows }`）。群详情页 `/group/<instance>/<groupId>` 会按组类型以 `iframe` 嵌入 `groups/<kind>/views/index.html?group=<id>&embed=1`：检测到 `window.bobber.embedded` 为真时，应隐藏蓝图自带的冗余顶栏，并采用紧凑的响应式排版适配视口；独立打开时再展示完整顶栏。必守规则：严禁在渲染或表变更回调里建表或写 SQL（建表只在就绪时执行一次，或交给 agent）；表变更回调需要防抖（约 80ms）；消息按 `group_id`、再按 `run_id` 聚合。
 
 示例：
 - 接口：`bobber.ready`、`bobber.groupId`、`bobber.folderId`、`bobber.embedded`、`bobber.sql(sql, params)`、`bobber.send(text, opts)`、`bobber.on("table", cb)`、`bobber.fileUrl(name)`、`bobber.knowledge.{ls,read,url}`、`bobber.workspace.{ls,read,url}`
@@ -166,7 +175,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 优先复用已有外部适配器（避免重复写脚本）：
   - **钉钉（`dws`）**：`bobber-dws`（`https://github.com/sien75/bobber-dws-adapter`，可用 `which bobber-dws` 检查）提供 `bobber-dws stream --kind group|direct`、`bobber-dws minutes` 与 `bobber-dws notify`，通过 `--config-dir`（如 `$BOBBER_KNOWLEDGE_DIR/context`）与 `$BOBBER_STATE_DIR` 隔离配置与状态。
 - 周期或事件：`interval` / `cron` / `webhook` / `watch`
-- 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`；每次修改蓝图文件（`router.md`、`<role>.md`、`groups/<kind>/index.html`）后，都要 `bobber reload <name>` 并用 `open_bobber`（带 `?r=<ts>`）刷新 Bobber 面板。
+- 冒烟验证：核对 `~/.bobber/.env` → `bobber up <name>` → `bobber log` → `bobber emit "..." --instance <name>` → `messages` 走到 `stop`；每次修改蓝图文件（`router.md`、`<role>.md`、`groups/<kind>/views/index.html`）后，都要 `bobber reload <name>` 并用 `open_bobber`（带 `?r=<ts>`）刷新 Bobber 面板。
 
 ### 内置只读表与 `.env`
 `sql` 命令可以只读查询下列内置表；`.env` 用于配置可选的 Router 模型。

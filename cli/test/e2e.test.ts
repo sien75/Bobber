@@ -58,8 +58,9 @@ const ended = (startId: string | number, to = "stop") => () => {
 
 beforeAll(async () => {
   ok("init", blueprintDir);
-  mkdirSync(join(blueprintDir, "groups", "default"), { recursive: true });
-  writeFileSync(join(blueprintDir, "groups", "default", "worker.md"), "Worker: handles requests.\nDo the task.");
+  writeFileSync(join(blueprintDir, "groups", "default", "tables", "results.sql"),
+    "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, task TEXT, agent TEXT);");
+  writeFileSync(join(blueprintDir, "groups", "default", "roles", "worker.md"), "Worker: handles requests.\nDo the task.");
   ok("create", INST, "--blueprint", blueprintDir, "--cmd", `bun ${MOCK_AGENT}`, "--port", "0");
   // port 0 is not usable for a fixed URL; pick a free one
   const cfgPath = join(home, "instances", INST, "config.json");
@@ -84,11 +85,17 @@ test("ls shows the running instance", () => {
   expect(items[0].blueprint).toBe(blueprintDir);
 });
 
-test("serves groups/default/index.html with window.bobber injected", async () => {
-  const html = await (await fetch(`http://127.0.0.1:${port}/groups/default/index.html`)).text();
-  expect(html).toContain('<script src="../../__bobber/client.js"></script>');
+test("serves groups/default/views/index.html with window.bobber injected", async () => {
+  const html = await (await fetch(`http://127.0.0.1:${port}/groups/default/views/index.html`)).text();
+  expect(html).toContain('<script src="../../../__bobber/client.js"></script>');
+  expect(sql("SELECT * FROM results")).toEqual([]);
   const js = await (await fetch(`http://127.0.0.1:${port}/__bobber/client.js`)).text();
   expect(js).toContain("window.bobber");
+  expect(js).toContain("mount:");
+  const file = join(blueprintDir, "groups/default/tables/status.sql");
+  writeFileSync(file, "CREATE TABLE IF NOT EXISTS status (id INTEGER PRIMARY KEY);");
+  ok("reload", INST);
+  expect(sql("SELECT * FROM status")).toEqual([]);
 });
 
 test("event -> router new:worker -> agent writes table -> router stop", async () => {
@@ -244,7 +251,7 @@ test("run_id stays consistent across hops and reload refreshes modified agent pr
   expect(msgs1[2].summary).toContain("bootstrap=no");
 
   mkdirSync(join(blueprintDir, "groups", "default"), { recursive: true });
-  writeFileSync(join(blueprintDir, "groups", "default", "worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
+  writeFileSync(join(blueprintDir, "groups", "default", "roles", "worker.md"), "Worker: handles requests.\nUpdated role instructions v2.");
   ok("reload", INST);
 
   const chain2 = ok("emit", "after reload", "--instance", INST);

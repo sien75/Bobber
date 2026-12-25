@@ -1,11 +1,11 @@
 ---
 name: bobber
-description: Use the `bobber` CLI. Three cases. (1) Running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events. (2) Operating an existing Bobber instance from an external harness - check status, start/stop/reload, query or update business tables via `sql`, send events via `emit`, edit instance config, or inspect logs. (3) Designing or building a Bobber app blueprint (`groups/<kind>/router.md`, `groups/<kind>/<role>.md`, `groups/<kind>/index.html`, scripts).
+description: Use the `bobber` CLI. Three cases. (1) Running inside a Bobber app instance (env BOBBER_AGENT is set) - store results in tables/files, register triggers, and emit cross-instance events. (2) Operating an existing Bobber instance from an external harness - check status, start/stop/reload, query or update business tables via `sql`, send events via `emit`, edit instance config, or inspect logs. (3) Designing or building a Bobber app blueprint (`groups/<kind>/router.md`, `groups/<kind>/roles/<role>.md`, `groups/<kind>/views/index.html`, scripts).
 ---
 
 # Bobber
 
-Bobber is an always-on multi-agent **app** runtime. You define an app's static **blueprint** (`groups/<kind>/router.md`, `groups/<kind>/<role>.md`, `groups/<kind>/index.html`, and scripts), then run one or more **instances** (each with its own daemon and SQLite store) that receive events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), route within the target group's `kind` via **router** (with deterministic `fallback`), and send work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
+Bobber is an always-on multi-agent **app** runtime. You define an app's static **blueprint** (`groups/<kind>/router.md`, `groups/<kind>/roles/<role>.md`, `groups/<kind>/views/index.html`, and scripts), then run one or more **instances** (each with its own daemon and SQLite store) that receive events (`stream`, `interval`, `cron`, `webhook`, `watch` triggers, user messages, agent replies, or cross-instance emits), route within the target group's `kind` via **router** (with deterministic `fallback`), and send work to ACP agents (`agy acp`, `opencode acp`, etc.). Everything is saved in SQLite, and frontends read the tables directly.
 
 Which section to read:
 - **Running inside a Bobber app instance** (your first prompt says you are an agent in a Bobber app, or `BOBBER_AGENT` is set) -> read **As an agent**.
@@ -41,10 +41,9 @@ bobber sql 'SELECT id, run_id, "from", "to", summary, content FROM messages ORDE
 
 ### Store results (Read-Before-Write)
 
-Follow the table and column conventions in your role file. For stateful tracking, clustering, or classification tables, **always `SELECT` existing active rows/threads first** before inserting so related events merge into the same workstream/topic instead of creating duplicates:
+Follow the schema in tables/ and the write rules in your role file. For stateful tracking, clustering, or classification tables, **always `SELECT` existing active rows/threads first** before inserting so related events merge into the same workstream/topic instead of creating duplicates:
 
 ```bash
-bobber sql "CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY, pr TEXT, verdict TEXT, risks TEXT, report TEXT)"
 bobber sql "SELECT id, pr, verdict FROM reviews ORDER BY id DESC LIMIT 20"
 bobber sql "INSERT INTO reviews (pr, verdict, risks) VALUES (?, ?, ?)" --params '["#12","ok","none"]'
 ```
@@ -118,15 +117,15 @@ When the user asks you to inspect, operate, or tweak an existing Bobber instance
 Follow this **5-step workflow**—do not skip boundary alignment or end-to-end verification.
 
 ### Blueprint vs. Instance Boundary
-- **Blueprint (static, shareable)**: `README.md`, `groups/<kind>/router.md`, `groups/<kind>/<role>.md`, `groups/<kind>/index.html`, generic `scripts/`, and sanitized `knowledge.example/`.
+- **Blueprint (static, shareable)**: `README.md`, `groups/<kind>/router.md`, `groups/<kind>/roles/<role>.md`, `groups/<kind>/views/index.html`, generic `scripts/`, and sanitized `knowledge.example/`.
 - **Instance (`~/.bobber/instances/<name>/`)**: fixed 4-part top-level layout — `config.json`, `knowledge/` (`$BOBBER_KNOWLEDGE_DIR`, internal subfolders decided freely by the blueprint), `workspace/` (`$BOBBER_WORKSPACE_DIR`, default agent `cwd`, internal subfolders decided freely by the blueprint), and `storage/` (`bobber.sqlite`, `daemon.pid`, `state/` → `$BOBBER_STATE_DIR`, `logs/`, and lazy `files/`). Never put secrets into `knowledge/` (which is read-only exposed to the frontend) or into the blueprint; keep credentials in `storage/state/` or `~/.bobber/.env`.
 - **`config.json` overrides**: `agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }` overrides `agentDefaults` (explicit `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`). After editing, run `bobber reload <name>` (idle agents restart automatically with the new config; no `retire` needed).
 
 ### 1. Align Architecture Before Writing Files
-`bobber init <dir>` drops the starter template files (`README.md`, `groups/default/router.md`, `groups/default/worker.md`, `groups/default/index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
+`bobber init <dir>` drops the starter template files (`README.md`, `groups/default/router.md`, `groups/default/roles/worker.md`, `groups/default/tables/results.sql`, `groups/default/views/index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
 1. **Group kinds (`groups/<kind>/`)**: isolate distinct workflows by directory (e.g. `groups/inbox/` with `inbound: true` for ungrouped triage, `groups/dev/` with `default: true` for workstreams). Each group's `kind` is stored in `groups.kind` (or set via `bobber group create "<title>" --kind <kind>`).
 2. **Ingestion & context**: Resolve opaque external IDs (chats/repos/tickets) to human-readable names inside ingestion scripts before emitting; keep personal/domain context in `$BOBBER_KNOWLEDGE_DIR`.
-3. **Stop & output**: Define `stop` / `user` handoff conditions and where outputs land (SQLite tables, `index.html`, or external notifications).
+3. **Stop & output**: Define `stop` / `user` handoff conditions and where outputs land (SQLite tables, `views/index.html`, or external notifications).
 
 ### 2. Write `groups/<kind>/router.md`
 - **Frontmatter**: `inbound: true` (kind that catches ungrouped `emit` / triggers), `user_role: <name>` (default `user`), `fallback: <role>`, `max_turns: <n>`, `context: [...]`.
@@ -136,21 +135,31 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
   - **Role selection inside the group**: router picks among that kind's `<role>.md`, `<user_role>`, or `stop`; if no router model is configured or confidence is low, it falls back deterministically to `fallback`.
 - **Body**: pure `if/else` routing rules among that kind's `<role>.md` files, `<user_role>`, and `stop`. Router sees that group's recent 20 messages and the current run.
 
-### 3. Write `groups/<kind>/<role>.md`
+### 3. Write `groups/<kind>/roles/<role>.md`
 - **Line 1** (after optional YAML frontmatter): one-sentence role summary (Router and teammates only see Line 1; agents only see their own role file and teammates within the same `kind`). Optional frontmatter `context: [file1, sub/file2]` injects those `$BOBBER_KNOWLEDGE_DIR` files into the session bootstrap automatically.
-- **Body**: instructions + `CREATE TABLE IF NOT EXISTS` + read-before-write (`SELECT` active rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary files, `bobber emit --instance <target>` for forwarding.
+- **Body**: instructions + table names + read-before-write (`SELECT` active rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary files, `bobber emit --instance <target>` for forwarding.
 
-### 4. Build `groups/<kind>/index.html` Safely
+### 4. Build `groups/<kind>/views/index.html` Safely
+
+Keep one `router.md` per group kind. Put roles in `roles/*.md`, app tables in `tables/*.sql`, and views in `views/*.html`. Startup and reload apply schemas in kind and filename order in the instance's shared SQLite database. Use one file per table with `CREATE TABLE IF NOT EXISTS` and optional `CREATE INDEX IF NOT EXISTS`. Errors roll back the batch. Existing schemas are never migrated automatically. Missing `roles/` and `views/index.html` fall back independently to the legacy role directory and entry page.
+
+Groups open `views/index.html`. Use `await bobber.mount("./graph.html", "#canvas")` for a sibling view or use a relative path across groups. Mounted views inherit the caller's group and use Shadow DOM for style isolation. Mount only trusted single-file HTML with inline classic scripts, local document queries and addEventListener. Top-level functions are available automatically. Define `async function ready()` if mounting should wait for initialization.
+
+```js
+const graph = await bobber.mount("../../arch/views/graph.html", "#canvas");
+graph.highlightPath(["client", "gateway", "decision"]);
+```
+
 Use `window.bobber` (`bobber.ready`, `bobber.groupId`, `bobber.folderId`, `bobber.embedded`, `bobber.sql(sql, params)` returning `{ rows }`, `bobber.send(text, opts)`, `bobber.on("table", cb)`, `bobber.fileUrl(name)`, `bobber.knowledge.{ls,read,url}`, `bobber.workspace.{ls,read,url}`).
-- **Per-kind embedded UI**: `/group/<instance>/<groupId>` embeds `groups/<kind>/index.html?group=<id>&embed=1` alongside the group chat. When `window.bobber.embedded` is true, hide redundant top navigation bars, use compact spacing/responsive grids for medium-width viewports, and keep full chrome for standalone tabs.
-- **Mandatory**: never run `CREATE TABLE` or write SQL inside `render()` or `bobber.on("table", ...)` (run DDL once on `bobber.ready` or in agents); debounce `bobber.on("table", ...)` (~80ms); group `messages` by `group_id` → `run_id`.
+- **Per-kind embedded UI**: `/group/<instance>/<groupId>` embeds `groups/<kind>/views/index.html?group=<id>&embed=1` alongside the group chat. When `window.bobber.embedded` is true, hide redundant top navigation bars, use compact spacing/responsive grids for medium-width viewports, and keep full chrome for standalone tabs.
+- **Mandatory**: never run `CREATE TABLE` or write SQL inside `render()` or `bobber.on("table", ...)`; debounce `bobber.on("table", ...)` (~80ms); group `messages` by `group_id` → `run_id`.
 
 ### 5. Wire Triggers, Docs & Smoke Test
 - Use daemon-managed `--type stream` for long-lived listeners (never external `nohup`/`launchd` or `interval` keepalives), and `interval`/`cron`/`webhook`/`watch` for periodic/event triggers.
 - **Reuse existing external adapters before writing custom scripts**:
   - **DingTalk (`dws`)**: `bobber-dws` (`https://github.com/sien75/bobber-dws-adapter`, check `which bobber-dws`) provides `bobber-dws stream --kind group|direct`, `bobber-dws minutes`, and `bobber-dws notify`, reading `--config-dir` (e.g. `$BOBBER_KNOWLEDGE_DIR/context`) and `$BOBBER_STATE_DIR`.
 - Keep `README.md` prerequisites (`CLI`, auth, `$BOBBER_KNOWLEDGE_DIR` files) in sync on every change.
-- **Pre-flight smoke test**: verify `~/.bobber/.env` & prerequisites → `bobber up <name>` → check `bobber log` → run `bobber emit "..." --instance <name>` and confirm `messages` reaches `stop` and target tables are populated. After modifying any blueprint file (`router.md`, `<role>.md`, `groups/<kind>/index.html`), always run `bobber reload <name>` and refresh the Bobber UI via `open_bobber` (with `?r=<ts>` to force iframe reload).
+- **Pre-flight smoke test**: verify `~/.bobber/.env` & prerequisites → `bobber up <name>` → check `bobber log` → run `bobber emit "..." --instance <name>` and confirm `messages` reaches `stop` and target tables are populated. After modifying any blueprint file (`router.md`, `<role>.md`, `groups/<kind>/views/index.html`), always run `bobber reload <name>` and refresh the Bobber UI via `open_bobber` (with `?r=<ts>` to force iframe reload).
 
 ### Built-in Tables (`sql` read-only) & `.env`
 - **`messages`** (`id, ts, from, to, content, summary, reason, run_id, group_id`): `from` = `trigger:*` / `user:fe|cli` / `instance:*` / `agent:*` / `router`; `to` = `router` / `agent:*` / `user` / `stop`.

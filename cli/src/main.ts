@@ -41,7 +41,7 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint dir (README.md, groups/default/router.md, groups/default/worker.md, index.html)
+  bobber init <dir>                         scaffold a blueprint (README.md, groups/default/{router.md,roles/,tables/,views/})
   bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
@@ -356,7 +356,10 @@ function filePut(instance: string, src: string): string {
 function init(dir: string) {
   const abs = resolve(dir);
   mkdirSync(abs, { recursive: true });
+  // Re-running init must not shadow the entry page or roles of an existing group.
+  const existing = existsSync(join(abs, "groups/default/router.md"));
   for (const [f, content] of Object.entries(TEMPLATE)) {
+    if (existing && f.startsWith("groups/default/")) continue;
     const p = join(abs, f);
     if (existsSync(p)) {
       console.log(`skip (exists): ${p}`);

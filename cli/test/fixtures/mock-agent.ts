@@ -58,7 +58,6 @@ rl.on("line", async (line) => {
       const r = await askPermission(msg.params.sessionId);
       perm = r?.outcome?.optionId ?? "none";
     }
-    bobber("sql", "CREATE TABLE IF NOT EXISTS results (id INTEGER PRIMARY KEY, task TEXT, agent TEXT)");
     bobber("sql", "INSERT INTO results (task, agent) VALUES (?, ?)", "--params", JSON.stringify([task, process.env.BOBBER_AGENT]));
     const ask = task.includes("ASK") ? "need human to confirm" : "none";
     const reply = `Handled: ${task}\n[summary] done #${promptCount} bootstrap=${bootstrap} perm=${perm}; ${ask}`;

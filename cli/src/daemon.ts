@@ -3,6 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, appendFileSync, rmSync } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { AgentManager } from "./agents.ts";
+import { applyTables } from "./tables.ts";
 import {
   archiveGroup,
   createFolder,
@@ -128,6 +129,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   mkdirSync(p.storageDir, { recursive: true });
   mkdirSync(p.logs, { recursive: true });
   const db = openDb(p.db);
+  applyTables(db, cfg.blueprint);
   const sockets = new Set<ServerWebSocket<unknown>>();
   const broadcast = (tables: string[]) => {
     if (!tables.length) return;
@@ -314,7 +316,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
       }
       case "reload":
         loadEnvFile({ override: true });
-        cfg = readConfig(name);
+        const nextConfig = readConfig(name);
+        applyTables(db, nextConfig.blueprint);
+        cfg = nextConfig;
         triggers.reload();
         agents.reloadProfiles();
         log("reloaded");

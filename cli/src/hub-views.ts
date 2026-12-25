@@ -52,14 +52,16 @@ export function resolveGroupIndexPath(instanceName: string, groupId: string): { 
     } catch {}
     const kind = resolveGroupKindForId(bp, groupId, dbKind);
     if (!kind) return { kind: null, url: null };
-    const candidate = join(bp, "groups", kind, "index.html");
+    const dir = join(bp, "groups", kind);
+    const entry = existsSync(join(dir, "views/index.html")) ? "views/index.html" : "index.html";
+    const candidate = join(dir, entry);
     if (existsSync(candidate) && statSync(candidate).isFile()) {
       const encInst = encodeURIComponent(instanceName);
       const encKind = encodeURIComponent(kind);
       const encGid = encodeURIComponent(groupId);
       return {
         kind,
-        url: `/instance/${encInst}/groups/${encKind}/index.html?group=${encGid}&embed=1`,
+        url: `/instance/${encInst}/groups/${encKind}/${entry}?group=${encGid}&embed=1`,
       };
     }
     return { kind, url: null };
