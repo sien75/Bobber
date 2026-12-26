@@ -132,7 +132,7 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 - **How initial messages resolve**:
   - **Ungrouped events (no `--group`)**: automatically land in the kind marked `inbound: true` (with `group_id = <kind>`), falling back to `default: true` → `default` → first kind alphabetically.
   - **Grouped events (with `--group <id>`)**: resolve `kind` in priority order: (1) `groups.kind` in SQLite, (2) matching directory `groups/<group_id>/router.md`, (3) `default: true` → `default` → first kind alphabetically.
-  - **Role selection inside the group**: router picks among that kind's `<role>.md`, `<user_role>`, or `stop`; if no router model is configured or confidence is low, it falls back deterministically to `fallback`.
+  - **Role selection inside the group**: router picks among that kind's `<role>.md`, `<user_role>`, or `stop`; if no router model is configured or confidence is low, it falls back deterministically to `fallback`. If initial routing fails, lacks confidence, or has no model, only a valid group role in `fallback` receives the message. An omitted or unknown fallback ends the run. See `messages.reason` for the cause. Explicit `--to` still dispatches.
 - **Body**: pure `if/else` routing rules among that kind's `<role>.md` files, `<user_role>`, and `stop`. Router sees that group's recent 20 messages and the current run.
 
 ### 3. Write `groups/<kind>/roles/<role>.md`

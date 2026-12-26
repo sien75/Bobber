@@ -207,6 +207,18 @@ test("websocket: sql, send, and table events", async () => {
   expect(r5.result).toBe("hello session");
   expect(await (await fetch(`http://127.0.0.1:${port}/__bobber/workspace/req-1/notes.md`)).text()).toBe("hello session");
 
+  const large = "x".repeat(2 * 1024 * 1024 + 1);
+  for (const [id, op, dir, path] of [
+    [6, "knowledge.read", knDir, "arch/large.txt"],
+    [7, "workspace.read", wsDir, "req-1/large.txt"],
+  ] as const) {
+    writeFileSync(join(dir, "large.txt"), large);
+    ws.send(JSON.stringify({ id, op, path }));
+    const response = await waitFor(() => inbox.find((m) => m.id === id));
+    expect(response.error).toBeUndefined();
+    expect(response.result === large).toBe(true);
+  }
+
   ws.close();
 });
 

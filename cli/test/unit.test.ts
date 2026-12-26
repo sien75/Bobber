@@ -1566,6 +1566,13 @@ test("engine without a router model uses deterministic fallback and stops after 
       expect(rows1.map((r) => `${r.from}>${r.to}`)).toEqual(["user:cli>router", "router>agent:worker-1", "agent:worker-1>router", "router>stop"]);
       const rows2 = db.query(`SELECT "from", "to" FROM messages WHERE run_id = ? ORDER BY id`).all(id2) as any[];
       expect(rows2.map((r) => `${r.from}>${r.to}`)).toEqual(["trigger:hook>router", "router>agent:worker-2", "agent:worker-2>router", "router>stop"]);
+
+      writeFileSync(join(dir, "groups", "default", "router.md"), "Route inbound events.");
+      const stopped = engine.emit("user:cli", "hello again", { groupId: "g-1" });
+      const decisions = db.query(`SELECT "to", reason FROM messages WHERE run_id = ? AND "from" = 'router'`);
+      const until = Date.now() + 5000;
+      while (!decisions.get(stopped) && Date.now() < until) await Bun.sleep(20);
+      expect(decisions.all(stopped)).toEqual([{ to: "stop", reason: "no router model configured; no fallback → stop" }]);
     } finally {
       if (prevUrl !== undefined) process.env.BOBBER_ROUTER_URL = prevUrl;
       if (prevModel !== undefined) process.env.BOBBER_ROUTER_MODEL = prevModel;
@@ -1787,6 +1794,19 @@ test("agents/router.md parsing, group-internal @role routing, teammate handoff, 
     expect(dispatched.length).toBe(4);
     expect(db.query("SELECT reason FROM messages WHERE run_id=? ORDER BY id DESC LIMIT 1").get(routedId))
       .toEqual({ reason: "group turn limit 4" });
+
+    // Without a fallback, uncertainty must not dispatch the first role.
+    writeFileSync(join(dir, "groups", "default", "router.md"), "---\nuser_role: pd\n---\nRoute to dev");
+    dispatched.length = 0;
+    mode = "low-conf-trigger";
+    const uncertain = engine.emit("trigger:dws-group", "ambiguous", { groupId: "g-1" });
+    await Bun.sleep(80);
+    expect(dispatched).toEqual([]);
+    expect(db.query(`SELECT "to", reason FROM messages WHERE run_id=? AND "from"='router'`).get(uncertain))
+      .toEqual({ to: "stop", reason: expect.stringContaining("no fallback → stop") });
+    engine.emit("instance:test", "direct", { groupId: "g-1", to: "dev" });
+    await Bun.sleep(80);
+    expect(dispatched.map((d) => d.agent)).toEqual(["dev-1"]);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

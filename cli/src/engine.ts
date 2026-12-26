@@ -586,11 +586,8 @@ export class Engine {
       if (fb && profiles.some((p) => p.name === fb)) {
         return { to: resolveRoleTarget(fb), message: "", reason: `${why}; fallback → @${fb}` };
       }
-      if (profiles.length > 0) {
-        const first = profiles[0]!.name;
-        return { to: resolveRoleTarget(first), message: "", reason: `${why}; default → @${first}` };
-      }
-      return { to: "stop", message: "", reason: why };
+      const cause = fb ? `unknown fallback @${fb}` : "no fallback";
+      return { to: "stop", message: "", reason: `${why}; ${cause} → stop` };
     };
 
     const instructions = groupRouterDecisionInstructions(userRole);

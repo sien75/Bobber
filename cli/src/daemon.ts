@@ -46,8 +46,6 @@ const MIME: Record<string, string> = {
   ".pdf": "application/pdf",
 };
 
-const MAX_WORKSPACE_READ_BYTES = 2 * 1024 * 1024;
-
 function safeJoin(root: string, rel: string): string | null {
   const p = normalize(join(root, decodeURIComponent(rel)));
   const r = resolve(root);
@@ -107,7 +105,6 @@ function readSafeFile(rootDir: string, rawRel: string): string {
   if (!existsSync(target)) throw new Error("not found");
   const st = statSync(target);
   if (!st.isFile()) throw new Error("not a file");
-  if (st.size > MAX_WORKSPACE_READ_BYTES) throw new Error("file too large");
   return readFileSync(target, "utf8");
 }
 

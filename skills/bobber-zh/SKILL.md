@@ -138,7 +138,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - **初始消息如何决定交给谁**：
   - **未带 `--group` 的入站事件**：自动落入标了 `inbound: true` 的群类型（`group_id = <kind>`）；若未标注则回退到 `default: true` → `default` → 字母序第一个群类型。
   - **带 `--group <id>` 的事件**：按优先级解析所属 `kind`：(1) SQLite `groups.kind` 记录，(2) 同名目录 `groups/<group_id>/router.md`，(3) `default: true` → `default` → 字母序第一个群类型。
-  - **群内选人**：router 只在该 `kind` 的 `<role>.md`、`<user_role>` 与 `stop` 之间选择；若未配置路由模型或置信度过低，则按 `fallback` 确定性兜底。
+  - **群内选人**：router 只在该 `kind` 的 `<role>.md`、`<user_role>` 与 `stop` 之间选择；若未配置路由模型或置信度过低，则按 `fallback` 确定性兜底。 首轮路由失败、置信度不足或未配置模型时，只有 `fallback` 指向本组有效角色才会兜底派发。省略该字段或角色不存在时，本轮停止，原因见 `messages.reason`。显式 `--to` 仍会投递。
 - **正文**：纯 if/else 路由规则，仅在该群类型的 `<role>.md`、`<user_role>` 与 `stop` 之间流转；router 会看到本组最近 20 条消息与当前这一轮。
 
 ### 3. 编写 `groups/<kind>/roles/<角色>.md`
