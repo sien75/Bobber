@@ -1,0 +1,42 @@
+README-zh.md
+  h_3b3d4878f5c629 17,19,107,110-121
+README.md
+  h_3b3d4878f5c629 17,19,107,110-121
+cli/src/agents.ts
+  h_3b3d4878f5c629 40-42,45,97,194
+cli/src/daemon.ts
+  h_3b3d4878f5c629 6,132,319-321
+cli/src/frontend-client.ts
+  h_3b3d4878f5c629 1-2,55,57
+cli/src/hub-views.ts
+  h_3b3d4878f5c629 55-57,64
+cli/src/main.ts
+  h_3b3d4878f5c629 44,359-360,362
+cli/src/mount.ts
+  h_3b3d4878f5c629 1-114
+cli/src/tables.ts
+  h_3b3d4878f5c629 1-41
+cli/src/template.ts
+  h_3b3d4878f5c629 39-43,58
+cli/test/e2e.test.ts
+  h_3b3d4878f5c629 61-63,88-91,94-98,254
+cli/test/mount.test.ts
+  h_3b3d4878f5c629 1-24
+cli/test/tables.test.ts
+  h_3b3d4878f5c629 1-34
+skills/bobber-zh/SKILL.md
+  h_3b3d4878f5c629 8,44,107,125,130,144,148,153-164,178
+skills/bobber/SKILL.md
+  h_3b3d4878f5c629 3,8,44,120,125,128,138,140-151,154-155,162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "ae7fcfa4e756bedd8fd12c23a98477074666262c",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
