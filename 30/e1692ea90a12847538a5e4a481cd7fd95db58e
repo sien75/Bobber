@@ -1,0 +1,60 @@
+README-zh.md
+  h_3b3d4878f5c629 107,120-142
+README.md
+  h_3b3d4878f5c629 107,120-142
+cli/src/acp.ts
+  h_3b3d4878f5c629 51,78,83-108,136,140,168,249-250
+cli/src/agents.ts
+  h_3b3d4878f5c629 3,21-31,140-141,165,175,184,193,203-225,230-233,255-260,262,269-271,274,282-283,285,358
+cli/src/browser/chat.js
+  h_3b3d4878f5c629 1-163
+cli/src/daemon.ts
+  h_3b3d4878f5c629 27,143,145,200,382-383
+cli/src/db.ts
+  h_3b3d4878f5c629 27-29,52,391-394,414,466-468,473-479
+cli/src/engine.ts
+  h_3b3d4878f5c629 62,382,410,414,466-475,491-492,520,527,530,774,813
+cli/src/frontend-client.ts
+  h_3b3d4878f5c629 56-73,75-76
+cli/src/gateway.ts
+  h_3b3d4878f5c629 2-4,507-508
+cli/src/hub-views.ts
+  h_3b3d4878f5c629 1458,2023,2025
+cli/src/instance.ts
+  h_3b3d4878f5c629 11-17,303
+cli/src/main.ts
+  h_3b3d4878f5c629 57-59,515-519,525-526
+cli/src/triggers.ts
+  h_3b3d4878f5c629 16-17,20-26,149-150,155-156,182,186-187,197,207,222-263,274,388,405,407,413,419,421-423,444-445
+cli/src/view-assets.ts
+  h_3b3d4878f5c629 1-48
+cli/test/chat.test.js
+  h_3b3d4878f5c629 1-21
+cli/test/e2e.test.ts
+  h_3b3d4878f5c629 122-137,416-436
+cli/test/session.test.ts
+  h_3b3d4878f5c629 1-172
+cli/test/triggers.test.ts
+  h_3b3d4878f5c629 1-94
+cli/test/unit.test.ts
+  h_3b3d4878f5c629 579-580,583-586,720,2083-2092
+cli/vendor/mermaid-11.16.0/LICENSE
+  h_3b3d4878f5c629 1-21
+cli/vendor/mermaid-11.16.0/mermaid.min.js
+  h_3b3d4878f5c629 1-3587
+skills/bobber-zh/SKILL.md
+  h_3b3d4878f5c629 61,69-70,131,159-166
+skills/bobber/SKILL.md
+  h_3b3d4878f5c629 61,69-70,126,148-155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "30e1692ea90a12847538a5e4a481cd7fd95db58e",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
