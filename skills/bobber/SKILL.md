@@ -58,6 +58,7 @@ Let the daemon watch for events—never sleep or poll in a loop yourself:
 ```bash
 bobber trigger add im-stream --type stream --command "./scripts/listen-im.sh"
 bobber trigger add new-pr --type interval --every 5m --command "./scripts/check-new-pr.sh"
+bobber trigger add daily-review --type interval --every 24h --check-every 1h --group inbox --to reviewer --text "Review new items"
 bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly check"
 bobber trigger add deploy --type webhook --path deploy
 bobber trigger add data-watch --type watch --path ./data
@@ -65,6 +66,8 @@ bobber trigger rm <name>
 bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
+- With `--check-every`, the daemon checks on registration, startup, reload and each polling tick without calling a model. The first run is due immediately. After that, `--every` measures time from `triggers.last_success_at`. Missed periods produce one run. Pending work blocks duplicates and failures retry at the next check. Without `--check-every`, the first tick still waits for `--every`.
+- For `interval`, choose either `--text` or `--command`. A checked command that exits successfully with no event counts as complete. When a message is emitted, success requires a completed agent turn. Start a failed task reply with `[error]` to request a retry. Any trigger can use `--group <id> --to <role>` for one direct turn in an existing active group, bypassing the router.
 - **`stream` / `interval` / webhook `summary + content` protocol**: each non-empty line on `stdout` fires one event. For multi-line event text or an explicit human-readable summary, emit a single-line JSON string literal (`"line1\nline2"`) or an envelope (`{"event": "line1\nline2", "summary": "short human-readable summary"}` or `{"content": "...", "summary": "..."}`). Standard NDJSON objects with other keys (like `dws event -f ndjson`) are passed through as raw text.
 
 ### Inspect or hand off to another instance
@@ -120,6 +123,7 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 - **Blueprint (static, shareable)**: `README.md`, `groups/<kind>/router.md`, `groups/<kind>/roles/<role>.md`, `groups/<kind>/views/index.html`, generic `scripts/`, and sanitized `knowledge.example/`.
 - **Instance (`~/.bobber/instances/<name>/`)**: fixed 4-part top-level layout — `config.json`, `knowledge/` (`$BOBBER_KNOWLEDGE_DIR`, internal subfolders decided freely by the blueprint), `workspace/` (`$BOBBER_WORKSPACE_DIR`, default agent `cwd`, internal subfolders decided freely by the blueprint), and `storage/` (`bobber.sqlite`, `daemon.pid`, `state/` → `$BOBBER_STATE_DIR`, `logs/`, and lazy `files/`). Never put secrets into `knowledge/` (which is read-only exposed to the frontend) or into the blueprint; keep credentials in `storage/state/` or `~/.bobber/.env`.
 - **`config.json` overrides**: `agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }` overrides `agentDefaults` (explicit `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`). After editing, run `bobber reload <name>` (idle agents restart automatically with the new config; no `retire` needed).
+- **Session rotation**: `maxSessionTurns` defaults to `0` (unlimited). Set `agentProfiles.<role>.maxSessionTurns` to override it, including `0`. The agent’s `acp_session_id` and `acp_session_turns` in `agents` survive restarts. Recovery requires harness support and retained history. Rotation, retirement or changes to the bootstrap or runner prevent reuse.
 
 ### 1. Align Architecture Before Writing Files
 `bobber init <dir>` drops the starter template files (`README.md`, `inbox/views/index.html`, `groups/default/router.md`, `groups/default/roles/worker.md`, `groups/default/tables/results.sql`, `groups/default/views/index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
@@ -140,6 +144,14 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 - **Body**: instructions + table names + read-before-write (`SELECT` active rows before `INSERT`/`UPDATE`), `bobber file put` for large/binary files, `bobber emit --instance <target>` for forwarding.
 
 ### 4. Build `groups/<kind>/views/index.html` Safely
+
+**Required for blueprint views**
+
+- Use only HTML files in `inbox/views/` and `groups/<kind>/views/`. Keep scripts and styles inline in the HTML that uses them. Do not create, bundle or import standalone `.js` or `.mjs` files in a blueprint.
+- Split complex pages into focused HTML views. For example, `index.html` can embed `graph.html` with `await bobber.mount("./graph.html", "#canvas")`. The mounted file owns its markup, styles and behavior. Use an inline classic `<script>` in mounted views.
+- Keep data formats simple. Store only necessary fields, reuse existing IDs and derive display values when rendering. Avoid redundant fields and unnecessary nesting.
+
+Bobber provides the shared browser code. Hub chat formats incoming messages and meeting notes automatically. In a view, use `const chat = await bobber.chat()` to parse rows with `chat.messagesFor(row)` and render links and image previews with `chat.renderBody(text)`. Use `const mermaid = await bobber.mermaid()` to load the bundled diagram renderer locally on demand.
 
 Keep one `router.md` per group kind. Put roles in `roles/*.md`, app tables in `tables/*.sql`, and views in `views/*.html`. Startup and reload apply schemas in kind and filename order in the instance's shared SQLite database. Use one file per table with `CREATE TABLE IF NOT EXISTS` and optional `CREATE INDEX IF NOT EXISTS`. Errors roll back the batch. Existing schemas are never migrated automatically. Missing `roles/` and `views/index.html` fall back independently to the legacy role directory and entry page.
 

@@ -104,7 +104,7 @@ EOF
 
 在 `groups/<kind>/router.md` 的文件头中设置 `default_folder: Reviews`，可以按类型为新组指定默认文件夹。在首页选择该类型建组或运行 `bobber group create "<标题>" --kind <kind>` 时，Bobber 会复用同名文件夹，缺失时自动创建。手动指定的文件夹优先，已有组的位置保持不变。
 
-如需自定义群聊收到的消息，在蓝图根目录添加可信的浏览器模块 `chat-format.js`，导出 `formatChatMessage(message)`。返回由 `{ name, ts, body }` 组成的数组，正文可以是文本或 DOM 节点。返回 `null` 时沿用默认展示。该模块在实例运行时由浏览器加载，保留数据库里的消息原文。
+蓝图视图只用 HTML 文件，页面专属脚本和样式写在 HTML 内。Bobber 提供通用前端功能，群聊会自动格式化收到的消息和听记。在视图中用 `const chat = await bobber.chat()` 获取消息工具，调用 `chat.messagesFor(row)` 解析记录，用 `chat.renderBody(text)` 渲染链接和图片预览。需要流程图时用 `const mermaid = await bobber.mermaid()` 按需加载本地渲染库。
 
 ---
 
@@ -116,6 +116,29 @@ EOF
 2. **事件进入实例 daemon**：支持 5 种触发器（`stream`、`interval`、`cron`、`webhook`、`watch`）以及跨实例 `bobber emit`。
 3. **按群类型隔离路由**：每个群按 `kind` 匹配对应 `groups/<kind>/router.md`，仅在该群类型的角色间流转；拿不准或未配路由模型时按 `fallback` 兜底，本轮结束于 `stop` 或 `user`。 首轮路由失败、置信度不足或未配置模型时，只有 `fallback` 指向本组有效角色才会兜底派发。省略该字段或角色不存在时，本轮停止，原因见 `messages.reason`。显式 `--to` 仍会投递。
 4. **现成 Agent 干活**：daemon 通过 ACP 调用 `agy acp` / `opencode acp`。蓝图目录保持静态（可附带 `knowledge.example/`），每个实例在 `~/.bobber/instances/<name>/` 下固定为干净的 4 项（`config.json`、`knowledge/` 长期记忆、`workspace/` 短期会话工作区，以及收纳 SQLite、`daemon.pid`、`state/`、`logs/`、`files/` 的 `storage/`），蓝图目录下的 `views/index.html` 通过注入的 `window.bobber` 实时读取展示。
+
+### 按上次成功时间调度
+
+```sh
+bobber trigger add daily-review --type interval --every 24h --check-every 1h --group inbox --to reviewer --text "复盘新条目"
+```
+
+配置 `--check-every` 后，守护进程在注册、启动、重载时立即检查，此后按指定周期检查。检查本身不调用模型。首次立即执行，以后从 `triggers.last_success_at` 起算 `--every`。错过多次只补一次，执行中不重入，失败后下次检查重试。未配置时仍等待一个 `--every` 周期才首次触发。
+
+`interval` 在 `--text` 和 `--command` 中二选一。启用检查时，命令成功退出且没有事件就算完成。有消息时等待角色执行完成，任务失败的回复以 `[error]` 开头供下次重试。所有触发器都可以用 `--group <id> --to <role>` 直达已有未归档组的角色，跳过 Router，只执行一轮。
+
+### ACP 会话
+
+实例 `config.json` 中的 `maxSessionTurns` 默认为 `0`，即不按轮数切换会话。角色可单独覆盖，包括显式设为 `0`。把以下配置合并到原有配置中，就只有分拣员每完成 40 轮才切换一次会话。
+
+```json
+{
+  "maxSessionTurns": 0,
+  "agentProfiles": { "classifier": { "maxSessionTurns": 40 } }
+}
+```
+
+修改后执行 `bobber reload <name>`。Bobber 在 SQLite 中按 Agent 保存会话 ID 和已完成轮数。重启后首次接到任务时，按执行器支持的能力尝试 `session/resume` 或 `session/load`。对话内容由执行器保存。会话不可恢复、轮数达到上限，或角色指令、注入的上下文、执行器配置发生变化时，Bobber 会用当前指令新建会话。Agent 退役时清除会话引用。路由的 `max_turns` 独立限制单次任务的派发轮数。
 
 ## 群目录与视图复用
 

@@ -59,7 +59,7 @@ export const defaultModel: ModelFn = async (role, system, input) => {
   return res.content;
 };
 
-type QueuedMessage = { id: number; role?: string; routeAfter?: boolean };
+type QueuedMessage = { id: number; role?: string; routeAfter?: boolean; onComplete?: (success: boolean) => void };
 
 export class Engine {
   private groupDebounceMs = 0;
@@ -379,7 +379,7 @@ export class Engine {
   /**
    * An event (trigger / user / external). Returns the recorded message id; processing continues in the background.
    */
-  emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null; to?: string; routeAfter?: boolean } = {}): number {
+  emit(from: string, content: string, opts: { groupId?: string | null; summary?: string | null; to?: string; routeAfter?: boolean; onComplete?: (success: boolean) => void } = {}): number {
     const role = opts.to;
     if (opts.routeAfter !== undefined && typeof opts.routeAfter !== "boolean") throw new Error("routeAfter must be a boolean");
     if (opts.routeAfter && !role) throw new Error("--route-after requires --to");
@@ -407,11 +407,11 @@ export class Engine {
     const id = this.record({ from, to: "router", content: storedContent, summary, group_id: groupId });
     // run_id equals the inbound message id; every hop in this dispatch shares it.
     this.db.run(`UPDATE messages SET run_id = ? WHERE id = ?`, [id, id]);
-    this.enqueueGroupMessage(groupId, { id, role, routeAfter: opts.routeAfter });
+    this.enqueueGroupMessage(groupId, { id, role, routeAfter: opts.routeAfter, onComplete: opts.onComplete });
     return id;
   }
 
-  private checkDirectRole(groupId: string, role: string) {
+  checkDirectRole(groupId: string, role: string) {
     if (!this.db.query("SELECT 1 FROM groups WHERE id = ? AND archived = 0").get(groupId)) {
       throw new Error(`unknown or archived group: ${groupId}`);
     }
@@ -463,7 +463,16 @@ export class Engine {
     }
 
     this.run(runId, groupId, role, batch[0]!.routeAfter)
-      .catch((e) => this.log(`dispatch run crashed (msg ${runId}): ${(e as Error).stack ?? e}`))
+      .catch((e) => {
+        this.log(`dispatch run crashed (msg ${runId}): ${(e as Error).stack ?? e}`);
+        return false;
+      })
+      .then((success) => {
+        for (const item of batch) {
+          try { item.onComplete?.(success); }
+          catch (e) { this.log(`completion failed (msg ${item.id}): ${e}`); }
+        }
+      })
       .finally(() => {
         this.groupActive.delete(groupId);
         const pending = this.groupPending.get(groupId);
@@ -479,7 +488,8 @@ export class Engine {
       });
   }
 
-  private async run(runId: number, groupId: string, role?: string, routeAfter = false): Promise<void> {
+  private async run(runId: number, groupId: string, role?: string, routeAfter = false): Promise<boolean> {
+    let success = true;
     // Loop: route → execute → if dispatched to an agent, wait for its reply and route again.
     for (let hop = 1; ; hop++) {
       const sawActiveKeys = new Set(this.agents.list().map((a) => `${a.profile}::${a.group_id ?? ""}`));
@@ -507,17 +517,17 @@ export class Engine {
             }
           : await this.callGroupRouter(hop, runId, groupId, groupSpec, profiles));
       const res = await this.execute(d, runId, sawActiveKeys, groupId, kind, profiles);
-      if (!res.agent) return; // stop
+      if (!res.agent) return success && hop > 1 && hop <= maxHops && (d.to === "stop" || d.to === "user");
       const { msg: turnMsg, excludeBeforeId } = this.buildTurnInbound(runId, hop, Boolean(groupSpec));
       const groupUserRole = groupSpec ? (groupSpec.userRole?.trim() || "user") : undefined;
       const unread = groupSpec && !direct
         ? this.unreadGroupMessages(groupId, res.agent, excludeBeforeId, groupUserRole!)
         : undefined;
       const promptText = routerDispatchPrompt(runId, turnMsg, groupId, groupUserRole, unread);
-      await this.dispatch(res.agent, promptText, runId, groupId, hop);
+      if (!await this.dispatch(res.agent, promptText, runId, groupId, hop)) success = false;
       if (role && !routeAfter) {
         this.record({ from: "router", to: "stop", content: "", reason: "direct turn finished", run_id: runId, group_id: groupId });
-        return;
+        return success;
       }
     }
   }
@@ -761,7 +771,7 @@ export class Engine {
 
   private async dispatch(agent: string, message: string, runId: number, groupId: string | null, hop: number) {
     let reply: string;
-    let meta: { usage: TokenUsage | null; model?: string; profile: string; cmd?: string; latencyMs: number; promptText: string } | null = null;
+    let meta: Awaited<ReturnType<AgentManager["promptWithMeta"]>> | null = null;
     const t0 = Date.now();
     try {
       if (this.agents.prompt === AgentManager.prototype.prompt && typeof this.agents.promptWithMeta === "function") {
@@ -800,6 +810,7 @@ export class Engine {
       fallbackOutput: reply,
       latencyMs: meta?.latencyMs ?? Date.now() - t0,
     });
+    return (!meta?.stopReason || meta.stopReason === "end_turn") && !reply.trimStart().startsWith("[error]");
   }
 }
 

@@ -1,6 +1,7 @@
 // Unified Bobber HTTP + WebSocket gateway on port 7500+ routing /hub, /group/<name>/<gid>, and /instance/<name>/.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, join, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { viewAsset } from "./view-assets.ts";
 import {
   archiveGroup,
   createFolder,
@@ -164,30 +165,6 @@ export const MONITOR_MD_JS = String.raw`
       return html.join("");
     }
 `;
-
-const imageTypes = new Map([
-  [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
-  [".webp", "image/webp"], [".gif", "image/gif"],
-]);
-
-// Only raster attachments in this instance's media cache are available to views.
-function cachedImage(name: string, relative: string): Response {
-  const missing = () => new Response("not found", { status: 404 });
-  try {
-    const parts = decodeURIComponent(relative).split("/");
-    if (parts.some(p => !p || p.startsWith(".") || p.includes("\\"))) return missing();
-    const root = join(realpathSync(paths(name).stateDir), "media");
-    const path = realpathSync(join(root, ...parts));
-    const type = imageTypes.get(extname(path).toLowerCase());
-    if (!type || !path.startsWith(root + sep) || !statSync(path).isFile()) return missing();
-    return new Response(Bun.file(path), { headers: {
-      "content-type": type, "x-content-type-options": "nosniff",
-      "cross-origin-resource-policy": "same-origin", "cache-control": "private, no-store",
-    } });
-  } catch {
-    return missing();
-  }
-}
 
 function isAddrInUse(err: unknown): boolean {
   const e = err as { code?: string; message?: string };
@@ -527,11 +504,8 @@ export async function runGateway(opts: { port?: number } = {}) {
           if (rest === "/" && req.method === "GET" && inboxEntry(cfg.blueprint)) {
             return Response.redirect(`/hub?instance=${encodeURIComponent(name)}`, 302);
           }
-          const mediaPrefix = "/__bobber/media/";
-          if (rest.startsWith(mediaPrefix)) {
-            if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
-            return cachedImage(name, rest.slice(mediaPrefix.length));
-          }
+          const asset = viewAsset(name, rest, req.method);
+          if (asset) return asset;
           const isWs = rest === "/__bobber/ws" || req.headers.get("upgrade")?.toLowerCase() === "websocket";
           if (isWs) {
             const targetUrl = `ws://127.0.0.1:${cfg.port}${rest}${url.search}`;

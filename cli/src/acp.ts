@@ -48,7 +48,7 @@ export class AcpAgent {
     }
   }
 
-  async start(): Promise<void> {
+  async start(savedId?: string): Promise<{ sessionId: string; restored: boolean }> {
     this.logLine(`starting: ${this.opts.cmd} (cwd=${this.opts.cwd})`);
     const proc = spawn("sh", ["-c", this.opts.cmd], {
       cwd: this.opts.cwd,
@@ -75,15 +75,37 @@ export class AcpAgent {
     const rl = createInterface({ input: proc.stdout! });
     rl.on("line", (line) => this.onLine(line));
 
-    await this.request("initialize", {
+    const init = await this.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: "bobber", version: VERSION },
     });
-    const res = await this.request("session/new", { cwd: this.opts.cwd, mcpServers: [] });
-    this.sessionId = res?.sessionId;
-    if (!this.sessionId) throw new Error("session/new returned no sessionId");
-    this.logLine(`session: ${this.sessionId}`);
+    const params = { cwd: this.opts.cwd, mcpServers: [] };
+    const caps = init?.agentCapabilities;
+    if (savedId) {
+      const methods: string[] = [];
+      if (caps?.sessionCapabilities?.resume) methods.push("session/resume");
+      if (caps?.loadSession) methods.push("session/load");
+      for (const method of methods) {
+        try {
+          await this.request(method, { ...params, sessionId: savedId }, undefined, { resetOnActivity: true });
+          this.sessionId = savedId;
+          this.logLine(`session restored via ${method}`);
+          break;
+        } catch (e) {
+          if (!this.alive) throw e;
+          this.logLine(`warning: ${method} failed: ${(e as Error).message}`);
+        }
+      }
+      if (!this.sessionId) this.logLine("session unavailable, starting a new session");
+    }
+    const restored = !!this.sessionId;
+    if (!restored) {
+      const res = await this.request("session/new", params);
+      if (typeof res?.sessionId !== "string" || !res.sessionId) throw new Error("session/new returned no sessionId");
+      this.sessionId = res.sessionId;
+      this.logLine(`session: ${this.sessionId}`);
+    }
     if (this.opts.model) {
       try {
         await this.request("session/set_model", { sessionId: this.sessionId, modelId: this.opts.model });
@@ -111,10 +133,11 @@ export class AcpAgent {
         }
       }
     }
+    return { sessionId: this.sessionId!, restored };
   }
 
   /** Send one prompt turn; resolves with reply text and any ACP-reported token usage. */
-  async promptWithMeta(text: string): Promise<{ reply: string; usage: TokenUsage | null; model?: string; latencyMs: number }> {
+  async promptWithMeta(text: string): Promise<{ reply: string; usage: TokenUsage | null; model?: string; latencyMs: number; stopReason?: string }> {
     if (!this.sessionId) throw new Error("agent not started");
     this.buffer = "";
     this.finalBuffer = "";
@@ -142,7 +165,7 @@ export class AcpAgent {
     const resUsage = normalizeUsage(res?.usage ?? res?._meta?.usage, this.opts.model, "acp");
     const usage = resUsage ?? this.turnUsage;
     this.logLine(`<<< reply (${reply.length} chars, stopReason=${res?.stopReason}${usage ? `, tokens=${usage.totalTokens}` : ""})`);
-    return { reply, usage, model: usage?.model ?? this.opts.model, latencyMs: Date.now() - startedAt };
+    return { reply, usage, model: usage?.model ?? this.opts.model, latencyMs: Date.now() - startedAt, stopReason: res?.stopReason };
   }
 
   /** Send one prompt turn; resolves with the agent's full text reply. */
@@ -223,6 +246,8 @@ export class AcpAgent {
     // Notification
     if (msg.method === "session/update") {
       this.touchPending();
+      // session/load can replay an entire transcript before returning.
+      if (!this.sessionId || (msg.params?.sessionId && msg.params.sessionId !== this.sessionId)) return;
       const u = msg.params?.update;
       if (u?.sessionUpdate === "tool_call" || u?.sessionUpdate === "tool_call_update") {
         this.finalBuffer = "";

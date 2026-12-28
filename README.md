@@ -104,7 +104,7 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 
 Set `default_folder: Reviews` in the frontmatter of `groups/<kind>/router.md` to group new work by kind. When you select that kind in the hub or use `bobber group create "<title>" --kind <kind>`, Bobber reuses the named folder or creates it if missing. An explicit folder takes precedence. Existing groups keep their locations.
 
-To customize incoming messages in group chat, add a trusted browser module named `chat-format.js` at the blueprint root. Export `formatChatMessage(message)` and return an array of `{ name, ts, body }` entries, with text or a DOM node for each body. Return `null` for the standard view. The formatter runs in the browser while the instance is up and leaves stored messages unchanged.
+Keep each blueprint view in one HTML file with its own inline scripts and styles. Bobber provides the shared browser code. Hub chat formats incoming messages and meeting notes automatically. In a view, use `const chat = await bobber.chat()` to parse rows with `chat.messagesFor(row)` and render links and image previews with `chat.renderBody(text)`. Use `const mermaid = await bobber.mermaid()` to load the bundled diagram renderer locally on demand.
 
 ---
 
@@ -116,6 +116,29 @@ To customize incoming messages in group chat, add a trusted browser module named
 2. **Events enter the daemon instance**: triggers (`stream`, `interval`, `cron`, `webhook`, `watch`) or cross-instance `bobber emit`.
 3. **Group-isolated routing**: each group resolves its `kind` (`groups/<kind>/router.md`) and routes only among that kind's roles, with deterministic `fallback` when uncertain or unconfigured. A round ends at `stop` or `user`. If initial routing fails, lacks confidence, or has no model, only a valid group role in `fallback` receives the message. An omitted or unknown fallback ends the run. See `messages.reason` for the cause. Explicit `--to` still dispatches.
 4. **Off-the-shelf agents do the work**: the daemon invokes `agy acp` / `opencode acp` over ACP. Blueprints stay static (with optional `knowledge.example/`), while each instance in `~/.bobber/instances/<name>/` keeps a clean 4-part layout (`config.json`, `knowledge/`, `workspace/`, and `storage/` for SQLite, `daemon.pid`, `state/`, `logs/`, and `files/`), read live by your blueprint's `views/index.html` frontend via `window.bobber`.
+
+### Schedule from the last successful run
+
+```sh
+bobber trigger add daily-review --type interval --every 24h --check-every 1h --group inbox --to reviewer --text "Review new items"
+```
+
+With `--check-every`, the daemon checks on registration, startup, reload and each polling tick without calling a model. The first run is due immediately. After that, `--every` measures time from `triggers.last_success_at`. Missed periods produce one run. Pending work blocks duplicates and failures retry at the next check. Without `--check-every`, the first tick still waits for `--every`.
+
+For `interval`, choose either `--text` or `--command`. A checked command that exits successfully with no event counts as complete. When a message is emitted, success requires a completed agent turn. Start a failed task reply with `[error]` to request a retry. Any trigger can use `--group <id> --to <role>` for one direct turn in an existing active group, bypassing the router.
+
+### ACP sessions
+
+In an instance’s `config.json`, `maxSessionTurns` defaults to `0` (no turn limit). A role can override it, including with an explicit `0`. For example, merge these settings into the existing configuration to rotate only the classifier after 40 completed turns.
+
+```json
+{
+  "maxSessionTurns": 0,
+  "agentProfiles": { "classifier": { "maxSessionTurns": 40 } }
+}
+```
+
+Run `bobber reload <name>` after editing. Each agent keeps its own session ID and turn count in SQLite. On the next task after a restart, Bobber tries `session/resume` or `session/load` when supported. The harness stores the conversation. If the session is unavailable, the turn limit is reached, or the role instructions, injected context or runner settings change, Bobber starts a fresh session with the current instructions. Retiring an agent clears its saved session reference. The router’s `max_turns` limits a single run independently.
 
 ## Group directories and reusable views
 

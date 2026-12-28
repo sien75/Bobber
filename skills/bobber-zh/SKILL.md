@@ -58,6 +58,7 @@ bobber sql "INSERT INTO reviews (pr, verdict, risks) VALUES (?, ?, ?)" --params 
 ```bash
 bobber trigger add im-stream --type stream --command "./scripts/listen-im.sh"
 bobber trigger add new-pr --type interval --every 5m --command "./scripts/check-new-pr.sh"
+bobber trigger add daily-review --type interval --every 24h --check-every 1h --group inbox --to reviewer --text "复盘新条目"
 bobber trigger add nightly --type cron --expr "0 2 * * *" --text "nightly check"
 bobber trigger add deploy --type webhook --path deploy
 bobber trigger add data-watch --type watch --path ./data
@@ -65,6 +66,8 @@ bobber trigger rm <name>
 bobber sql "SELECT * FROM triggers ORDER BY name"
 ```
 
+- 配置 `--check-every` 后，守护进程在注册、启动、重载时立即检查，此后按指定周期检查。检查本身不调用模型。首次立即执行，以后从 `triggers.last_success_at` 起算 `--every`。错过多次只补一次，执行中不重入，失败后下次检查重试。未配置时仍等待一个 `--every` 周期才首次触发。
+- `interval` 在 `--text` 和 `--command` 中二选一。启用检查时，命令成功退出且没有事件就算完成。有消息时等待角色执行完成，任务失败的回复以 `[error]` 开头供下次重试。所有触发器都可以用 `--group <id> --to <role>` 直达已有未归档组的角色，跳过 Router，只执行一轮。
 - **`stream` / `interval` / webhook `summary + content` 协议**：`stdout` 每输出一行非空文本就会触发一次事件。如果事件文本包含换行或需要指定给人类看的摘要，请输出单行 JSON 字符串（`"line1\nline2"`）或信封对象（`{"event": "line1\nline2", "summary": "给人看的一句话摘要"}` 或 `{"content": "...", "summary": "..."}`）。包含其他字段的普通 NDJSON 对象（如 `dws event -f ndjson`）会原样透传。
 
 ### 查看其他实例或跨实例转发
@@ -125,6 +128,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 蓝图：`README.md`、`groups/<kind>/router.md`、`groups/<kind>/roles/<role>.md`、`groups/<kind>/views/index.html`、`scripts/`、`knowledge.example/`
 - 实例（`~/.bobber/instances/<name>/`）：外层固定 4 项 —— `config.json`、`knowledge/`（`$BOBBER_KNOWLEDGE_DIR`，内部子目录由各蓝图自由组织）、`workspace/`（`$BOBBER_WORKSPACE_DIR`，Agent 默认 `cwd`，内部子目录自由组织）、`storage/`（`bobber.sqlite`、`daemon.pid`、`state/` → `$BOBBER_STATE_DIR`、`logs/`、按需创建的 `files/`）。`knowledge/` 对前端只读开放，凭据/密钥一律放 `storage/state/` 或 `~/.bobber/.env`。
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
+- **会话轮换**：`maxSessionTurns` 默认为 `0`（不限轮数），可用 `agentProfiles.<角色>.maxSessionTurns` 覆盖，包括设为 `0`。`agents` 表中的 `acp_session_id` 和 `acp_session_turns` 在重启后保留。恢复需要执行器支持并保留历史。轮换、退役、启动指令或执行器配置变化都会阻止复用。
 
 ### 1. 动手前先对齐架构
 先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`inbox/views/index.html`、`groups/default/router.md`、`groups/default/roles/worker.md`, `groups/default/tables/results.sql`、`groups/default/views/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
@@ -151,6 +155,14 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 群聊回复可在末尾另起一行写 `[summary] <结果>；<问题>`。
 
 ### 4. 安全构建 `groups/<kind>/views/index.html`
+
+**蓝图视图必须遵守以下规则**
+
+- `inbox/views/` 和 `groups/<kind>/views/` 只放 HTML 文件。脚本和样式内联在使用它们的 HTML 中。禁止在蓝图中创建、打包或引入独立的 `.js`、`.mjs` 文件。
+- 复杂页面可以按功能拆成多个 HTML 文件。例如，`index.html` 可通过 `await bobber.mount("./graph.html", "#canvas")` 嵌入 `graph.html`。子视图自行管理结构、样式和交互，被挂载的 HTML 使用内联普通 `<script>`。
+- 数据格式保持简洁。只存必要字段，复用已有 ID，展示值在渲染时计算，避免冗余字段和不必要的嵌套。
+
+Bobber 提供通用前端功能，群聊会自动格式化收到的消息和听记。在视图中用 `const chat = await bobber.chat()` 获取消息工具，调用 `chat.messagesFor(row)` 解析记录，用 `chat.renderBody(text)` 渲染链接和图片预览。需要流程图时用 `const mermaid = await bobber.mermaid()` 按需加载本地渲染库。
 
 每个群类型保留一个 `router.md`。角色、业务表和视图分别放入 `roles/*.md`、`tables/*.sql`、`views/*.html`。启动和重载时，在同一实例的 SQLite 库内按群类型和文件名顺序执行建表脚本。每张表一个文件，使用 `CREATE TABLE IF NOT EXISTS`，索引使用 `CREATE INDEX IF NOT EXISTS`。脚本失败则整批回滚，已有表不会自动迁移。没有 `roles/` 或 `views/index.html` 时分别回退到原来的角色目录或入口。
 

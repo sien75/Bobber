@@ -24,6 +24,9 @@ export interface AgentRow {
   last_active_at: string;
   group_id: string | null;
   model: string | null;
+  acp_session_id: string | null;
+  acp_session_key: string | null;
+  acp_session_turns: number;
 }
 
 export interface MessageRow {
@@ -46,6 +49,7 @@ export interface TriggerRow {
   created_by: string;
   enabled: number;
   last_fired_at: string | null;
+  last_success_at: string | null;
   group_id: string | null;
 }
 
@@ -384,7 +388,10 @@ export function openDb(path: string): Database {
       created_at TEXT NOT NULL,
       last_active_at TEXT NOT NULL,
       group_id TEXT,
-      model TEXT
+      model TEXT,
+      acp_session_id TEXT,
+      acp_session_key TEXT,
+      acp_session_turns INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -404,6 +411,7 @@ export function openDb(path: string): Database {
       created_by TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       last_fired_at TEXT,
+      last_success_at TEXT,
       group_id TEXT
     );
     CREATE TABLE IF NOT EXISTS groups (
@@ -455,9 +463,19 @@ export function openDb(path: string): Database {
     db.exec(`ALTER TABLE messages ADD COLUMN run_id INTEGER`);
   }
   for (const t of ["agents", "messages", "triggers"]) ensureGroupId(t);
+  if (!(db.query("PRAGMA table_info(triggers)").all() as { name: string }[]).some(c => c.name === "last_success_at")) {
+    db.exec("ALTER TABLE triggers ADD COLUMN last_success_at TEXT");
+  }
   const agentCols = db.query(`PRAGMA table_info(agents)`).all() as { name: string }[];
   if (!agentCols.some((c) => c.name === "model")) {
     db.exec(`ALTER TABLE agents ADD COLUMN model TEXT`);
+  }
+  for (const [name, type] of Object.entries({
+    acp_session_id: "TEXT",
+    acp_session_key: "TEXT",
+    acp_session_turns: "INTEGER NOT NULL DEFAULT 0",
+  })) {
+    if (!agentCols.some((c) => c.name === name)) db.exec(`ALTER TABLE agents ADD COLUMN ${name} ${type}`);
   }
   const groupCols = db.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
   if (!groupCols.some((c) => c.name === "folder_id")) {

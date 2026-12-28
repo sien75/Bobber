@@ -53,7 +53,27 @@ export const CLIENT_JS = `(() => {
   const embedded = qs.get("embed") === "1" || (function () { try { return window.self !== window.top; } catch { return true; } })();
 
   ${MOUNT_JS}
+  // Mermaid ships as a classic browser script. Share one lazy load per document.
+  let mermaidPromise;
+  function mermaid() {
+    if (!mermaidPromise) {
+      mermaidPromise = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = basePath + "/__bobber/mermaid.js";
+        script.onload = () => window.mermaid ? resolve(window.mermaid) : reject(Error("Mermaid unavailable"));
+        script.onerror = () => reject(Error("Could not load Mermaid"));
+        document.head.append(script);
+      }).catch(error => {
+        mermaidPromise = null;
+        throw error;
+      });
+    }
+    return mermaidPromise;
+  }
+
   window.bobber = {
+    chat: () => import(basePath + "/__bobber/chat.js"),
+    mermaid,
     mount: (path, target) => mount(location.href, document, [], path, target),
     ready,
     /** Group ID from ?group= query parameter, or null. */

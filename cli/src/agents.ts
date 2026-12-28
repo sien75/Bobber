@@ -1,5 +1,6 @@
 // Agent lifecycle: rows in the `agents` table, ACP processes started lazily, one prompt at a time per agent.
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
@@ -16,6 +17,17 @@ import {
 } from "./instance.ts";
 import type { TokenUsage } from "./llm.ts";
 import { agentBootstrap, type Profile } from "./prompts.ts";
+
+type AgentReply = {
+  reply: string;
+  usage: TokenUsage | null;
+  model?: string;
+  profile: string;
+  cmd: string;
+  latencyMs: number;
+  promptText: string;
+  stopReason?: string;
+};
 
 function loadProfilesFromDir(dir: string, kind: string): Profile[] {
   if (!existsSync(dir)) return [];
@@ -48,9 +60,6 @@ export function loadProfiles(blueprintDir: string, kind?: string): Profile[] {
 
 export class AgentManager {
   private procs = new Map<string, AcpAgent>();
-  private procProfileText = new Map<string, string>();
-  private procConfigKey = new Map<string, string>();
-  private procTurns = new Map<string, number>();
   private queues = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -128,7 +137,8 @@ export class AgentManager {
     if (!row) throw new Error(`unknown agent: ${name}`);
     this.stopProc(name);
     if (row.status !== "retired") {
-      this.db.run(`UPDATE agents SET status = 'retired' WHERE name = ?`, [name]);
+      this.db.run(`UPDATE agents SET status = 'retired', acp_session_id = NULL,
+        acp_session_key = NULL, acp_session_turns = 0 WHERE name = ?`, [name]);
       this.onChange("agents");
     }
   }
@@ -152,7 +162,7 @@ export class AgentManager {
   promptWithMeta(
     name: string,
     message: string,
-  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
+  ): Promise<AgentReply> {
     const prev = this.queues.get(name) ?? Promise.resolve();
     const run = prev.catch(() => {}).then(() => this.runPrompt(name, message));
     this.queues.set(name, run);
@@ -162,7 +172,7 @@ export class AgentManager {
   private async runPrompt(
     name: string,
     message: string,
-  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
+  ): Promise<AgentReply> {
     this.markBusy(name, true);
     try {
       return await this.runPromptInner(name, message);
@@ -171,19 +181,7 @@ export class AgentManager {
     }
   }
 
-  private resolveProfileContext(profile: Profile, groupTag?: string): { instanceContext: string; key: string } {
-    const instPaths = paths(this.instance);
-    const instanceContext = readKnowledgeContextFiles(instPaths.knowledgeDir, profile.contextFiles ?? []);
-    const key = [profile.text, instanceContext, groupTag ?? ""].filter(Boolean).join("\n\0");
-    return { instanceContext, key };
-  }
-
-  private async runPromptInner(
-    name: string,
-    message: string,
-  ): Promise<{ reply: string; usage: TokenUsage | null; model?: string; profile: string; cmd: string; latencyMs: number; promptText: string }> {
-    const row = this.get(name);
-    if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
+  private sessionSpec(row: AgentRow) {
     const bp = this.cfg().blueprint;
     const kind = row.group_id
       ? resolveGroupKindForId(bp, row.group_id, getGroupKind(this.db, row.group_id))
@@ -192,12 +190,8 @@ export class AgentManager {
     const profile =
       kindProfiles.find((p) => p.name === row.profile) ??
       this.profiles().find((p) => p.name === row.profile);
-    if (!profile) throw new Error(`profile file missing: ${groupKindPath(bp, kind || "<kind>")}/roles/${row.profile}.md`);
-    let proc = this.procs.get(name);
+    if (!profile) return null;
     const rt = this.resolveRuntime(row.profile);
-    const nextCfgKey = this.configKey(rt);
-    if (this.syncRowConfig(row, rt)) this.onChange("agents");
-    const instPaths = paths(this.instance);
     const groupSpec = kind ? readGroupKindRouter(bp, kind) : null;
     const isGroupChat = !!row.group_id && !!groupSpec;
     const userRole = groupSpec?.userRole?.trim() || "user";
@@ -206,21 +200,37 @@ export class AgentManager {
           .filter((p) => p.name !== row.profile)
           .map((p) => ({ name: p.name, brief: p.brief }))
       : [];
-    const groupTag = isGroupChat ? `group:${kind}:${userRole}:${teammates.map((t) => t.name).join(",")}` : "";
-    const { instanceContext, key: effectiveProfileText } = this.resolveProfileContext(profile, groupTag);
-    const maxTurns = this.cfg().maxSessionTurns ?? 0;
-    if (
-      proc &&
-      proc.alive &&
-      (this.procProfileText.get(name) !== effectiveProfileText ||
-        this.procConfigKey.get(name) !== nextCfgKey ||
-        (maxTurns > 0 && (this.procTurns.get(name) ?? 0) >= maxTurns))
-    ) {
+    const context = readKnowledgeContextFiles(paths(this.instance).knowledgeDir, profile.contextFiles ?? []);
+    const bootstrap = agentBootstrap(row.name, profile.text, context || undefined, isGroupChat ? { teammates, userRole } : null);
+    // Match the actual bootstrap on both reload and dispatch. Keep its contents out of SQLite.
+    const key = createHash("sha256").update(JSON.stringify([
+      this.instance, row.group_id, kind, row.profile, bootstrap, this.configKey(rt),
+    ])).digest("hex");
+    const maxTurns = this.cfg().agentProfiles?.[row.profile]?.maxSessionTurns ?? this.cfg().maxSessionTurns ?? 0;
+    const reusable = row.acp_session_key === key && !(maxTurns > 0 && row.acp_session_turns >= maxTurns);
+    return { rt, bootstrap, key, savedId: reusable ? row.acp_session_id : null };
+  }
+
+  private async runPromptInner(
+    name: string,
+    message: string,
+  ): Promise<AgentReply> {
+    const row = this.get(name);
+    if (!row || row.status !== "active") throw new Error(`agent not active: ${name}`);
+    const spec = this.sessionSpec(row);
+    if (!spec) throw new Error(`profile file missing: roles/${row.profile}.md`);
+    const { rt, bootstrap, key, savedId } = spec;
+    if (this.syncRowConfig(row, rt)) this.onChange("agents");
+    let proc = this.procs.get(name);
+    if (proc && (!proc.alive || !savedId)) {
       this.stopProc(name);
       proc = undefined;
     }
     let text = message;
-    if (!proc || !proc.alive) {
+    let sessionId = savedId;
+    let turns = row.acp_session_turns;
+    if (!proc) {
+      const instPaths = paths(this.instance);
       mkdirSync(instPaths.knowledgeDir, { recursive: true });
       mkdirSync(instPaths.workspaceDir, { recursive: true });
       mkdirSync(instPaths.stateDir, { recursive: true });
@@ -241,27 +251,27 @@ export class AgentManager {
         logFile: this.logFor(name),
       });
       this.procs.set(name, proc);
-      this.procProfileText.set(name, effectiveProfileText);
-      this.procConfigKey.set(name, nextCfgKey);
-      this.procTurns.set(name, 0);
       try {
-        await proc.start();
+        const session = await proc.start(savedId ?? undefined);
+        sessionId = session.sessionId;
+        if (!session.restored) {
+          turns = 0;
+          text = `${bootstrap}\n\n# Task\n${message}`;
+        }
       } catch (e) {
-        proc.stop();
-        this.procs.delete(name);
-        this.procProfileText.delete(name);
-        this.procConfigKey.delete(name);
-        this.procTurns.delete(name);
+        this.stopProc(name);
         throw e;
       }
-      // ACP has no system prompt; the bootstrap goes in front of the first prompt of each session.
-      text = `${agentBootstrap(name, profile.text, instanceContext || undefined, isGroupChat ? { teammates, userRole } : null)}\n\n# Task\n${message}`;
     }
     this.touch(name);
     try {
       const res = await proc.promptWithMeta(text);
+      // A new session is safe to restore only after its bootstrap prompt succeeded.
+      this.db.run(`UPDATE agents SET acp_session_id = ?, acp_session_key = ?, acp_session_turns = ?,
+        last_active_at = ? WHERE name = ? AND status = 'active'`, [sessionId, key, turns + 1, now(), name]);
       return {
         reply: res.reply,
+        stopReason: res.stopReason,
         usage: res.usage,
         model: res.model ?? (rt.model || undefined),
         profile: row.profile,
@@ -269,9 +279,10 @@ export class AgentManager {
         latencyMs: res.latencyMs,
         promptText: text,
       };
-    } finally {
-      if (proc.alive) this.procTurns.set(name, (this.procTurns.get(name) ?? 0) + 1);
+    } catch (e) {
+      this.stopProc(name);
       this.touch(name);
+      throw e;
     }
   }
 
@@ -340,14 +351,11 @@ export class AgentManager {
     }
     if (dbChanged) this.onChange("agents");
 
-    const byName = new Map(this.profiles().map((p) => [p.name, this.resolveProfileContext(p).key]));
     const refreshed: string[] = [];
     for (const name of [...this.procs.keys()]) {
       if (this.isBusy(name)) continue;
       const row = this.get(name);
-      const nextText = row ? byName.get(row.profile) : undefined;
-      const nextCfgKey = row ? this.configKey(this.resolveRuntime(row.profile)) : undefined;
-      if (nextText === undefined || this.procProfileText.get(name) !== nextText || !row || this.procConfigKey.get(name) !== nextCfgKey) {
+      if (!row || !this.sessionSpec(row)?.savedId) {
         this.stopProc(name);
         refreshed.push(name);
       }
@@ -357,9 +365,6 @@ export class AgentManager {
 
   private stopProc(name: string): number | null {
     const p = this.procs.get(name);
-    this.procProfileText.delete(name);
-    this.procConfigKey.delete(name);
-    this.procTurns.delete(name);
     if (!p) return null;
     const pid = p.stop();
     this.procs.delete(name);

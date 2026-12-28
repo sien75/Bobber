@@ -24,6 +24,7 @@ import {
   setGroupTitle,
 } from "./db.ts";
 import { defaultModel, Engine, type ModelFn } from "./engine.ts";
+import { viewAsset } from "./view-assets.ts";
 import { CLIENT_JS } from "./frontend-client.ts";
 import { listInstances, loadEnvFile, parseDuration, paths, readConfig, waitProcessGroupsDead, writeConfig, type InstanceConfig } from "./instance.ts";
 import { readGateway } from "./gateway.ts";
@@ -139,9 +140,9 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
   const triggers = new TriggerRunner(
     db,
     () => cfg.blueprint,
-    (tname, text, groupId, summary) => {
+    (tname, text, groupId, summary, to, onComplete) => {
       log(`trigger ${tname} fired${groupId ? ` (group=${groupId})` : ""}`);
-      engine.emit(`trigger:${tname}`, text, { groupId, summary });
+      engine.emit(`trigger:${tname}`, text, { groupId, summary, to, onComplete });
     },
     log,
     { instance: name, triggerLog: (t) => p.triggerLog(t) },
@@ -196,6 +197,7 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
       case "trigger/add": {
         const createdBy = String(body.createdBy || "user");
         const groupId = body.group ?? (createdBy.startsWith("agent:") ? agents.get(createdBy.slice(6))?.group_id ?? null : null);
+        if (body.spec?.to && groupId) engine.checkDirectRole(String(groupId).trim(), body.spec.to);
         triggers.add(String(body.name), String(body.type), body.spec, createdBy, groupId);
         broadcast(["triggers"]);
         return json({ ok: true });
@@ -377,6 +379,8 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
               if (srv.upgrade(req)) return undefined as any;
               return new Response("upgrade failed", { status: 400 });
             }
+            const asset = viewAsset(name, pathname, req.method);
+            if (asset) return asset;
             if (pathname === "/__bobber/client.js")
               return new Response(CLIENT_JS, { headers: { "content-type": MIME[".js"]!, "cache-control": "no-store" } });
             if (pathname.startsWith("/__bobber/api/")) return await api(pathname.slice("/__bobber/api/".length), req);

@@ -119,6 +119,22 @@ test("init ships an editable Hub inbox with Bobber APIs and no extra inbound gro
   expect(html).toContain("dataset.bobberGroup");
 });
 
+test("the plain starter gets shared chat and offline diagrams via either endpoint", async () => {
+  const base = JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl;
+  for (const root of [base, `http://127.0.0.1:${port}/`]) {
+    const asset = (path: string) => fetch(new URL("__bobber/" + path, root));
+    const client = await (await asset("client.js")).text();
+    expect(client).toContain("/__bobber/chat.js");
+    expect(client).toContain("/__bobber/mermaid.js");
+    const chat = await asset("chat.js");
+    expect(chat.status).toBe(200);
+    expect(await chat.text()).toContain("export function messagesFor");
+    const mermaid = await asset("mermaid.js");
+    expect(mermaid.headers.get("content-type")).toContain("javascript");
+    expect(await mermaid.text()).toContain('globalThis["mermaid"]');
+  }
+});
+
 test("the instance list can start and stop an existing instance without changing its peers", async () => {
   const base = new URL(JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl);
   const name = "list-test";
@@ -395,6 +411,27 @@ test("create defaults instance name to blueprint basename when omitted", () => {
 test("log shows daemon log", () => {
   expect(ok("log", "--instance", INST)).toContain("daemon started");
   expect(ok("log", "--agent", "worker-1", "--instance", INST)).toContain("session:");
+});
+
+test("checked interval delivers one direct turn and remembers completion on reload", async () => {
+  ok("group", "create", "Schedule", "--id", "schedule", "--kind", "default", "--instance", INST);
+  const args = ["trigger", "add", "daily", "--type", "interval", "--every", "24h", "--check-every", "1h",
+    "--text", "BADTARGET review", "--instance", INST];
+  expect(cli(...args, "--to", "worker").code).not.toBe(0);
+  expect(cli(...args, "--group", "schedule", "--to", "unknown").code).not.toBe(0);
+  expect(sql("SELECT name FROM triggers WHERE name = 'daily'")).toHaveLength(0);
+  ok(...args, "--group", "schedule", "--to", "worker");
+  try {
+    await waitFor(() => sql("SELECT last_success_at FROM triggers WHERE name = 'daily'")[0]?.last_success_at);
+    ok("reload", INST);
+    const rows = sql('SELECT "from", reason FROM messages WHERE group_id = \'schedule\' ORDER BY id');
+    expect(rows).toHaveLength(4);
+    expect(rows[0].from).toBe("trigger:daily");
+    expect(rows[1].reason).toContain("explicit --to worker");
+    expect(rows[3].reason).toBe("direct turn finished");
+  } finally {
+    ok("trigger", "rm", "daily", "--instance", INST);
+  }
 });
 
 test("emit --to validates before recording and bypasses the router for a single turn", async () => {

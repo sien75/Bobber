@@ -576,11 +576,14 @@ test("gateway renders hub at / and /hub, group detail at /group/<name>/<gid>, an
     const homeData = JSON.parse(homeHtml.match(/<script id="hub-data" type="application\/json">([\s\S]*?)<\/script>/)![1]!);
     expect(homeData.chat).toMatchObject({ groupId: "inbox", mentionRoles: ["classifier", "user"] });
     expect(homeHtml).toContain('id="pane-chat"');
-    expect(detailHtml).toContain('"chatFormatUrl":null');
+    expect(detailHtml).not.toContain("chatFormatUrl");
+    expect(detailHtml).toContain("/__bobber/chat.js");
     expect(detailHtml).toContain('href="/hub?instance=demo" title="回到首页"');
     expect(detailHtml).not.toContain("detail-back");
-    writeFileSync(join(bpDir, "chat-format.js"), "export function formatChatMessage() { return null; }");
-    expect(await detail()).toContain('"chatFormatUrl":"/instance/demo/chat-format.js"');
+    const chat = await fetch(base + "/instance/demo/__bobber/chat.js");
+    expect(chat.headers.get("content-type")).toContain("javascript");
+    expect(await chat.text()).toContain("export function formatChatMessage");
+    expect((await fetch(base + "/instance/demo/__bobber/chat.js", { method: "POST" })).status).toBe(405);
     const media = join(demoDir, "storage", "state", "media");
     mkdirSync(join(media, "day"), { recursive: true });
     const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -714,6 +717,7 @@ test("execution groups: migration, multi-kind isolation, inbound kind, and trigg
     for (const tbl of ["agents", "messages", "triggers"]) {
       const cols = migratedDb.query(`PRAGMA table_info(${tbl})`).all() as { name: string }[];
       expect(cols.some((c) => c.name === "group_id")).toBe(true);
+      if (tbl === "triggers") expect(cols.some((c) => c.name === "last_success_at")).toBe(true);
     }
     const gCols = migratedDb.query(`PRAGMA table_info(groups)`).all() as { name: string }[];
     expect(gCols.some((c) => c.name === "kind")).toBe(true);
@@ -2075,6 +2079,16 @@ test("group message coalescing: debounce window and while-busy batching produce 
     const lastTarget = db.query('SELECT "to" FROM messages WHERE run_id = ? ORDER BY id DESC LIMIT 1');
     expect(lastTarget.get(firstDirect)).toEqual({ to: "stop" });
     expect(lastTarget.get(resume)).toEqual({ to: "user" });
+
+    const checked = () => new Promise<boolean>((onComplete) => {
+      engine.emit("trigger:review", "review", { groupId: "g-coal", to: "audit", onComplete });
+    });
+    mgr.prompt = async () => { throw new Error("agent offline"); };
+    expect(await checked()).toBe(false);
+    mgr.prompt = async () => "[error] could not save";
+    expect(await checked()).toBe(false);
+    mgr.prompt = async () => "review complete";
+    expect(await checked()).toBe(true);
 
     db.close();
   } finally {

@@ -13,11 +13,17 @@ export const TRIGGER_TYPES: TriggerType[] = ["cron", "interval", "stream", "webh
 export function validateSpec(type: string, spec: any): void {
   if (!TRIGGER_TYPES.includes(type as TriggerType)) throw new Error(`invalid trigger type: ${type}`);
   if (!spec || typeof spec !== "object") throw new Error("trigger spec must be an object");
+  if (spec.to !== undefined && (typeof spec.to !== "string" || !spec.to.trim())) throw new Error("missing target role");
+  if (type !== "interval" && spec.checkEvery !== undefined) throw new Error("--check-every requires --type interval");
   if (type === "cron") parseCron(String(spec.expr ?? ""));
   if (type === "interval") {
-    parseDuration(String(spec.every ?? ""));
-    if (!spec.command || typeof spec.command !== "string" || !spec.command.trim())
-      throw new Error("interval trigger needs spec.command");
+    const every = parseDuration(spec.every);
+    const check = spec.checkEvery === undefined ? every : parseDuration(spec.checkEvery);
+    if (!Number.isFinite(every) || check < 1 || check > every || check > 2_147_483_647)
+      throw new Error("interval requires 1ms <= check interval <= --every and a timer of at most 2147483647ms");
+    if ((spec.command !== undefined && spec.text !== undefined) ||
+        typeof (spec.command ?? spec.text) !== "string" || !(spec.command ?? spec.text).trim())
+      throw new Error("interval trigger needs exactly one of --command or --text");
   }
   if (type === "stream") {
     if (!spec.command || typeof spec.command !== "string" || !spec.command.trim())
@@ -140,12 +146,14 @@ export class TriggerRunner {
   private streams = new Map<string, StreamEntry>();
   private intervalProcs = new Map<string, ChildProcess>();
   private cronTimer: ReturnType<typeof setInterval> | null = null;
-  private running = new Set<string>();
+  // A dispatched turn can outlive a timer reload. Keep its completion separate from child processes.
+  private pending = new Map<string, (success: boolean) => void>();
 
   constructor(
     private db: Database,
     private cwd: () => string,
-    private fire: (name: string, text: string, groupId: string | null, summary?: string) => void,
+    private fire: (name: string, text: string, groupId: string | null, summary?: string,
+                   to?: string, onComplete?: (success: boolean) => void) => void,
     private log: (s: string) => void,
     private opts: { instance?: string; triggerLog?: (name: string) => string } = {},
   ) {}
@@ -171,9 +179,12 @@ export class TriggerRunner {
     if (!/^[a-zA-Z0-9][\w-]*$/.test(name)) throw new Error(`invalid trigger name: ${name}`);
     validateSpec(type, spec);
     const gid = normalizeGroupId(groupId);
+    if (spec.to && !gid) throw new Error("--to requires --group");
     this.db.run(
       `INSERT INTO triggers (name, type, spec, created_by, enabled, group_id) VALUES (?, ?, ?, ?, 1, ?)
        ON CONFLICT(name) DO UPDATE SET type = excluded.type, spec = excluded.spec,
+         last_success_at = CASE WHEN type = excluded.type AND spec = excluded.spec AND group_id IS excluded.group_id
+                                THEN last_success_at ELSE NULL END,
          created_by = excluded.created_by, enabled = 1, group_id = excluded.group_id`,
       [name, type, JSON.stringify(spec), createdBy, gid],
     );
@@ -183,6 +194,7 @@ export class TriggerRunner {
   remove(name: string) {
     const r = this.db.run(`DELETE FROM triggers WHERE name = ?`, [name]);
     if (!r.changes) throw new Error(`unknown trigger: ${name}`);
+    this.pending.delete(name);
     this.reload();
   }
 
@@ -192,6 +204,7 @@ export class TriggerRunner {
     const rows = this.db.query(`SELECT name FROM triggers WHERE group_id = ?`).all(g) as { name: string }[];
     if (!rows.length) return [];
     this.db.run(`DELETE FROM triggers WHERE group_id = ?`, [g]);
+    for (const { name } of rows) this.pending.delete(name);
     this.reload();
     return rows.map((r) => r.name);
   }
@@ -206,10 +219,48 @@ export class TriggerRunner {
     return null;
   }
 
-  fireNow(name: string, text: string, summary?: string) {
-    this.db.run(`UPDATE triggers SET last_fired_at = ? WHERE name = ?`, [now(), name]);
-    const row = this.db.query(`SELECT group_id FROM triggers WHERE name = ?`).get(name) as { group_id: string | null } | null;
-    this.fire(name, text, row?.group_id ?? null, summary);
+  fireNow(name: string, text: string, summary?: string, onComplete?: (success: boolean) => void) {
+    const row = this.db.query("SELECT group_id, spec FROM triggers WHERE name = ? AND enabled = 1").get(name) as TriggerRow | null;
+    if (!row) return onComplete?.(false);
+    try {
+      this.db.run("UPDATE triggers SET last_fired_at = ? WHERE name = ?", [now(), name]);
+      this.fire(name, text, row.group_id, summary, JSON.parse(row.spec).to, onComplete);
+    } catch (e) {
+      onComplete?.(false);
+      this.log(`trigger ${name} dispatch failed: ${e}`);
+    }
+  }
+
+  private startInterval(t: TriggerRow, spec: any) {
+    validateSpec(t.type, spec);
+    const every = parseDuration(spec.every);
+    const checked = spec.checkEvery !== undefined;
+    const tick = () => {
+      const { name } = t;
+      if (this.pending.has(name) || this.intervalProcs.has(name)) return;
+      if (checked) {
+        const row = this.db.query("SELECT last_success_at FROM triggers WHERE name = ? AND enabled = 1").get(name) as TriggerRow | null;
+        if (!row || (row.last_success_at && Date.now() - Date.parse(row.last_success_at) < every)) return;
+      }
+      const finish = (success: boolean) => {
+        if (this.pending.get(name) !== finish) return;
+        this.pending.delete(name);
+        if (success) this.db.run(
+          "UPDATE triggers SET last_success_at = ? WHERE name = ? AND spec = ? AND group_id IS ?",
+          [now(), name, t.spec, t.group_id],
+        );
+      };
+      if (checked) this.pending.set(name, finish);
+      try {
+        if (spec.command) this.runCommand(name, spec.command, checked ? finish : undefined);
+        else this.fireNow(name, spec.text, undefined, checked ? finish : undefined);
+      } catch (e) {
+        finish(false);
+        this.log(`trigger ${name} failed: ${e}`);
+      }
+    };
+    this.timers.set(t.name, setInterval(tick, checked ? parseDuration(spec.checkEvery) : every));
+    if (checked) tick();
   }
 
   reload() {
@@ -220,8 +271,7 @@ export class TriggerRunner {
       const spec = JSON.parse(t.spec);
       try {
         if (t.type === "interval") {
-          const ms = parseDuration(spec.every);
-          this.timers.set(t.name, setInterval(() => this.runCommand(t.name, spec.command), ms));
+          this.startInterval(t, spec);
         } else if (t.type === "stream") {
           this.startStream(t.name, spec.command);
         } else if (t.type === "cron") {
@@ -335,9 +385,7 @@ export class TriggerRunner {
     launch();
   }
 
-  private runCommand(name: string, command: string) {
-    if (this.running.has(name)) return; // previous run still going
-    this.running.add(name);
+  private runCommand(name: string, command: string, finish?: (success: boolean) => void) {
     const p = spawn("sh", ["-c", command], {
       cwd: this.cwd(),
       detached: true,
@@ -354,25 +402,25 @@ export class TriggerRunner {
       this.appendTriggerLog(name, s);
     });
     p.on("error", (e) => {
+      if (this.intervalProcs.get(name) !== p) return;
       this.intervalProcs.delete(name);
-      this.running.delete(name);
+      finish?.(false);
       const msg = `trigger ${name} spawn error: ${e.message}`;
       this.log(msg);
       this.logTriggerLine(name, msg);
     });
     p.on("close", (code) => {
+      if (this.intervalProcs.get(name) !== p) return;
       this.intervalProcs.delete(name);
-      this.running.delete(name);
       if (code !== 0) {
         const msg = `trigger ${name} command exited ${code}: ${err.trim().slice(0, 500)}`;
         this.log(msg);
         this.logTriggerLine(name, msg);
+        if (finish) return finish(false);
       }
-      const text = out.trim();
-      if (text) {
-        const ev = parseStreamEvent(text);
-        if (ev) this.fireNow(name, ev.content, ev.summary);
-      }
+      const ev = parseStreamEvent(out);
+      if (ev) this.fireNow(name, ev.content, ev.summary, finish);
+      else finish?.(true);
     });
   }
 
@@ -393,7 +441,8 @@ export class TriggerRunner {
       entry.proc = null;
     }
     this.streams.clear();
-    for (const p of this.intervalProcs.values()) {
+    for (const [name, p] of this.intervalProcs) {
+      this.pending.delete(name);
       const pid = killProcessGroup(p);
       if (pid) pids.push(pid);
     }

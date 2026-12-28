@@ -54,7 +54,9 @@ Inside an instance (--instance <name> or BOBBER_INSTANCE)
     --to dispatches one turn directly. Add --route-after to resume group routing after that reply.
   bobber sql "<SQL>" [--params '<json array>']
   bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
-  bobber trigger add <name> --type interval --every 5m --command "<cmd>" [--group <id>]
+  bobber trigger add <name> --type interval --every <duration> [--check-every <duration>] (--command "<cmd>" | --text "<event text>") [--group <id>]
+    --check-every checks at startup and periodically. Run once when due since the last success.
+    All trigger types accept --group <id> --to <role> for one direct turn without routing.
   bobber trigger add <name> --type stream --command "<cmd>" [--group <id>]
   bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"] [--group <id>]
   bobber trigger add <name> --type webhook --path <path> [--group <id>]
@@ -510,12 +512,18 @@ async function main(argv: string[]) {
         const name = need(rest[1], "<name>");
         const type = need(str(a, "type"), "--type");
         let spec: any;
-        if (type === "interval") spec = { every: need(str(a, "every"), "--every"), command: need(str(a, "command"), "--command") };
+        if (type === "interval") spec = {
+          every: need(str(a, "every"), "--every"),
+          command: str(a, "command"),
+          text: str(a, "text"),
+        };
         else if (type === "stream") spec = { command: need(str(a, "command"), "--command") };
         else if (type === "cron") spec = { expr: need(str(a, "expr"), "--expr"), ...(str(a, "text") ? { text: str(a, "text") } : {}) };
         else if (type === "webhook" || type === "watch") spec = { path: need(str(a, "path"), "--path") };
         else throw new Error(`invalid --type: ${type}`);
         if (type === "watch") spec.path = resolve(spec.path);
+        if ("check-every" in a.flags) spec.checkEvery = need(str(a, "check-every"), "--check-every");
+        if ("to" in a.flags) spec.to = need(str(a, "to"), "--to");
         await call(inst, "trigger/add", {
           name,
           type,

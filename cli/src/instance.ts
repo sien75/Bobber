@@ -8,7 +8,13 @@ export interface InstanceConfig {
   blueprint: string; // absolute path of the blueprint dir
   port: number;
   agentDefaults: { cmd: string; cwd: string };
-  agentProfiles?: Record<string, { cmd?: string; cwd?: string; model?: string; configOptions?: Record<string, string> }>;
+  agentProfiles?: Record<string, {
+    cmd?: string;
+    cwd?: string;
+    model?: string;
+    configOptions?: Record<string, string>;
+    maxSessionTurns?: number;
+  }>;
   idleRetire: string; // e.g. "24h"; "0" disables
   maxSessionTurns?: number; // 0 or omitted disables automatic session rotation
 }
@@ -294,6 +300,7 @@ export function createInstance(
     port: opts.port ?? nextPort(),
     agentDefaults: { cmd: opts.cmd ?? "agy acp", cwd: resolve(opts.cwd ?? p.workspaceDir) },
     idleRetire: "24h",
+    maxSessionTurns: 0,
   };
   writeConfig(name, cfg);
   return cfg;

@@ -1440,7 +1440,6 @@ function chatConfig(instanceName: string, groupId: string, kind: string | null) 
   let port = 0;
   let userRole = "";
   let mentionRoles: string[] = [];
-  let chatFormatUrl: string | null = null;
   try {
     const cfg = readConfig(instanceName);
     port = cfg.port ?? 0;
@@ -1451,16 +1450,12 @@ function chatConfig(instanceName: string, groupId: string, kind: string | null) 
         const roles = loadProfiles(cfg.blueprint, targetKind).map(p => p.name);
         mentionRoles = [...new Set([...roles, userRole || "user"])];
       }
-      const formatter = join(cfg.blueprint, "chat-format.js");
-      if (isUp && existsSync(formatter) && statSync(formatter).isFile()) {
-        chatFormatUrl = `/instance/${encodeURIComponent(instanceName)}/chat-format.js`;
-      }
     }
   } catch {}
   return {
     instanceName, encodedName: encodeURIComponent(instanceName),
     groupId, encodedGroupId: encodeURIComponent(groupId),
-    kind, userRole, mentionRoles, chatFormatUrl, isUp, port,
+    kind, userRole, mentionRoles, isUp, port,
   };
 }
 
@@ -2024,16 +2019,14 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
 function chatClient(): string {
   return `
   async function mountChat(data, liveState, home = false) {
-    // A blueprint can format inbound events in the browser, without changing the message log.
     let formatChatMessage;
-    if (data.chatFormatUrl) {
+    if (data.isUp) {
       try {
-        ({ formatChatMessage } = await import(data.chatFormatUrl));
+        ({ formatChatMessage } = await import("/instance/" + data.encodedName + "/__bobber/chat.js"));
       } catch (err) {
         console.warn("Chat formatter unavailable", err);
       }
     }
-
 
     const titleEl = document.getElementById("detail-title");
     const refreshBtn = document.getElementById("detail-refresh-btn");
