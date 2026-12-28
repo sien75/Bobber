@@ -89,6 +89,7 @@ function nextPort(): number {
 export interface BlueprintDoc {
   body: string;
   contextFiles: string[];
+  defaultFolder?: string;
   fallback?: string;
   userRole?: string;
   maxTurns?: number;
@@ -111,6 +112,7 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   const fm = m[1]!;
   const body = raw.slice(m[0].length).trim();
   const contextFiles: string[] = [];
+  let defaultFolder: string | undefined;
   let fallback: string | undefined;
   let userRole: string | undefined;
   let maxTurns: number | undefined;
@@ -149,6 +151,8 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
         const item = unquote(val);
         if (item) contextFiles.push(item);
       }
+    } else if (key === "default_folder" || key === "defaultFolder") {
+      defaultFolder = unquote(val);
     } else if (key === "fallback") {
       const fb = unquote(val);
       if (fb) fallback = fb;
@@ -166,6 +170,7 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   return {
     body,
     contextFiles,
+    ...(defaultFolder ? { defaultFolder } : {}),
     ...(fallback ? { fallback } : {}),
     ...(userRole ? { userRole } : {}),
     ...(maxTurns ? { maxTurns } : {}),
@@ -173,18 +178,25 @@ export function parseBlueprintDoc(raw: string): BlueprintDoc {
   };
 }
 
+// A view-only inbox customizes the Hub without changing event routing.
+// With a router it owns the same "inbox" kind as the legacy group directory.
+export function groupKindPath(blueprintDir: string, kind: string): string {
+  return kind === "inbox" && existsSync(join(blueprintDir, "inbox", "router.md"))
+    ? "inbox" : "groups/" + kind;
+}
+
 export function listGroupKinds(blueprintDir: string): string[] {
   const groupsDir = join(blueprintDir, "groups");
-  if (!existsSync(groupsDir)) return [];
-  return readdirSync(groupsDir, { withFileTypes: true })
+  const kinds = (existsSync(groupsDir) ? readdirSync(groupsDir, { withFileTypes: true }) : [])
     .filter((d) => d.isDirectory() && existsSync(join(groupsDir, d.name, "router.md")))
-    .map((d) => d.name)
-    .sort();
+    .map((d) => d.name);
+  if (groupKindPath(blueprintDir, "inbox") === "inbox" && !kinds.includes("inbox")) kinds.push("inbox");
+  return kinds.sort();
 }
 
 export function readGroupKindRouter(blueprintDir: string, kind: string): BlueprintDoc | null {
   if (!kind) return null;
-  const p = join(blueprintDir, "groups", kind, "router.md");
+  const p = join(blueprintDir, groupKindPath(blueprintDir, kind), "router.md");
   return existsSync(p) ? parseBlueprintDoc(readFileSync(p, "utf8")) : null;
 }
 
@@ -266,7 +278,7 @@ export function createInstance(
   if (existsSync(p.config)) throw new Error(`instance already exists: ${name}`);
   const blueprintDir = resolve(blueprint);
   if (listGroupKinds(blueprintDir).length === 0) {
-    throw new Error(`no groups/<kind>/router.md in ${blueprintDir}`);
+    throw new Error(`no groups/<kind>/router.md or inbox/router.md in ${blueprintDir}`);
   }
   mkdirSync(p.storageDir, { recursive: true });
   mkdirSync(p.logs, { recursive: true });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AcpAgent } from "./acp.ts";
 import { getGroupKind, normalizeGroupId, now, type AgentRow } from "./db.ts";
 import {
+  groupKindPath,
   listGroupKinds,
   parseBlueprintDoc,
   paths,
@@ -37,7 +38,7 @@ function loadProfilesFromDir(dir: string, kind: string): Profile[] {
 
 export function loadProfiles(blueprintDir: string, kind?: string): Profile[] {
   if (kind) {
-    const dir = join(blueprintDir, "groups", kind);
+    const dir = join(blueprintDir, groupKindPath(blueprintDir, kind));
     const roles = join(dir, "roles");
     return loadProfilesFromDir(existsSync(roles) ? roles : dir, kind);
   }
@@ -94,7 +95,7 @@ export class AgentManager {
       kindProfiles.find((p) => p.name === opts.profile) ??
       this.profiles().find((p) => p.name === opts.profile);
     if (!profile) {
-      const where = `groups/${kind || "<kind>"}/roles/${opts.profile}.md`;
+      const where = `${groupKindPath(bp, kind || "<kind>")}/roles/${opts.profile}.md`;
       throw new Error(`unknown profile: ${opts.profile} (expected ${where} in blueprint dir)`);
     }
     let name = opts.name;
@@ -191,7 +192,7 @@ export class AgentManager {
     const profile =
       kindProfiles.find((p) => p.name === row.profile) ??
       this.profiles().find((p) => p.name === row.profile);
-    if (!profile) throw new Error(`profile file missing: groups/${kind || "<kind>"}/roles/${row.profile}.md`);
+    if (!profile) throw new Error(`profile file missing: ${groupKindPath(bp, kind || "<kind>")}/roles/${row.profile}.md`);
     let proc = this.procs.get(name);
     const rt = this.resolveRuntime(row.profile);
     const nextCfgKey = this.configKey(rt);

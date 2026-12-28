@@ -22,6 +22,7 @@ const env = {
   BOBBER_ROUTER_MODEL: "mock-router",
   BOBBER_ROUTER_PROTOCOL: "jev",
   BOBBER_GROUP_DEBOUNCE_MS: "0",
+  BOBBER_GATEWAY_PORT: "",
   BOBBER_TEST_CLI: CLI,
 };
 
@@ -66,6 +67,10 @@ beforeAll(async () => {
   const cfgPath = join(home, "instances", INST, "config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
   const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
+  // Give the tests their own gateway instead of adopting a running user's gateway.
+  const gatewayProbe = Bun.serve({ port: 0, fetch: () => new Response("") });
+  env.BOBBER_GATEWAY_PORT = String(gatewayProbe.port);
+  gatewayProbe.stop(true);
   port = probe.port!;
   probe.stop(true);
   cfg.port = port;
@@ -75,6 +80,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   cli("down", INST);
+  if (existsSync(join(home, "gateway.json"))) cli("gateway", "down");
   llm.stop();
   rmSync(home, { recursive: true, force: true });
 });
@@ -83,6 +89,55 @@ test("ls shows the running instance", () => {
   expect(ok("ls")).toContain("up (pid");
   const items = JSON.parse(ok("ls", "--json"));
   expect(items[0].blueprint).toBe(blueprintDir);
+});
+
+test("init ships an editable Hub inbox with Bobber APIs and no extra inbound group", async () => {
+  const base = JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl;
+  for (const path of ["/", "/hub", "/hub/"]) {
+    const list = await (await fetch(new URL(path, base))).text();
+    expect(list).toContain(`href="/hub?instance=${INST}"`);
+    expect(list).toContain("运行中");
+    expect(list).not.toContain('id="hub-inbox"');
+    expect(list).not.toContain('id="hub-data"');
+    expect(list).not.toContain('id="pane-chat"');
+  }
+  const home = await fetch(base, { redirect: "manual" });
+  expect(home.status).toBe(302);
+  expect(home.headers.get("location")).toBe("/hub?instance=" + INST);
+  const hub = await (await fetch(new URL("/hub?instance=" + INST, base))).text();
+  const data = JSON.parse(hub.match(/<script id="hub-data" type="application\/json">([\s\S]*?)<\/script>/)![1]!);
+  const url = data.instances.find((item: any) => item.name === INST).inboxUrl;
+  expect(url).toBe("/instance/" + INST + "/inbox/views/index.html?embed=1");
+  expect(data.live.groupKinds).toEqual(["default"]);
+  expect(data.chat).toMatchObject({ groupId: "default", mentionRoles: ["worker", "user"] });
+  expect(hub).toContain('id="chat-toggle" aria-controls="pane-chat"');
+  expect(hub).toContain('id="chat-divider" role="separator"');
+  expect(hub).toContain('id="chat-form"');
+  const html = await (await fetch(new URL(url, base))).text();
+  expect(html).toContain('<script src="../../__bobber/client.js"></script>');
+  expect(html).toContain("dataset.bobberFolder");
+  expect(html).toContain("dataset.bobberGroup");
+});
+
+test("the instance list can start and stop an existing instance without changing its peers", async () => {
+  const base = new URL(JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl);
+  const name = "list-test";
+  const action = (verb: string) => fetch(new URL("/__hub/instances/" + name + "/" + verb, base), {
+    method: "POST", headers: { origin: base.origin, "X-Bobber-Action": "instance" },
+  });
+  const instance = (id: string) => JSON.parse(ok("ls", "--json")).find((i: any) => i.name === id);
+  const previous = instance(INST).pid;
+  expect((await action("up")).status).toBe(404);
+  ok("create", name, "--blueprint", blueprintDir);
+  try {
+    expect((await action("up")).status).toBe(200);
+    expect(instance(name).status).toBe("up");
+    expect((await action("down")).status).toBe(200);
+    expect(instance(name).status).toBe("down");
+    expect(instance(INST).pid).toBe(previous);
+  } finally {
+    cli("rm", name);
+  }
 });
 
 test("serves groups/default/views/index.html with window.bobber injected", async () => {
@@ -379,4 +434,43 @@ test("emit --to --route-after skips only the first routing decision and keeps ha
   expect(decisions).toHaveLength(3);
   expect(decisions[0]!.user).toContain(`# Current run (run_id=${id}, hop=2)`);
   expect(decisions[0]!.user).toContain("@lead → router:");
+});
+
+test("mention suggestions use the group's roles before anyone speaks", async () => {
+  const dir = join(blueprintDir, "groups", "mentions");
+  mkdirSync(join(dir, "roles"), { recursive: true });
+  writeFileSync(join(dir, "router.md"), "---\nuser_role: owner\n---\nRoute to the team.");
+  writeFileSync(join(dir, "roles", "qa-lead.md"), "QA lead.");
+  writeFileSync(join(dir, "roles", "engineer.md"), "Engineer.");
+  ok("group", "create", "Team", "--id", "team", "--kind", "mentions", "--instance", INST);
+  const base = JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl;
+  const page = await (await fetch(new URL(`/group/${INST}/team`, base))).text();
+  const payload = JSON.parse(page.match(/<script id="detail-data" type="application\/json">([\s\S]*?)<\/script>/)![1]!);
+  expect(payload.mentionRoles).toEqual(["engineer", "qa-lead", "owner"]);
+  expect(page).toContain('id="mention-list" role="listbox"');
+});
+
+test("split view posts a user message to the selected Bobber group and receives the worker reply", async () => {
+  const group = "chat-test";
+  ok("group", "create", "Chat", "--id", group, "--kind", "default", "--instance", INST);
+  const base = JSON.parse(ok("ls", "--json")).find((x: any) => x.name === INST).gatewayUrl;
+  const page = await (await fetch(new URL(`/group/${INST}/${group}`, base))).text();
+  expect(page.match(/data-tab="[^"]+"/g)).toEqual(['data-tab="split"', 'data-tab="usage"']);
+  expect(page).toContain('id="chat-toggle" aria-controls="pane-chat"');
+  expect(page).toContain('id="chat-divider" role="separator"');
+  expect(page).toContain('id="chat-form"');
+  expect(page).toContain('id="blueprint-iframe"');
+  const text = "Check the status\nfor this group";
+  const res = await fetch(new URL(`/monitor/${INST}/emit`, base), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ group, text }),
+  });
+  expect(res.status).toBe(200);
+  const { id, live }: any = await res.json();
+  expect(live.groups.find((g: any) => g.id === group).messages[0]).toMatchObject({ id, from: "user:fe", content: text });
+  await waitFor(ended(id));
+  const rows = sql(`SELECT group_id, "from" FROM messages WHERE run_id = ${Number(id)} ORDER BY id`);
+  expect(rows.every(row => row.group_id === group)).toBe(true);
+  expect(rows.some(row => row.from.startsWith("agent:worker-"))).toBe(true);
 });

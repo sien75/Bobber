@@ -101,7 +101,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 | 查询 Token 消耗（按 Agent / 链路 / 模型） | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>`（也可在 `/group/<name>/<groupId>` 中查看；`source='estimated'` 表示按文本长度估算） |
 | 管理监控台左侧自定义分类（`folders`） | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | 直接写入或修改业务数据（不走大模型） | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>`（仅限业务表；写入会自动推送刷新前端） |
-| 向分组发送任务、事件或替用户 `@角色` 发言 | `bobber emit "<text>" --group <group_id> --instance <name>`（Bobber 群聊面板为只读，用户无法在面板里直接打字；当用户在对话里对某个 Bobber 角色说话如 `@classifier ...` 时，直接用 `bobber emit` 代为发进对应分组） |
+| 向分组发送任务、事件或替用户 `@角色` 发言 | 用 `bobber emit "<text>" --group <group_id> --instance <name>` 将用户请求发进指定组。用户也可在蓝图旁的 Bobber 群聊框中直接发言，Enter 发送，Shift+Enter 换行。 |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | 向已有且未归档组的指定 Agent 角色派发一轮，跳过模型路由。返回消息入队 ID，执行结果需另查。 |
 | `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | 指定首轮角色，回复后在同一轮任务中恢复组路由。首轮计入 `max_turns`。需要配置路由模型才能继续交接，路由不可用时按组员回复后的兜底规则停止。 |
 | 修改蓝图或配置后重载并刷新 Bobber 面板 | 修改 `router.md` / `<role>.md` / `config.json` 后执行 `bobber reload <name>`；修改 `groups/<kind>/views/index.html` 或网关视图后，调用 `open_bobber` 并带上变化的查询参数（如 `/group/<name>/<groupId>?r=<ts>`）强制刷新插件 `iframe` |
@@ -127,7 +127,7 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 - 覆盖：`agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }`，优先级 `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`，然后执行 `bobber reload <name>`
 
 ### 1. 动手前先对齐架构
-先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`groups/default/router.md`、`groups/default/roles/worker.md`, `groups/default/tables/results.sql`、`groups/default/views/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
+先定下群类型与输出位置，再动手写文件。`bobber init <dir>` 只是把起始模板文件（`README.md`、`inbox/views/index.html`、`groups/default/router.md`、`groups/default/roles/worker.md`, `groups/default/tables/results.sql`、`groups/default/views/index.html`）放进指定目录，已存在的文件会跳过；它只是初始化目录，不会替你设计蓝图。
 
 1. **群类型隔离（`groups/<kind>/`）**：不同业务流按目录隔离（例如 `groups/inbox/` 标 `inbound: true` 承接未归组事件分拣，`groups/dev/` 标 `default: true` 承接默认工作流）。群类型持久化在 `groups.kind`（也可用 `bobber group create "<title>" --kind <kind>` 指定）。
 2. 采集与上下文：外部不透明 ID（群、仓库、工单）在采集脚本里先转成可读名称再发出；个人或业务词典放在实例配置目录。
@@ -153,6 +153,14 @@ bobber log [--agent <name> | --trigger <name>]  # 只读查看实例/agent/触�
 ### 4. 安全构建 `groups/<kind>/views/index.html`
 
 每个群类型保留一个 `router.md`。角色、业务表和视图分别放入 `roles/*.md`、`tables/*.sql`、`views/*.html`。启动和重载时，在同一实例的 SQLite 库内按群类型和文件名顺序执行建表脚本。每张表一个文件，使用 `CREATE TABLE IF NOT EXISTS`，索引使用 `CREATE INDEX IF NOT EXISTS`。脚本失败则整批回滚，已有表不会自动迁移。没有 `roles/` 或 `views/index.html` 时分别回退到原来的角色目录或入口。
+
+打开 `/` 或 `/hub` 总会先看到实例列表。即使只有一个实例，也需要点击运行中的实例才能进入首页。列表中可以启动或停止实例。停止前会要求确认，进行中的任务和事件监听会中断。`/hub?instance=<name>` 可直接打开指定实例，左上角的「实例列表」链接可返回列表。
+
+新建蓝图时，`bobber init` 会生成 `inbox/views/index.html`。`inbox/` 与 `groups/`、`knowledge.example/` 并列。实例运行时，Hub 加载该首页，保留实例切换、新建分类、新建分组、归档和刷新。未提供首页时继续显示内置看板。首页可使用 `window.bobber`，初始没有选中的组。将数据库中的分类 ID 和组 ID 分别写入元素的 `data-bobber-folder` 和 `data-bobber-group` 属性，便可使用 Hub 右键菜单。将组标签写入 `data-bobber-tag` 可显示颜色标记。
+
+单独提供视图不改变消息路由。要在根目录定义 `inbox` 群类型，可添加 `inbox/router.md`、`inbox/roles/` 和 `inbox/tables/`。根目录的路由优先于 `groups/inbox/router.md`。在路由中设置 `inbound: true` 可接收未指定目标组的事件。
+
+蓝图首页右侧的 Bobber 群聊连接到接收未指定目标事件的组。切换首页中的主题不会改变发送目标。群聊宽度可从 400px 拖到页面宽度的 40%。页面窄于 1000px 时默认收起，打开后悬浮显示。
 
 群页面打开 `views/index.html`。在任意视图内用 `await bobber.mount("./graph.html", "#canvas")` 复用同组 HTML，也可以跨组。挂载保留调用方的群上下文，使用 Shadow DOM 隔离样式。只挂载可信蓝图中的单文件 HTML，使用内联普通脚本、局部 document 查询和 addEventListener。顶层函数自动可用，异步初始化可定义 `async function ready()`，挂载会等待它完成。
 

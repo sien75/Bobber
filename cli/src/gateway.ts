@@ -1,10 +1,10 @@
 // Unified Bobber HTTP + WebSocket gateway on port 7500+ routing /hub, /group/<name>/<gid>, and /instance/<name>/.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { extname, join, sep } from "node:path";
 import {
   archiveGroup,
   createFolder,
-  createGroup,
+  createBlueprintGroup,
   deleteFolder,
   deleteGroup,
   moveGroupToFolder,
@@ -15,7 +15,7 @@ import {
   setGroupTag,
   setGroupTitle,
 } from "./db.ts";
-import { listHubInstances, renderGroupDetailPage, renderHubPage } from "./hub-views.ts";
+import { hubState, inboxEntry, renderGroupDetailPage, renderHubPage } from "./hub-views.ts";
 import { bobberHome, listInstances, paths, readConfig, readPid } from "./instance.ts";
 import { buildLiveSequences } from "./monitor.ts";
 
@@ -165,6 +165,30 @@ export const MONITOR_MD_JS = String.raw`
     }
 `;
 
+const imageTypes = new Map([
+  [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
+  [".webp", "image/webp"], [".gif", "image/gif"],
+]);
+
+// Only raster attachments in this instance's media cache are available to views.
+function cachedImage(name: string, relative: string): Response {
+  const missing = () => new Response("not found", { status: 404 });
+  try {
+    const parts = decodeURIComponent(relative).split("/");
+    if (parts.some(p => !p || p.startsWith(".") || p.includes("\\"))) return missing();
+    const root = join(realpathSync(paths(name).stateDir), "media");
+    const path = realpathSync(join(root, ...parts));
+    const type = imageTypes.get(extname(path).toLowerCase());
+    if (!type || !path.startsWith(root + sep) || !statSync(path).isFile()) return missing();
+    return new Response(Bun.file(path), { headers: {
+      "content-type": type, "x-content-type-options": "nosniff",
+      "cross-origin-resource-policy": "same-origin", "cache-control": "private, no-store",
+    } });
+  } catch {
+    return missing();
+  }
+}
+
 function isAddrInUse(err: unknown): boolean {
   const e = err as { code?: string; message?: string };
   return e?.code === "EADDRINUSE" || /address already in use|port.*in use|EADDRINUSE/i.test(e?.message ?? "");
@@ -172,6 +196,7 @@ function isAddrInUse(err: unknown): boolean {
 
 export async function runGateway(opts: { port?: number } = {}) {
   const startPort = opts.port ?? (Number(process.env.BOBBER_GATEWAY_PORT) || 7500);
+  const changingInstances = new Set<string>();
   mkdirSync(bobberHome(), { recursive: true });
 
   const json = (data: unknown, status = 200) =>
@@ -214,20 +239,34 @@ export async function runGateway(opts: { port?: number } = {}) {
             });
           }
           if (pathname === "/__hub/state") {
-            const instances = listHubInstances();
-            const reqInst = url.searchParams.get("instance");
-            const selectedInstance =
-              (reqInst && instances.find((i) => i.name === reqInst)?.name) ||
-              instances.find((i) => i.isUp)?.name ||
-              instances[0]?.name ||
-              "";
-            let live = null;
-            if (selectedInstance) {
-              try {
-                live = buildLiveSequences(selectedInstance);
-              } catch {}
+            return json(hubState(url.searchParams.get("instance")));
+          }
+          const lifecycle = /^\/__hub\/instances\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/(up|down)$/.exec(pathname);
+          if (lifecycle) {
+            if (req.method !== "POST") return json({ error: "POST required" }, 405);
+            if (req.headers.get("origin") !== url.origin || req.headers.get("x-bobber-action") !== "instance" ||
+                !["127.0.0.1", "localhost"].includes(url.hostname)) {
+              return json({ error: "请从本机实例列表操作" }, 403);
             }
-            return json({ instances, selectedInstance, live });
+            const name = lifecycle[1]!;
+            const action = lifecycle[2]!;
+            if (!listInstances().includes(name)) return json({ error: "找不到实例" }, 404);
+            if (changingInstances.has(name)) return json({ error: "实例正在切换状态" }, 409);
+            const wantUp = action === "up";
+            if (!!readPid(name) === wantUp) return json({ ok: true });
+            changingInstances.add(name);
+            try {
+              // Use the same lifecycle and health checks as the local CLI.
+              const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), action, name], {
+                stdin: "ignore", stdout: "ignore", stderr: "inherit",
+              });
+              if (await child.exited !== 0 || !!readPid(name) !== wantUp) {
+                return json({ error: "请检查实例日志并刷新状态" }, 500);
+              }
+              return json({ ok: true });
+            } finally {
+              changingInstances.delete(name);
+            }
           }
           const groupDetailMatch = /^\/group\/([a-zA-Z0-9][a-zA-Z0-9_-]*)\/(.+)$/.exec(pathname);
           if (groupDetailMatch) {
@@ -328,24 +367,15 @@ export async function runGateway(opts: { port?: number } = {}) {
               const body: any = await req.json().catch(() => ({}));
               const act = String(body.action ?? "");
               if (act === "create") {
-                await callDaemonOrLocal(
-                  name,
-                  "group/create",
-                  {
-                    id: body.id ? String(body.id) : undefined,
-                    title: String(body.title ?? ""),
-                    folderId: body.folderId ? String(body.folderId) : null,
-                    kind: body.kind ? String(body.kind) : null,
-                  },
-                  (db) => {
-                    createGroup(db, {
-                      id: body.id ? String(body.id) : undefined,
-                      title: String(body.title ?? ""),
-                      folderId: body.folderId ? String(body.folderId) : null,
-                      kind: body.kind ? String(body.kind) : null,
-                    });
-                  },
-                );
+                const options = {
+                  id: body.id ? String(body.id) : undefined,
+                  title: String(body.title ?? ""),
+                  folderId: body.folderId ? String(body.folderId) : null,
+                  kind: body.kind ? String(body.kind) : null,
+                };
+                await callDaemonOrLocal(name, "group/create", options, (db) => {
+                  createBlueprintGroup(db, readConfig(name).blueprint, options);
+                });
               } else if (act === "rename") {
                 await callDaemonOrLocal(
                   name,
@@ -494,6 +524,14 @@ export async function runGateway(opts: { port?: number } = {}) {
             });
           }
 
+          if (rest === "/" && req.method === "GET" && inboxEntry(cfg.blueprint)) {
+            return Response.redirect(`/hub?instance=${encodeURIComponent(name)}`, 302);
+          }
+          const mediaPrefix = "/__bobber/media/";
+          if (rest.startsWith(mediaPrefix)) {
+            if (req.method !== "GET" && req.method !== "HEAD") return new Response(null, { status: 405 });
+            return cachedImage(name, rest.slice(mediaPrefix.length));
+          }
           const isWs = rest === "/__bobber/ws" || req.headers.get("upgrade")?.toLowerCase() === "websocket";
           if (isWs) {
             const targetUrl = `ws://127.0.0.1:${cfg.port}${rest}${url.search}`;

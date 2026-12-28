@@ -1,8 +1,9 @@
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { loadProfiles } from "./agents.ts";
 import { getGroupKind, openDb } from "./db.ts";
 import { MONITOR_MD_JS } from "./gateway.ts";
-import { listInstances, paths, readBlueprintBrief, readConfig, readGroupKindRouter, readPid, resolveDefaultGroupKind, resolveGroupKindForId } from "./instance.ts";
+import { groupKindPath, listInstances, paths, readBlueprintBrief, readConfig, readGroupKindRouter, readPid, resolveDefaultGroupKind, resolveGroupKindForId, resolveInboundGroupKind } from "./instance.ts";
 import { buildLiveSequences, type MonitorLiveSequences } from "./monitor.ts";
 
 function escHtml(s: string): string {
@@ -19,6 +20,14 @@ export interface HubInstanceSummary {
   isUp: boolean;
   port: number;
   brief: string;
+  inboxUrl: string | null;
+}
+
+export function inboxEntry(blueprint: string): string | null {
+  for (const entry of ["inbox/views/index.html", "inbox/index.html"]) {
+    if (statSync(join(blueprint, entry), { throwIfNoEntry: false })?.isFile()) return entry;
+  }
+  return null;
 }
 
 export function listHubInstances(): HubInstanceSummary[] {
@@ -26,12 +35,15 @@ export function listHubInstances(): HubInstanceSummary[] {
     const isUp = !!readPid(name);
     let port = 0;
     let brief = "";
+    let inboxUrl = null;
     try {
       const cfg = readConfig(name);
       port = cfg.port ?? 0;
+      const entry = isUp && cfg.blueprint && inboxEntry(cfg.blueprint);
+      if (entry) inboxUrl = `/instance/${encodeURIComponent(name)}/${entry}?embed=1`;
       if (cfg.blueprint) brief = readBlueprintBrief(cfg.blueprint);
     } catch {}
-    return { name, encodedName: encodeURIComponent(name), isUp, port, brief };
+    return { name, encodedName: encodeURIComponent(name), isUp, port, brief, inboxUrl };
   });
 }
 
@@ -52,16 +64,17 @@ export function resolveGroupIndexPath(instanceName: string, groupId: string): { 
     } catch {}
     const kind = resolveGroupKindForId(bp, groupId, dbKind);
     if (!kind) return { kind: null, url: null };
-    const dir = join(bp, "groups", kind);
+    const path = groupKindPath(bp, kind);
+    const dir = join(bp, path);
     const entry = existsSync(join(dir, "views/index.html")) ? "views/index.html" : "index.html";
     const candidate = join(dir, entry);
     if (existsSync(candidate) && statSync(candidate).isFile()) {
       const encInst = encodeURIComponent(instanceName);
-      const encKind = encodeURIComponent(kind);
+      const kindUrl = path === "inbox" ? "inbox" : "groups/" + encodeURIComponent(kind);
       const encGid = encodeURIComponent(groupId);
       return {
         kind,
-        url: `/instance/${encInst}/groups/${encKind}/${entry}?group=${encGid}&embed=1`,
+        url: `/instance/${encInst}/${kindUrl}/${entry}?group=${encGid}&embed=1`,
       };
     }
     return { kind, url: null };
@@ -122,25 +135,107 @@ const BASE_CSS = `
   .btn:disabled { opacity: 0.35; cursor: not-allowed; }
 `;
 
-export function renderHubPage(selectedInstance?: string | null): string {
+// Only explicit instance URLs should read group and message data.
+export function hubState(selectedInstance?: string | null) {
   const instances = listHubInstances();
-  const initialInst =
-    (selectedInstance && instances.find((i) => i.name === selectedInstance)?.name) ||
-    instances.find((i) => i.isUp)?.name ||
-    instances[0]?.name ||
-    "";
-  let initialLive: MonitorLiveSequences | null = null;
-  if (initialInst) {
-    try {
-      initialLive = buildLiveSequences(initialInst);
-    } catch {}
+  const selected = instances.find(i => i.name === selectedInstance);
+  let live: MonitorLiveSequences | null = null;
+  if (selected) {
+    try { live = buildLiveSequences(selected.name); } catch {}
   }
+  return { instances, selectedInstance: selected?.name ?? "", live, chat: homeChat(selected, live) };
+}
 
-  const payload = {
-    instances,
-    selectedInstance: initialInst,
-    live: initialLive,
-  };
+function renderInstanceList(instances: HubInstanceSummary[]): string {
+  const rows = instances.map(inst => {
+    const action = inst.isUp ? "down" : "up";
+    const info = `<strong>${escHtml(inst.name)}</strong>
+      <span class="brief">${escHtml(inst.brief)}</span>`;
+    return `<li>
+      ${inst.isUp
+        ? `<a class="info" href="/hub?instance=${inst.encodedName}">${info}</a>`
+        : `<div class="info">${info}</div>`}
+      <span class="status ${inst.isUp ? "running" : ""}">${inst.isUp ? "运行中" : "已停止"}</span>
+      <button class="btn" type="button" data-instance="${escHtml(inst.name)}" data-action="${action}">${inst.isUp ? "停止" : "启动"}</button>
+    </li>`;
+  }).join("");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bobber</title>
+  <style>
+    ${BASE_CSS}
+    main { max-width: 1000px; margin: 0 auto; padding: clamp(20px, 5vw, 64px) 20px; }
+    header, li { display: flex; align-items: center; gap: 24px; border-bottom: 1px solid var(--line); }
+    header { justify-content: space-between; padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    h1 span { margin-left: 12px; color: var(--muted); font-size: 14px; font-weight: 400; }
+    ul { margin: 0; padding: 0; }
+    li { position: relative; padding: 18px 0; }
+    .info { flex: 1; min-width: 0; overflow-wrap: anywhere; color: inherit; text-decoration: none; }
+    .info strong { font-size: 15px; font-weight: 500; }
+    .brief { display: block; margin-top: 5px; line-height: 1.6; color: var(--muted); }
+    .brief:empty { display: none; }
+    .status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+    .status::before { content: ""; width: 6px; height: 6px; background: #94a3b8; border-radius: 50%; }
+    .running::before { background: var(--ok); }
+    a.info::after { content: ""; position: absolute; inset: 0; }
+    a.info:hover strong, [data-action=up] { color: var(--accent); }
+    li button { position: relative; }
+    [data-action=down]:hover { color: #dc2626; }
+    #error { color: #b91c1c; }
+    @media (max-width: 520px) {
+      li { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+      .info { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Bobber<span>实例列表</span></h1>
+      <button class="btn" id="refresh" type="button">刷新</button>
+    </header>
+    ${rows ? `<ul>${rows}</ul>` : '<p class="brief">暂无实例</p>'}
+    <p role="alert" id="error"></p>
+  </main>
+  <script type="module">
+    const error = document.getElementById("error");
+    document.getElementById("refresh").onclick = () => location.reload();
+    window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+    for (const button of document.querySelectorAll("[data-instance]")) {
+      button.onclick = async () => {
+        const { instance, action } = button.dataset;
+        if (action === "down" && !confirm("停止实例「" + instance + "」？运行中的任务和事件监听将中断。")) return;
+        error.textContent = "";
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = label + "中…";
+        try {
+          const response = await fetch("/__hub/instances/" + encodeURIComponent(instance) + "/" + action, {
+            method: "POST", headers: { "X-Bobber-Action": "instance" }
+          });
+          const result = await response.json();
+          if (!response.ok) throw Error(result.error || "请刷新后重试");
+          location.reload();
+        } catch (e) {
+          error.textContent = label + "失败，" + e.message;
+          button.textContent = label;
+          button.disabled = false;
+        }
+      };
+    }
+  </script>
+</body>
+</html>`;
+}
+
+export function renderHubPage(selectedInstance?: string | null): string {
+  const payload = hubState(selectedInstance);
+  const { chat } = payload;
+  if (!payload.selectedInstance) return renderInstanceList(payload.instances);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -173,98 +268,37 @@ export function renderHubPage(selectedInstance?: string | null): string {
       min-width: 0;
     }
     .hub-brand {
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      color: var(--text);
+      color: var(--muted);
+      text-decoration: none;
+      white-space: nowrap;
     }
+    .hub-brand:hover { color: var(--accent); }
     .hub-sub {
       font-size: 12px;
       color: var(--muted);
     }
-    .inst-section {
-      padding: 14px 18px;
-      border-bottom: 1px solid var(--line);
-      background: var(--bg);
-      max-height: 244px;
-      overflow-y: auto;
-      scrollbar-width: thin;
-      flex-shrink: 0;
-    }
-    .inst-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, 280px);
-      gap: 14px;
-    }
-    .inst-card {
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 8px;
-      border: 1px solid var(--line);
-      border-radius: 0;
-      padding: 12px 14px;
-      background: var(--bg);
+    #hub-instance {
+      min-width: 0;
+      max-width: 42vw;
+      border: 0;
+      background: transparent;
+      font: inherit;
+      color: var(--muted);
       cursor: pointer;
-      transition: border-color .14s, background .14s;
-      min-height: 96px;
     }
-    .inst-card:hover {
-      border-color: #94a3b8;
+    ${chat ? CHAT_CSS : ""}
+    .hub-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+    #hub-inbox {
+      min-width: 0;
+      width: 100%;
+      flex: 1;
+      min-height: 0;
+      border: 0;
     }
-    .inst-card.active {
-      border-color: var(--text);
-      background: var(--bg);
-    }
-    .inst-card-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .inst-name {
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .badge {
-      font-size: 11px;
-      font-weight: 500;
-      padding: 1px 7px;
-      border-radius: 0;
-      border: 1px solid var(--line);
-      background: var(--bg);
-      color: var(--muted);
-      white-space: nowrap;
-      flex-shrink: 0;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .badge.up {
-      color: var(--text);
-      border-color: var(--line-strong);
-    }
-    .inst-brief {
-      font-size: 12px;
-      color: var(--muted);
-      line-height: 1.45;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-    }
-    .inst-foot {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 6px;
-      margin-top: 2px;
-    }
-    .inst-start-btn {
-      padding: 3px 8px;
-      font-size: 11.5px;
+    .hub-body[hidden] { display: none; }
+    @media (max-width: 560px) {
+      .hub-header { flex-wrap: wrap; padding: 6px 8px; gap: 4px; }
+      .hub-header-right { flex-wrap: wrap; }
     }
     .hub-body {
       flex: 1;
@@ -323,6 +357,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
       white-space: nowrap;
     }
     .folder-count {
+      margin-left: auto;
       font-size: 11px;
       color: var(--muted);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -636,28 +671,35 @@ export function renderHubPage(selectedInstance?: string | null): string {
 <body>
   <header class="hub-header">
     <div class="hub-header-left">
-      <span class="hub-brand">Bobber</span>
+      <a class="hub-brand" href="/hub">← 实例列表</a>
       <span class="hub-sub" id="hub-sub"></span>
+      <select aria-label="切换实例" id="hub-instance" hidden></select>
     </div>
     <div class="hub-header-right">
       <button type="button" class="btn" id="add-folder-btn">+ 分类</button>
       <button type="button" class="btn" id="add-group-btn">+ 分组</button>
       <button type="button" class="btn" id="toggle-archive-btn" hidden>归档</button>
+      ${chat ? CHAT_TOGGLE : ""}
       <button type="button" class="btn" id="hub-refresh-btn">刷新</button>
     </div>
   </header>
-  <section class="inst-section">
-    <div class="inst-grid" id="inst-strip"></div>
-  </section>
-  <main class="hub-body" id="hub-body"></main>
+  <div class="hub-workspace detail-body">
+    <iframe id="hub-inbox" title="收件箱" hidden></iframe>
+    <main class="hub-body" id="hub-body"></main>
+    ${chat ? CHAT_PANE : ""}
+  </div>
   <div class="modal-mask" id="hub-modal" hidden></div>
 
   <script id="hub-data" type="application/json">${safeJsonScript(payload)}</script>
   <script type="module">
     const state = JSON.parse(document.getElementById("hub-data").textContent || "{}");
+    ${chat ? chatClient() : ""}
+    const chat = state.chat ? await mountChat(state.chat, state.live, true) : null;
     const subEl = document.getElementById("hub-sub");
-    const stripEl = document.getElementById("inst-strip");
     const bodyEl = document.getElementById("hub-body");
+    const inbox = document.getElementById("hub-inbox");
+    const instanceSelect = document.getElementById("hub-instance");
+    instanceSelect.onchange = () => selectInstance(instanceSelect.value);
     const refreshBtn = document.getElementById("hub-refresh-btn");
     const addFolderBtn = document.getElementById("add-folder-btn");
     const addGroupBtn = document.getElementById("add-group-btn");
@@ -689,6 +731,61 @@ export function renderHubPage(selectedInstance?: string | null): string {
       if (ev.key === "Escape") closeContextMenu();
     });
 
+    // A same-origin home opts into the Hub's native menus with stable IDs.
+    // Keep mutations, archive semantics and dialogs in this window.
+    let liveTimer;
+    inbox.addEventListener("load", () => {
+      const doc = inbox.contentDocument;
+      if (!doc || !inbox.hasAttribute("src")) return;
+      const name = state.selectedInstance;
+      const tags = doc.createElement("style");
+      tags.textContent = GROUP_TAG_SHAPES.map(s =>
+        '[data-bobber-tag="' + s.key + '"] { box-shadow: inset 3px 0 ' + s.color + '; }'
+      ).join("\\n");
+      doc.head.append(tags);
+      doc.addEventListener("pointerdown", closeContextMenu, true);
+      doc.addEventListener("scroll", closeContextMenu, true);
+      doc.addEventListener("keydown", ev => {
+        if (ev.key === "Escape") closeContextMenu();
+      });
+      doc.addEventListener("contextmenu", ev => {
+        const node = ev.composedPath().find(el => el.dataset?.bobberGroup || el.dataset?.bobberFolder);
+        if (!node || name !== state.selectedInstance) return;
+        const group = node.dataset.bobberGroup;
+        const list = group ? state.live?.groups : state.live?.folders;
+        const item = list?.find(row => row.id === (group || node.dataset.bobberFolder));
+        if (!item) return;
+        ev.preventDefault();
+        ev.stopImmediatePropagation();
+        const rect = inbox.getBoundingClientRect();
+        const open = group ? openGroupMenu : openFolderMenu;
+        open(rect.left + ev.clientX, rect.top + ev.clientY, item);
+      }, true);
+      // Share the blueprint's socket. Message updates leave the Inbox and menus intact.
+      const api = inbox.contentWindow.bobber;
+      let groupsChanged = false;
+      const scheduleRefresh = () => {
+        if (liveTimer) return;
+        liveTimer = setTimeout(async () => {
+          liveTimer = null;
+          if (doc !== inbox.contentDocument) return;
+          if (groupsChanged) {
+            groupsChanged = false;
+            await fetchInstanceLive(name);
+            renderGroups();
+          } else {
+            chat?.refreshData();
+          }
+        }, 120);
+      };
+      api?.on("table", ({ tables }) => {
+        if (tables.some(t => t === "groups" || t === "folders")) groupsChanged = true;
+        if (groupsChanged || tables.includes("messages")) scheduleRefresh();
+      });
+      api?.on("open", scheduleRefresh);
+      scheduleRefresh();
+    });
+
     async function postMonitorApi(kind, payload) {
       const inst = currentInstanceObj();
       if (!inst) return false;
@@ -696,11 +793,19 @@ export function renderHubPage(selectedInstance?: string | null): string {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-      });
-      if (!res.ok) return false;
+      }).catch(() => null);
+      if (!res) {
+        alert("连接失败，请刷新重试。");
+        return false;
+      }
       const out = await res.json().catch(() => null);
+      if (!res.ok) {
+        alert(out?.error || "操作失败，请刷新后重试。");
+        return false;
+      }
       if (out && out.live) {
         state.live = out.live;
+        chat?.applyLive(out.live);
         renderGroups();
       } else {
         await refreshAll();
@@ -708,7 +813,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
       return true;
     }
 
-    function openModal({ title, confirmText, fields }) {
+    function openModal({ title, confirmText, fields = [], message }) {
       return new Promise((resolve) => {
         modalEl.replaceChildren();
         const box = document.createElement("form");
@@ -718,6 +823,11 @@ export function renderHubPage(selectedInstance?: string | null): string {
         h.className = "modal-title";
         h.textContent = title;
         box.appendChild(h);
+        if (message) {
+          const description = document.createElement("div");
+          description.textContent = message;
+          box.appendChild(description);
+        }
 
         const inputs = new Map();
         for (const f of fields) {
@@ -783,6 +893,49 @@ export function renderHubPage(selectedInstance?: string | null): string {
         const first = inputs.values().next().value;
         if (first && first.focus) first.focus();
       });
+    }
+
+    function openFolderMenu(x, y, folder) {
+      closeContextMenu();
+      const menu = document.createElement("div");
+      menu.className = "ctx-menu";
+
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "ctx-menu-item";
+      rename.textContent = "重命名";
+      rename.addEventListener("click", async () => {
+        closeContextMenu();
+        const result = await openModal({
+          title: "重命名文件夹",
+          confirmText: "保存",
+          fields: [{ name: "name", label: "文件夹名称", value: folder.name, required: true }],
+        });
+        const name = result?.name.trim();
+        if (name && name !== folder.name) await updateFolder({ action: "rename", name });
+      });
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "ctx-menu-item danger";
+      remove.textContent = "删除文件夹";
+      remove.addEventListener("click", async () => {
+        closeContextMenu();
+        const confirmed = await openModal({
+          title: "删除文件夹「" + folder.name + "」？",
+          message: "其中的组将移至未分类，消息会保留。",
+          confirmText: "删除文件夹",
+        });
+        if (confirmed) await updateFolder({ action: "delete" });
+      });
+
+      async function updateFolder(change) {
+        await postMonitorApi("folders", { id: folder.id, ...change });
+      }
+
+      menu.append(rename, remove);
+      showContextMenu(menu, x, y);
+      rename.focus({ preventScroll: true });
     }
 
     function openGroupMenu(x, y, g) {
@@ -866,6 +1019,10 @@ export function renderHubPage(selectedInstance?: string | null): string {
         menu.appendChild(delItem);
       }
 
+      showContextMenu(menu, x, y);
+    }
+
+    function showContextMenu(menu, x, y) {
       document.body.appendChild(menu);
       const rect = menu.getBoundingClientRect();
       const left = Math.min(x, window.innerWidth - rect.width - 8);
@@ -937,69 +1094,26 @@ export function renderHubPage(selectedInstance?: string | null): string {
       return (state.instances || []).find((i) => i.name === state.selectedInstance) || null;
     }
 
-    function renderStrip() {
-      stripEl.replaceChildren();
-      const list = state.instances || [];
-      const upCount = list.filter((i) => i.isUp).length;
-      if (subEl) subEl.textContent = "共 " + list.length + " 个实例 · " + upCount + " 运行中";
-
-      if (!list.length) {
-        const empty = document.createElement("div");
-        empty.className = "empty-state";
-        empty.style.gridColumn = "1 / -1";
-        empty.textContent = "暂无 Bobber 实例";
-        stripEl.appendChild(empty);
-        return;
-      }
-
-      for (const inst of list) {
-        const card = document.createElement("div");
-        card.className = "inst-card " + (inst.isUp ? "up" : "down") + (inst.name === state.selectedInstance ? " active" : "");
-        card.addEventListener("click", () => selectInstance(inst.name));
-
-        const top = document.createElement("div");
-        top.className = "inst-card-top";
-        const nameEl = document.createElement("span");
-        nameEl.className = "inst-name";
-        nameEl.textContent = inst.name;
-        const badge = document.createElement("span");
-        badge.className = "badge " + (inst.isUp ? "up" : "down");
-        badge.textContent = (inst.isUp ? "up" : "down") + (inst.port ? " · :" + inst.port : "");
-        top.appendChild(nameEl);
-        top.appendChild(badge);
-        card.appendChild(top);
-
-        const brief = document.createElement("div");
-        brief.className = "inst-brief";
-        brief.textContent = inst.brief || "无蓝图说明";
-        card.appendChild(brief);
-
-        const foot = document.createElement("div");
-        foot.className = "inst-foot";
-        const startBtn = document.createElement("button");
-        startBtn.type = "button";
-        startBtn.className = "btn inst-start-btn";
-        startBtn.textContent = "复制启动 Prompt";
-        startBtn.disabled = !!inst.isUp;
-        startBtn.title = inst.isUp ? "实例已运行中" : "复制启动该实例的 Prompt 发给 agy";
-        startBtn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          if (inst.isUp) return;
-          const prompt = "请帮我启动 Bobber 实例 " + inst.name + "（运行 bobber up " + inst.name + "），并确认运行正常。";
-          const ok = await copyPlainText(prompt);
-          startBtn.textContent = ok ? "已复制 ✓" : "复制失败";
-          setTimeout(() => { startBtn.textContent = "复制启动 Prompt"; }, 1600);
-        });
-        foot.appendChild(startBtn);
-        card.appendChild(foot);
-
-        stripEl.appendChild(card);
+    function renderInstanceHeader() {
+      const list = state.instances;
+      instanceSelect.hidden = list.length < 2;
+      subEl.hidden = !instanceSelect.hidden;
+      subEl.textContent = state.selectedInstance;
+      instanceSelect.replaceChildren(...list.map(inst =>
+        new Option(inst.name + (inst.isUp ? "" : " · 已停止"), inst.name, false, inst.name === state.selectedInstance)));
+      for (const option of instanceSelect.options) {
+        option.disabled = !list[option.index].isUp;
       }
     }
 
     function renderGroups() {
       bodyEl.replaceChildren();
       const inst = currentInstanceObj();
+      const url = inst?.inboxUrl;
+      if (url && inbox.getAttribute("src") !== url) inbox.src = url;
+      if (!url && inbox.hasAttribute("src")) inbox.removeAttribute("src");
+      inbox.hidden = !url || showArchived;
+      bodyEl.hidden = !inbox.hidden;
       if (!inst) {
         const empty = document.createElement("div");
         empty.className = "empty-state";
@@ -1015,10 +1129,11 @@ export function renderHubPage(selectedInstance?: string | null): string {
       const activeGroups = rawGroups.filter((g) => !g.archived && !g.retired);
       const archivedGroups = rawGroups.filter((g) => g.archived || g.retired);
       if (toggleArchiveBtn) {
-        toggleArchiveBtn.hidden = archivedGroups.length === 0 && !showArchived;
+        toggleArchiveBtn.hidden = !url && archivedGroups.length === 0 && !showArchived;
         toggleArchiveBtn.textContent = showArchived ? "返回活跃" : ("归档 (" + archivedGroups.length + ")");
       }
       const allGroups = showArchived ? archivedGroups : activeGroups;
+      if (!inbox.hidden) return;
       const folders = live && Array.isArray(live.folders) ? live.folders : [];
 
       if (!allGroups.length && (showArchived || !folders.length)) {
@@ -1046,7 +1161,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
       } else {
         for (const f of folders) {
           const gs = byFolder.get(f.id) || [];
-          sections.push({ title: f.name, groups: gs });
+          sections.push({ title: f.name, groups: gs, folder: f });
         }
         if (uncategorized.length) {
           sections.push({ title: folders.length ? "未分类" : "全部分组", groups: uncategorized });
@@ -1070,6 +1185,27 @@ export function renderHubPage(selectedInstance?: string | null): string {
         cntSpan.textContent = String(sec.groups.length);
         head.appendChild(titleSpan);
         head.appendChild(cntSpan);
+        if (sec.folder) {
+          head.title = "右键设置文件夹";
+          head.style.cursor = "context-menu";
+          block.addEventListener("contextmenu", (ev) => {
+            if (ev.target.closest(".group-card")) return;
+            ev.preventDefault();
+            openFolderMenu(ev.clientX, ev.clientY, sec.folder);
+          });
+          const settings = document.createElement("button");
+          settings.type = "button";
+          settings.className = "card-more-btn";
+          settings.title = "文件夹设置";
+          settings.setAttribute("aria-label", sec.title + " 文件夹设置");
+          settings.textContent = "···";
+          settings.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const r = settings.getBoundingClientRect();
+            openFolderMenu(r.right - 196, r.bottom + 4, sec.folder);
+          });
+          head.appendChild(settings);
+        }
         block.appendChild(head);
 
         const grid = document.createElement("div");
@@ -1169,8 +1305,7 @@ export function renderHubPage(selectedInstance?: string | null): string {
           detailBtn.setAttribute("aria-label", inst.isUp ? "查看详情" : "查看详情（请先启动上方实例）");
           detailBtn.addEventListener("click", () => {
             if (!inst.isUp) return;
-            const href = "/group/" + encodeURIComponent(inst.name) + "/" + encodeURIComponent(String(g.id || "")) + "?from=hub";
-            location.href = href;
+            location.href = "/group/" + encodeURIComponent(inst.name) + "/" + encodeURIComponent(String(g.id || ""));
           });
           actionsWrap.appendChild(detailBtn);
           foot.appendChild(actionsWrap);
@@ -1193,18 +1328,16 @@ export function renderHubPage(selectedInstance?: string | null): string {
       }
       try {
         const res = await fetch("/monitor/" + encodeURIComponent(name) + "/sequences", { cache: "no-store" });
-        if (res.ok) state.live = await res.json();
+        if (res.ok) {
+          state.live = await res.json();
+          chat?.applyLive(state.live);
+        }
       } catch {}
     }
 
-    async function selectInstance(name) {
+    function selectInstance(name) {
       if (state.selectedInstance === name && state.live) return;
-      state.selectedInstance = name;
-      showArchived = false;
-      closeContextMenu();
-      renderStrip();
-      await fetchInstanceLive(name);
-      renderGroups();
+      location.href = "/hub?instance=" + encodeURIComponent(name);
     }
 
     async function refreshAll() {
@@ -1213,11 +1346,16 @@ export function renderHubPage(selectedInstance?: string | null): string {
         const res = await fetch("/__hub/state" + (state.selectedInstance ? "?instance=" + encodeURIComponent(state.selectedInstance) : ""), { cache: "no-store" });
         if (res.ok) {
           const next = await res.json();
+          if (!next.selectedInstance) return location.replace("/hub");
+          if (JSON.stringify(state.chat) !== JSON.stringify(next.chat)) return location.reload();
           state.instances = next.instances || [];
           state.selectedInstance = next.selectedInstance || "";
           state.live = next.live || null;
-          renderStrip();
+          chat?.applyLive(state.live);
+          const previous = inbox.getAttribute("src");
+          renderInstanceHeader();
           renderGroups();
+          if (previous && previous === inbox.getAttribute("src")) inbox.contentWindow.location.reload();
         }
       } finally {
         refreshBtn.disabled = false;
@@ -1290,162 +1428,231 @@ export function renderHubPage(selectedInstance?: string | null): string {
 
     refreshBtn.addEventListener("click", refreshAll);
 
-    renderStrip();
+    renderInstanceHeader();
     renderGroups();
   </script>
 </body>
 </html>`;
 }
 
-export function renderGroupDetailPage(instanceName: string, groupId: string): string {
+function chatConfig(instanceName: string, groupId: string, kind: string | null) {
   const isUp = !!readPid(instanceName);
-  const { kind, url: blueprintUrl } = resolveGroupIndexPath(instanceName, groupId);
   let port = 0;
   let userRole = "";
+  let mentionRoles: string[] = [];
+  let chatFormatUrl: string | null = null;
   try {
     const cfg = readConfig(instanceName);
     port = cfg.port ?? 0;
     if (cfg.blueprint) {
       const targetKind = kind || resolveDefaultGroupKind(cfg.blueprint);
       userRole = targetKind ? (readGroupKindRouter(cfg.blueprint, targetKind)?.userRole || "") : "";
+      if (targetKind && groupId !== "__ungrouped__") {
+        const roles = loadProfiles(cfg.blueprint, targetKind).map(p => p.name);
+        mentionRoles = [...new Set([...roles, userRole || "user"])];
+      }
+      const formatter = join(cfg.blueprint, "chat-format.js");
+      if (isUp && existsSync(formatter) && statSync(formatter).isFile()) {
+        chatFormatUrl = `/instance/${encodeURIComponent(instanceName)}/chat-format.js`;
+      }
     }
   } catch {}
-  const live = buildLiveSequences(instanceName);
-  const hasBlueprint = Boolean(blueprintUrl);
-
-  const payload = {
-    instanceName,
-    encodedName: encodeURIComponent(instanceName),
-    groupId,
-    encodedGroupId: encodeURIComponent(groupId),
-    kind,
-    userRole,
-    hasBlueprint,
-    blueprintUrl,
-    isUp,
-    port,
-    live,
+  return {
+    instanceName, encodedName: encodeURIComponent(instanceName),
+    groupId, encodedGroupId: encodeURIComponent(groupId),
+    kind, userRole, mentionRoles, chatFormatUrl, isUp, port,
   };
+}
 
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escHtml(groupId)} · ${escHtml(instanceName)}</title>
-  <style>
-    ${BASE_CSS}
-    body {
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-    .detail-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 8px 12px;
-      border-bottom: 1px solid var(--line);
-      background: var(--surface);
-      flex-shrink: 0;
-    }
-    .detail-title-wrap {
-      min-width: 0;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .detail-back {
-      text-decoration: none;
-      color: var(--muted);
-      font-size: 12px;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .detail-back:hover { color: var(--text); }
-    .detail-back[hidden] { display: none; }
-    .detail-inst {
-      font-size: 11px;
-      padding: 2px 6px;
-      border: 1px solid var(--line-strong);
-      background: var(--bg);
-      color: var(--muted);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .detail-title {
-      font-weight: 600;
-      font-size: 13.5px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .detail-right {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-    .tabs {
-      display: inline-flex;
-      border: 1px solid var(--line-strong);
-      background: var(--bg);
-    }
-    .tab-btn {
-      appearance: none;
-      border: 0;
-      border-right: 1px solid var(--line);
-      background: transparent;
-      color: var(--muted);
-      padding: 4px 10px;
-      font-size: 12px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .tab-btn:last-child { border-right: 0; }
-    .tab-btn:hover { color: var(--text); background: var(--surface); }
-    .tab-btn.active {
-      background: var(--accent);
-      color: #ffffff;
-      font-weight: 500;
-    }
-    .tab-btn[hidden] { display: none; }
+function homeChat(instance: HubInstanceSummary | undefined, live: MonitorLiveSequences | null) {
+  if (!instance?.inboxUrl) return null;
+  const blueprint = readConfig(instance.name).blueprint;
+  // Use the same destination as an event with no explicit group.
+  const groupId = resolveInboundGroupKind(blueprint);
+  if (!groupId) return null;
+  const kind = live?.groups.find(g => g.id === groupId)?.kind || groupId;
+  return chatConfig(instance.name, groupId, kind);
+}
+
+const CHAT_CSS = `
     .detail-body {
+      position: relative;
       flex: 1;
       min-height: 0;
       display: flex;
-      flex-direction: column;
       overflow: hidden;
     }
     .pane {
       flex: 1;
+      min-width: 0;
       min-height: 0;
-      width: 100%;
       overflow-y: auto;
     }
     .pane[hidden] { display: none; }
-    .pane-blueprint {
-      overflow: hidden;
-    }
-    .pane-blueprint iframe {
-      display: block;
-      width: 100%;
-      height: 100%;
-      border: 0;
-      background: var(--bg);
-    }
     #pane-chat {
+      flex-direction: column;
+      overflow: hidden;
       background: var(--bg);
+    }
+    #pane-chat:not([hidden]) { display: flex; }
+    .split #pane-chat {
+      flex: 0 0 var(--chat-width);
+      border-left: 1px solid var(--line-strong);
+    }
+    .split.overlay #pane-chat {
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: min(400px, 100%);
+      z-index: 1;
+      box-shadow: -6px 0 24px rgb(15 23 42 / 12%);
+    }
+    #chat-toggle:not([hidden]) {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid var(--line-strong);
+    }
+    #chat-toggle[aria-expanded="true"] { color: var(--accent); background: #eff6ff; }
+    #chat-divider {
+      position: absolute;
+      z-index: 1;
+      inset: 0 var(--chat-width) 0 auto;
+      width: 12px;
+      transform: translateX(50%);
+      cursor: col-resize;
+      touch-action: none;
+      user-select: none;
+    }
+    #chat-divider::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: calc(50% - 20px);
+      width: 4px;
+      height: 40px;
+      border-radius: 2px;
+      background: var(--line-strong);
+    }
+    #chat-divider:hover::after, #chat-divider:focus-visible::after,
+    .resizing #chat-divider::after { background: var(--accent); }
+    .resizing { cursor: col-resize; user-select: none; }
+    .resizing iframe { pointer-events: none; }
+    .chat-heading {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--line);
+      font-weight: 600;
+    }
+    .chat-heading svg { color: var(--accent); }
+    #chat-latest {
+      margin-left: auto;
+      padding: 0;
+      color: var(--accent);
+      font-size: 12px;
+    }
+    .chat-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
     }
     .chat-list {
       max-width: 1000px;
       margin: 0 auto;
-      padding: 28px 40px 44px;
+      padding: 20px clamp(12px, 3vw, 36px);
       display: flex;
       flex-direction: column;
-      gap: 32px;
+      gap: 22px;
       background: var(--bg);
+    }
+    .split .chat-list { padding: 16px 14px; gap: 18px; }
+    .split .msg-row .msg-bubble { font-size: 13px; padding: 9px 11px; line-height: 1.6; }
+    .split .msg-row.formatted { padding: 10px 11px; }
+    .split .tok-pill { display: none; }
+    .composer {
+      width: 100%;
+      max-width: 1000px;
+      margin-inline: auto;
+      padding: 10px clamp(12px, 3vw, 36px) 14px;
+      flex-shrink: 0;
+    }
+    .split .composer { padding: 10px 14px 14px; }
+    .composer-box {
+      position: relative;
+      border: 1px solid var(--line-strong);
+      padding: 10px;
+      background: var(--bg);
+    }
+    .composer-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px #2563eb12;
+    }
+    #chat-input {
+      display: block;
+      width: 100%;
+      min-height: 42px;
+      max-height: min(20vh, 144px);
+      padding: 0;
+      resize: none;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      font: inherit;
+      line-height: 1.6;
+      color: var(--text);
+    }
+    #chat-input::placeholder { color: var(--muted); }
+    #mention-list {
+      position: absolute;
+      inset: auto -1px calc(100% + 5px);
+      z-index: 2;
+      max-height: min(280px, 40vh);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background: var(--bg);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 4px 16px rgb(15 23 42 / 12%);
+      padding: 4px;
+    }
+    #mention-list [role="option"] {
+      padding: 8px 10px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+    #mention-list [role="option"]:hover { background: var(--surface); }
+    #mention-list [aria-selected="true"] { color: var(--accent); background: #eff6ff; }
+    .composer-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    #chat-send {
+      border: 0;
+      padding: 6px 15px;
+      color: white;
+      background: var(--accent);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    #chat-send:hover:not(:disabled) { background: var(--accent-hover); }
+    #chat-send:disabled { background: #e2e8f0; color: #64748b; cursor: default; }
+    #chat-error { color: #b91c1c; font-size: 12px; overflow-wrap: anywhere; }
+    #chat-error:not(:empty) { margin-bottom: 6px; }
+    @media (max-width: 780px) {
+      .split .chat-heading { padding: 6px 12px; }
+      .split .composer { padding: 6px 10px 8px; }
+      .split .composer-box { padding: 6px 8px; }
+      .split #chat-input { min-height: 24px; max-height: 10vh; }
+      .split .composer-actions { margin-top: 2px; }
     }
     .sys-line {
       text-align: center;
@@ -1462,6 +1669,9 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
     .msg-meta {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
+      max-width: 100%;
+      overflow-wrap: anywhere;
       gap: 6px;
       font-size: 11.5px;
       color: var(--muted);
@@ -1506,6 +1716,20 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
       border: 1px solid #bfdbfe;
       padding: 10px 16px;
     }
+    .msg-row.formatted {
+      border: 1px solid var(--line);
+      padding: 12px 14px;
+    }
+    .formatted .msg-meta {
+      width: 100%;
+      flex-wrap: wrap;
+      font-size: 12px;
+      margin-bottom: 8px;
+    }
+    .formatted strong { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+    .formatted time { margin-left: auto; white-space: nowrap; }
+    .formatted .msg-body { white-space: pre-wrap; font-size: 13.5px; line-height: 1.5; max-width: 100%; }
+    .formatted a { color: var(--accent); }
     .msg-body {
       color: #334155;
       min-width: 0;
@@ -1554,6 +1778,159 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
       font-weight: 600;
       font-size: 0.94em;
     }
+    .empty {
+      padding: 36px 16px;
+      text-align: center;
+      color: var(--muted);
+    }
+`;
+
+const CHAT_TOGGLE = `
+      <button type="button" class="btn" id="chat-toggle" aria-controls="pane-chat" aria-expanded="false" hidden>
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <rect x="1.75" y="3" width="16.5" height="14" rx="2"/><path d="M12 3v14"/>
+        </svg>
+        <span>打开群聊</span>
+      </button>
+`;
+
+const CHAT_PANE = `
+    <div id="chat-divider" role="separator" tabindex="0" aria-label="调整群聊宽度"
+         aria-orientation="vertical" aria-controls="pane-chat" hidden></div>
+    <section class="pane" id="pane-chat" hidden>
+      <div class="chat-heading">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1Z"/>
+          <path d="M7 9h10M7 13h6"/>
+        </svg>
+        Bobber 群聊
+        <button type="button" class="btn" id="chat-latest" hidden>↓ 回到最新</button>
+      </div>
+      <div class="chat-scroll" id="chat-scroll" tabindex="0" aria-label="聊天记录">
+        <div class="chat-list" id="chat-list"></div>
+      </div>
+      <form class="composer" id="chat-form">
+        <div id="chat-error" role="alert"></div>
+        <div class="composer-box">
+          <div id="mention-list" role="listbox" aria-label="群成员" hidden></div>
+          <textarea id="chat-input" rows="1" aria-label="发到当前 Bobber 群" aria-autocomplete="list"
+                    aria-controls="mention-list" placeholder="发送消息，输入 @ 查看群成员" disabled></textarea>
+          <div class="composer-actions">
+            <span id="chat-hint">Enter 发送 · Shift + Enter 换行</span>
+            <button type="submit" id="chat-send" disabled>发送</button>
+          </div>
+        </div>
+      </form>
+    </section>
+`;
+
+export function renderGroupDetailPage(instanceName: string, groupId: string): string {
+  const { kind, url: blueprintUrl } = resolveGroupIndexPath(instanceName, groupId);
+  const hasBlueprint = Boolean(blueprintUrl);
+  const payload = {
+    ...chatConfig(instanceName, groupId, kind),
+    hasBlueprint, blueprintUrl, live: buildLiveSequences(instanceName),
+  };
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escHtml(groupId)} · ${escHtml(instanceName)}</title>
+  <style>
+    ${BASE_CSS}
+    body {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .detail-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .detail-title-wrap {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .detail-home {
+      display: grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .detail-home:is(:hover, :focus-visible) { color: var(--accent); }
+    .detail-inst {
+      font-size: 11px;
+      padding: 2px 6px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .detail-title {
+      font-weight: 600;
+      font-size: 13.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .detail-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .tabs {
+      display: inline-flex;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+    }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      border-right: 1px solid var(--line);
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn:last-child { border-right: 0; }
+    .tab-btn:hover { color: var(--text); background: var(--surface); }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 500;
+    }
+    ${CHAT_CSS}
+    .pane-blueprint {
+      overflow: hidden;
+    }
+    .pane-blueprint iframe {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: var(--bg);
+    }
+    @media (max-width: 780px) {
+      .detail-top { flex-wrap: wrap; gap: 5px; padding: 6px 10px; }
+      .detail-right { gap: 4px; }
+      .tab-btn { padding: 4px 8px; }
+    }
     .usage-wrap {
       max-width: 1000px;
       margin: 0 auto;
@@ -1574,6 +1951,7 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
     .kpi-val { font-size: 18px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
     .usage-card {
+      overflow-x: auto;
       border: 1px solid var(--line);
       background: var(--bg);
       margin-bottom: 14px;
@@ -1600,53 +1978,64 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
       text-align: right;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-    .empty {
-      padding: 36px 16px;
-      text-align: center;
-      color: var(--muted);
-    }
   </style>
 </head>
 <body>
   <header class="detail-top">
     <div class="detail-title-wrap">
-      <a class="detail-back" id="detail-back" href="/hub?instance=${encodeURIComponent(instanceName)}" hidden>← 返回</a>
+      <a class="detail-home" href="/hub?instance=${encodeURIComponent(instanceName)}" title="回到首页" aria-label="回到首页">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 10 12 2.5 21 10v11h-6v-7H9v7H3Z"/>
+        </svg>
+      </a>
       <span class="detail-inst">${escHtml(instanceName)}</span>
       <span class="detail-title" id="detail-title">${escHtml(groupId)}</span>
     </div>
     <div class="detail-right">
       <div class="tabs" id="detail-tabs">
-        <button type="button" class="tab-btn" id="tab-blueprint" data-tab="blueprint" ${hasBlueprint ? "" : "hidden"}>蓝图</button>
-        <button type="button" class="tab-btn" id="tab-chat" data-tab="chat">群聊</button>
+        <button type="button" class="tab-btn" id="tab-split" data-tab="split">${hasBlueprint ? "工作台" : "群聊"}</button>
         <button type="button" class="tab-btn" id="tab-usage" data-tab="usage">Token 消耗</button>
       </div>
+    ${CHAT_TOGGLE}
       <button type="button" class="btn" id="detail-refresh-btn">刷新</button>
     </div>
   </header>
 
   <main class="detail-body">
     <section class="pane pane-blueprint" id="pane-blueprint" hidden>
-      <iframe id="blueprint-iframe"></iframe>
-    </section>
-    <section class="pane" id="pane-chat" hidden>
-      <div class="chat-list" id="chat-list"></div>
+      <iframe id="blueprint-iframe" title="蓝图"></iframe>
     </section>
     <section class="pane" id="pane-usage" hidden>
       <div class="usage-wrap" id="usage-wrap"></div>
     </section>
+    ${CHAT_PANE}
   </main>
 
   <script id="detail-data" type="application/json">${safeJsonScript(payload)}</script>
   <script type="module">
     const data = JSON.parse(document.getElementById("detail-data").textContent || "{}");
-    let liveState = data.live || null;
-    let activeTab = data.hasBlueprint ? "blueprint" : "chat";
+    ${chatClient()}
+    await mountChat(data, data.live);
+  </script>
+</body>
+</html>`;
+}
+
+function chatClient(): string {
+  return `
+  async function mountChat(data, liveState, home = false) {
+    // A blueprint can format inbound events in the browser, without changing the message log.
+    let formatChatMessage;
+    if (data.chatFormatUrl) {
+      try {
+        ({ formatChatMessage } = await import(data.chatFormatUrl));
+      } catch (err) {
+        console.warn("Chat formatter unavailable", err);
+      }
+    }
+
 
     const titleEl = document.getElementById("detail-title");
-    const backEl = document.getElementById("detail-back");
-    if (backEl && new URLSearchParams(location.search).get("from") === "hub") {
-      backEl.hidden = false;
-    }
     const refreshBtn = document.getElementById("detail-refresh-btn");
     const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
     const paneBlueprint = document.getElementById("pane-blueprint");
@@ -1654,6 +2043,18 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
     const paneUsage = document.getElementById("pane-usage");
     const bpIframe = document.getElementById("blueprint-iframe");
     const chatListEl = document.getElementById("chat-list");
+    const chatScroll = document.getElementById("chat-scroll");
+    const latestBtn = document.getElementById("chat-latest");
+    const chatForm = document.getElementById("chat-form");
+    const chatInput = document.getElementById("chat-input");
+    const sendBtn = document.getElementById("chat-send");
+    const chatError = document.getElementById("chat-error");
+    const chatHint = document.getElementById("chat-hint");
+    let sending = false;
+    let followLatest = true;
+    let lastMessages = "";
+    let revision = 0;
+    let renderedRevision = 0;
     const usageWrapEl = document.getElementById("usage-wrap");
 
     function fmtTok(n) {
@@ -1688,6 +2089,36 @@ export function renderGroupDetailPage(instanceName: string, groupId: string): st
     }
 
 ${MONITOR_MD_JS}
+
+    function renderFormattedMessage(m) {
+      if (typeof formatChatMessage !== "function") return null;
+      try {
+        const parts = formatChatMessage(m);
+        if (!Array.isArray(parts) || !parts.length) return null;
+        const fragment = document.createDocumentFragment();
+        for (const part of parts) {
+          const row = document.createElement("div");
+          row.className = "msg-row inbound formatted";
+          row.dataset.msgId = m.id;
+          const meta = document.createElement("div");
+          meta.className = "msg-meta";
+          const name = document.createElement("strong");
+          name.textContent = part.name || "";
+          const time = document.createElement("time");
+          time.textContent = fmtTime(part.ts || m.ts);
+          meta.append(name, time);
+          const body = document.createElement("div");
+          body.className = "msg-body";
+          body.append(part.body);
+          row.append(meta, body);
+          fragment.append(row);
+        }
+        return fragment;
+      } catch (err) {
+        console.warn("Could not format chat message", m.id, err);
+        return null;
+      }
+    }
 
     function renderBubble(m, isInbound) {
       const isUser = String(m.from || "").startsWith("user:");
@@ -1758,29 +2189,275 @@ ${MONITOR_MD_JS}
       return groups.find((g) => g.id === data.groupId) || null;
     }
 
-    function applyTab(tab) {
-      if (tab === "blueprint" && !data.hasBlueprint) tab = "chat";
-      activeTab = tab;
-      for (const btn of tabBtns) {
-        btn.classList.toggle("active", btn.dataset.tab === activeTab);
+    const workspace = paneChat.parentElement;
+    const chatToggle = document.getElementById("chat-toggle");
+    const divider = document.getElementById("chat-divider");
+    const narrow = window.matchMedia("(width < 1000px)");
+    const widthKey = "bobber.workspace.chatWidth";
+    const minWidth = 400;
+    let preferredWidth = minWidth;
+    try {
+      const saved = Number(localStorage.getItem(widthKey));
+      if (Number.isFinite(saved) && saved >= minWidth) preferredWidth = saved;
+    } catch {}
+    let desktopOpen = true;
+    let overlayOpen = false;
+    let drag = null;
+
+    function maxChatWidth() {
+      return Math.floor(workspace.clientWidth * 0.4);
+    }
+
+    function setChatWidth(width) {
+      const max = maxChatWidth();
+      const value = Math.max(minWidth, Math.min(Math.round(width), max));
+      workspace.style.setProperty("--chat-width", value + "px");
+      divider.hidden = max <= minWidth;
+      divider.setAttribute("aria-valuemin", String(minWidth));
+      divider.setAttribute("aria-valuemax", String(max));
+      divider.setAttribute("aria-valuenow", String(value));
+      divider.setAttribute("aria-valuetext", value + " 像素");
+      return value;
+    }
+
+    function saveChatWidth() {
+      try { localStorage.setItem(widthKey, String(preferredWidth)); } catch {}
+    }
+
+    function endDrag() {
+      if (!drag) return;
+      const { id } = drag;
+      drag = null;
+      workspace.classList.remove("resizing");
+      if (divider.hasPointerCapture(id)) divider.releasePointerCapture(id);
+      saveChatWidth();
+    }
+
+    divider.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || drag) return;
+      divider.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, width: paneChat.offsetWidth };
+      workspace.classList.add("resizing");
+    });
+    divider.addEventListener("pointermove", (event) => {
+      if (!drag || drag.id !== event.pointerId) return;
+      preferredWidth = setChatWidth(drag.width + drag.x - event.clientX);
+    });
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      divider.addEventListener(name, (event) => {
+        if (drag && drag.id === event.pointerId) endDrag();
+      });
+    }
+    window.addEventListener("blur", endDrag);
+    divider.addEventListener("keydown", (event) => {
+      const width = paneChat.offsetWidth;
+      const next = { ArrowLeft: width + 16, ArrowRight: width - 16, Home: minWidth, End: maxChatWidth() };
+      if (!Object.hasOwn(next, event.key)) return;
+      event.preventDefault();
+      preferredWidth = setChatWidth(next[event.key]);
+      saveChatWidth();
+    });
+
+    function syncChat() {
+      const split = home || !paneBlueprint.hidden || !paneUsage.hidden;
+      const open = narrow.matches ? overlayOpen : desktopOpen;
+      workspace.classList.toggle("split", split);
+      workspace.classList.toggle("overlay", split && narrow.matches);
+      chatToggle.hidden = !split;
+      chatToggle.setAttribute("aria-expanded", String(open));
+      chatToggle.querySelector("span").textContent = open ? "收起群聊" : "打开群聊";
+      paneChat.hidden = split && !open;
+      if (!split || narrow.matches || !open) divider.hidden = true;
+      if (paneChat.hidden) return;
+      if (split && !narrow.matches) setChatWidth(preferredWidth);
+      sizeInput();
+      if (followLatest) scrollChatToBottom();
+    }
+
+    chatToggle.addEventListener("click", () => {
+      if (narrow.matches) overlayOpen = !overlayOpen;
+      else desktopOpen = !desktopOpen;
+      syncChat();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.isComposing && overlayOpen && !paneChat.hidden) {
+        overlayOpen = false;
+        syncChat();
+        chatToggle.focus();
       }
-      paneBlueprint.hidden = activeTab !== "blueprint";
-      paneChat.hidden = activeTab !== "chat";
-      paneUsage.hidden = activeTab !== "usage";
-      if (activeTab === "blueprint" && data.blueprintUrl && !bpIframe.src) {
+    });
+    narrow.addEventListener("change", () => {
+      endDrag();
+      overlayOpen = false;
+      syncChat();
+    });
+
+    function applyTab(tab) {
+      const showUsage = tab === "usage";
+      for (const btn of tabBtns) {
+        btn.classList.toggle("active", btn.dataset.tab === tab);
+        btn.setAttribute("aria-pressed", String(btn.dataset.tab === tab));
+      }
+      paneBlueprint.hidden = !data.hasBlueprint || showUsage;
+      paneUsage.hidden = !showUsage;
+      if (!paneBlueprint.hidden && data.blueprintUrl && !bpIframe.src) {
         bpIframe.src = data.blueprintUrl;
       }
-      if (activeTab === "chat") {
-        scrollChatToBottom();
-      }
+      syncChat();
     }
 
     function scrollChatToBottom() {
-      paneChat.scrollTop = paneChat.scrollHeight;
-      requestAnimationFrame(() => {
-        paneChat.scrollTop = paneChat.scrollHeight;
-      });
+      followLatest = true;
+      latestBtn.hidden = true;
+      chatScroll.scrollTop = chatScroll.scrollHeight;
     }
+
+    latestBtn.addEventListener("click", scrollChatToBottom);
+    chatScroll.addEventListener("scroll", () => {
+      if (paneChat.hidden) return;
+      followLatest = chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop < 32;
+      latestBtn.hidden = followLatest;
+    });
+    const chatResize = new ResizeObserver(() => {
+      if (followLatest && !paneChat.hidden) scrollChatToBottom();
+    });
+    chatResize.observe(chatScroll);
+    chatResize.observe(chatListEl);
+    window.addEventListener("resize", syncChat);
+    new ResizeObserver(() => {
+      if (!paneChat.hidden) sizeInput();
+    }).observe(paneChat);
+
+    function sizeInput() {
+      chatInput.style.height = "auto";
+      chatInput.style.height = chatInput.scrollHeight + "px";
+    }
+
+    const mentionList = document.getElementById("mention-list");
+    let activeMention = 0;
+
+    function closeMentions() {
+      mentionList.hidden = true;
+      chatInput.removeAttribute("aria-activedescendant");
+    }
+
+    function mentionAtCursor() {
+      const end = chatInput.selectionStart;
+      if (chatInput.disabled || end !== chatInput.selectionEnd) return null;
+      // Allow Chinese text immediately before @, but skip email addresses and URLs.
+      const match = chatInput.value.slice(0, end).match(/(?:^|[^\\w./+%-])[@＠]([\\w-]*)$/);
+      if (!match) return null;
+      return { start: end - match[1].length - 1, end, query: match[1].toLowerCase() };
+    }
+
+    function highlightMention(index) {
+      const options = mentionList.children;
+      options[activeMention]?.setAttribute("aria-selected", "false");
+      activeMention = (index + options.length) % options.length;
+      const option = options[activeMention];
+      option.setAttribute("aria-selected", "true");
+      chatInput.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    }
+
+    function updateMentions() {
+      const token = mentionAtCursor();
+      if (!token) return closeMentions();
+      const roles = data.mentionRoles.filter(role => role.toLowerCase().includes(token.query));
+      if (!roles.length) return closeMentions();
+      mentionList.replaceChildren(...roles.map((role, i) => {
+        const option = document.createElement("div");
+        option.id = "mention-" + i;
+        option.setAttribute("role", "option");
+        option.textContent = "@" + role + (role === (USER_ROLE || "user") ? "（我）" : "");
+        option.addEventListener("click", () => chooseMention(role));
+        return option;
+      }));
+      mentionList.hidden = false;
+      highlightMention(0);
+    }
+
+    function chooseMention(role) {
+      const token = mentionAtCursor();
+      closeMentions();
+      if (!token) return;
+      chatInput.setRangeText("@" + role + " ", token.start, token.end, "end");
+      chatInput.focus({ preventScroll: true });
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    mentionList.addEventListener("mousedown", ev => ev.preventDefault());
+    chatInput.addEventListener("blur", closeMentions);
+    chatInput.addEventListener("click", updateMentions);
+    chatInput.addEventListener("compositionstart", closeMentions);
+    chatInput.addEventListener("compositionend", updateMentions);
+    chatInput.addEventListener("keyup", ev => {
+      if (!ev.isComposing && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) updateMentions();
+    });
+
+    function updateComposer() {
+      const group = currentGroup();
+      const reason = !data.isUp ? "实例未运行" :
+        (!group && !home) || group?.isUngrouped ? "请选择具体分组" :
+        group?.archived || group?.retired ? "分组已归档，请先恢复" : "";
+      chatInput.disabled = !!reason;
+      if (reason) closeMentions();
+      chatHint.textContent = reason || "Enter 发送 · Shift + Enter 换行";
+      sendBtn.disabled = !!reason || sending || !chatInput.value.trim();
+      sendBtn.textContent = sending ? "发送中…" : "发送";
+    }
+
+    chatInput.addEventListener("input", (ev) => {
+      chatError.textContent = "";
+      sizeInput();
+      updateComposer();
+      if (!ev.isComposing) updateMentions();
+    });
+    chatInput.addEventListener("keydown", (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (!mentionList.hidden && !ev.shiftKey && ["ArrowUp", "ArrowDown", "Escape", "Enter", "Tab"].includes(ev.key)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.key === "Escape") closeMentions();
+        else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") highlightMention(activeMention + (ev.key === "ArrowUp" ? -1 : 1));
+        else if (!ev.repeat) mentionList.children[activeMention].click();
+        return;
+      }
+      if (ev.key !== "Enter" || ev.shiftKey) return;
+      ev.preventDefault();
+      if (!ev.repeat && !sendBtn.disabled) chatForm.requestSubmit();
+    });
+    chatForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const draft = chatInput.value;
+      if (sending || chatInput.disabled || !draft.trim()) return;
+      closeMentions();
+      sending = true;
+      chatError.textContent = "";
+      updateComposer();
+      chatInput.focus({ preventScroll: true });
+      const request = ++revision;
+      try {
+        const res = await fetch("/monitor/" + data.encodedName + "/emit", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ group: data.groupId, text: draft.trim() }),
+        });
+        const result = await res.json();
+        if (!res.ok || !result.ok || !result.id) throw new Error(result.error || "未收到入队确认");
+        if (chatInput.value === draft) {
+          chatInput.value = "";
+          sizeInput();
+        }
+        applyLive(result.live, request);
+        scrollChatToBottom();
+      } catch (err) {
+        chatError.textContent = "未确认发送，请核对群聊后再试。" + err.message;
+      } finally {
+        sending = false;
+        updateComposer();
+      }
+    });
 
     function fmtTime(ts) {
       if (!ts) return "";
@@ -1791,9 +2468,18 @@ ${MONITOR_MD_JS}
     }
 
     function renderChat(g) {
-      chatListEl.replaceChildren();
       const rawMsgs = g && Array.isArray(g.messages) ? g.messages : [];
       const msgs = rawMsgs.filter((m) => m.from !== "router" && m.from !== "super");
+      const snapshot = JSON.stringify(msgs);
+      if (snapshot === lastMessages) return;
+      lastMessages = snapshot;
+      // The monitor drops the oldest runs as messages arrive. Keep the visible row in place.
+      const previousTop = chatScroll.scrollTop;
+      const edge = chatScroll.getBoundingClientRect().top;
+      const anchor = !followLatest && !paneChat.hidden &&
+        Array.from(chatListEl.children).find(row => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
+      const offset = anchor && anchor.getBoundingClientRect().top - edge;
+      chatListEl.replaceChildren();
       if (!msgs.length) {
         const empty = document.createElement("div");
         empty.className = "empty";
@@ -1811,10 +2497,14 @@ ${MONITOR_MD_JS}
         }
 
         const isAgent = String(m.from || "").startsWith("agent:");
-        chatListEl.appendChild(renderBubble(m, !isAgent));
+        const formatted = isAgent ? null : renderFormattedMessage(m);
+        chatListEl.appendChild(formatted || renderBubble(m, !isAgent));
       }
-      if (activeTab === "chat") {
-        scrollChatToBottom();
+      if (followLatest) scrollChatToBottom();
+      else {
+        const match = anchor && Array.from(chatListEl.children).find(row =>
+          row.dataset.msgId === anchor.dataset.msgId && row.textContent === anchor.textContent);
+        chatScroll.scrollTop = match ? chatScroll.scrollTop + match.getBoundingClientRect().top - edge - offset : previousTop;
       }
     }
 
@@ -1881,32 +2571,42 @@ ${MONITOR_MD_JS}
 
     function renderAll() {
       const g = currentGroup();
-      if (g && g.label) titleEl.textContent = g.label;
+      if (titleEl && g?.label) titleEl.textContent = g.label;
+      updateComposer();
       renderChat(g);
-      renderUsage(g);
+      if (!home) renderUsage(g);
+    }
+
+    // A table notification can race the send response. Never repaint an older snapshot.
+    function applyLive(next, request = ++revision) {
+      if (!next || request < renderedRevision) return;
+      renderedRevision = request;
+      liveState = next;
+      renderAll();
     }
 
     async function refreshData(reloadIframe = false) {
-      refreshBtn.disabled = true;
+      const request = ++revision;
+      if (refreshBtn) refreshBtn.disabled = true;
       try {
         const res = await fetch("/monitor/" + data.encodedName + "/sequences", { cache: "no-store" });
-        if (res.ok) {
-          liveState = await res.json();
-          renderAll();
-        }
+        if (res.ok) applyLive(await res.json(), request);
         if (reloadIframe && data.hasBlueprint && data.blueprintUrl && bpIframe.src) {
           bpIframe.src = data.blueprintUrl + "&_r=" + Date.now();
         }
+      } catch (err) {
+        console.warn("Unable to refresh group", err);
       } finally {
-        refreshBtn.disabled = false;
+        if (refreshBtn) refreshBtn.disabled = false;
       }
     }
 
     for (const btn of tabBtns) {
       btn.addEventListener("click", () => applyTab(btn.dataset.tab));
     }
-    refreshBtn.addEventListener("click", () => refreshData(true));
+    refreshBtn?.addEventListener("click", () => refreshData(true));
 
+    let refreshTimer;
     function connectWs() {
       if (!data.isUp) return;
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -1914,16 +2614,23 @@ ${MONITOR_MD_JS}
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === "table") refreshData(false);
+          if (msg.type === "table" && !refreshTimer) {
+            refreshTimer = setTimeout(() => {
+              refreshTimer = null;
+              refreshData(false);
+            }, 80);
+          }
         } catch {}
       };
+      ws.onopen = () => refreshData(false);
       ws.onclose = () => setTimeout(connectWs, 3000);
     }
 
-    applyTab(activeTab);
+    if (home) syncChat();
+    else applyTab("split");
     renderAll();
-    connectWs();
-  </script>
-</body>
-</html>`;
+    if (!home) connectWs();
+    return { applyLive, refreshData };
+  }
+`;
 }

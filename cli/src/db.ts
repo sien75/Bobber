@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { listGroupKinds, readGroupKindRouter } from "./instance.ts";
 
 export const BUILTIN_TABLES = [
   "agents",
@@ -236,10 +237,36 @@ export function setGroupTitle(db: Database, groupId: string, title: string): { i
   return { id, title: clean };
 }
 
-export function createGroup(
-  db: Database,
-  opts: { id?: string; title: string; folderId?: string | null; kind?: string | null },
-): GroupRow {
+interface CreateGroupOptions {
+  id?: string;
+  title: string;
+  folderId?: string | null;
+  kind?: string | null;
+}
+
+// Both live and offline creation use the same per-kind folder policy.
+export function createBlueprintGroup(db: Database, blueprint: string, opts: CreateGroupOptions): GroupRow {
+  const explicit = opts.folderId?.trim();
+  if (explicit) {
+    const folderId = explicit === "none" ? null : resolveFolderId(db, explicit);
+    return createGroup(db, { ...opts, folderId });
+  }
+  const kind = opts.kind?.trim();
+  const name = kind && listGroupKinds(blueprint).includes(kind)
+    ? readGroupKindRouter(blueprint, kind)?.defaultFolder
+    : undefined;
+  if (!name) return createGroup(db, opts);
+
+  // Serialize first use of a folder and roll it back if group creation fails.
+  return db.transaction(() => {
+    const matches = db.query("SELECT id FROM folders WHERE name = ?").all(name) as { id: string }[];
+    if (matches.length > 1) throw new Error(`multiple folders named "${name}"; specify folder id`);
+    const folderId = matches[0]?.id ?? createFolder(db, name).id;
+    return createGroup(db, { ...opts, folderId });
+  }).immediate();
+}
+
+export function createGroup(db: Database, opts: CreateGroupOptions): GroupRow {
   const title = String(opts.title ?? "").trim();
   if (!title) throw new Error("group title is empty");
   const rawId = opts.id ? normalizeGroupId(opts.id, { stripNewPrefix: true }) : null;

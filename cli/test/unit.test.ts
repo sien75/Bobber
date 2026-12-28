@@ -20,6 +20,38 @@ class ChatRouterEngine extends BaseEngine {
   }
 }
 
+test("root inbox can supply only a home or a complete inbound kind without duplicating groups/inbox", async () => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { listGroupKinds, resolveInboundGroupKind } = await import("../src/instance.ts");
+  const { applyTables } = await import("../src/tables.ts");
+  const { loadProfiles } = await import("../src/agents.ts");
+  const dir = mkdtempSync(join(tmpdir(), "bobber-home-"));
+  const db = new Database(":memory:");
+  try {
+    for (const rel of ["inbox/views", "inbox/roles", "inbox/tables", "groups/default"]) {
+      mkdirSync(join(dir, rel), { recursive: true });
+    }
+    writeFileSync(join(dir, "groups/default/router.md"), "Default");
+    writeFileSync(join(dir, "inbox/views/index.html"), "Inbox");
+    expect(listGroupKinds(dir)).toEqual(["default"]);
+    mkdirSync(join(dir, "groups/inbox"));
+    writeFileSync(join(dir, "groups/inbox/router.md"), "Legacy");
+    writeFileSync(join(dir, "inbox/router.md"), "---\ninbound: true\n---\nClassify");
+    writeFileSync(join(dir, "inbox/roles/classifier.md"), "Classify");
+    writeFileSync(join(dir, "inbox/tables/events.sql"), "CREATE TABLE IF NOT EXISTS events (id INTEGER);");
+    expect(listGroupKinds(dir)).toEqual(["default", "inbox"]);
+    expect(resolveInboundGroupKind(dir)).toBe("inbox");
+    expect(loadProfiles(dir, "inbox").map(p => p.name)).toEqual(["classifier"]);
+    applyTables(db, dir);
+    expect(db.query("SELECT * FROM events").all()).toEqual([]);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cron", () => {
   const f = parseCron("*/15 9-17 * * 1-5");
   expect(cronMatches(f, new Date(2026, 10, 30, 9, 30))).toBe(true); // Mon
@@ -488,6 +520,19 @@ test("gateway renders hub at / and /hub, group detail at /group/<name>/<gid>, an
 
     const hubRes = await fetch(`${base}/hub`);
     expect(hubRes.status).toBe(200);
+    expect(await hubRes.text()).toBe(indexHtml);
+    expect(indexHtml).toContain("实例列表");
+    expect(indexHtml).not.toContain("hub-inbox");
+    expect(indexHtml).not.toContain("add-folder-btn");
+    const unselected = await (await fetch(base + "/__hub/state")).json();
+    expect(unselected).toMatchObject({ selectedInstance: "", live: null });
+    expect(await (await fetch(base + "/hub?instance=missing")).text()).toBe(indexHtml);
+    const route = base + "/__hub/instances/demo/up";
+    expect((await fetch(route)).status).toBe(405);
+    expect((await fetch(route, { method: "POST" })).status).toBe(403);
+    expect((await fetch(route, { method: "POST", headers: {
+      origin: "https://example.org", "x-bobber-action": "instance",
+    } })).status).toBe(403);
 
     const redirRes = await fetch(`${base}/instance/demo`, { redirect: "manual" });
     expect(redirRes.status).toBe(302);
@@ -508,6 +553,49 @@ test("gateway renders hub at / and /hub, group detail at /group/<name>/<gid>, an
 
     const legacyRes = await fetch(`${base}/demo/`);
     expect(legacyRes.status).toBe(404);
+
+    const detail = () => fetch(`${base}/group/demo/default`).then(res => res.text());
+    mkdirSync(join(demoDir, "storage"), { recursive: true });
+    writeFileSync(join(demoDir, "storage", "daemon.pid"), String(process.pid));
+    const detailHtml = await detail();
+    const hubState = async () => (await (await fetch(base + "/__hub/state?instance=demo")).json() as any)
+      .instances.find((i: any) => i.name === "demo");
+    expect((await hubState()).inboxUrl).toBeNull();
+    const instancePage = () => fetch(base + "/hub?instance=demo").then(res => res.text());
+    expect(await instancePage()).not.toContain('id="pane-chat"');
+    mkdirSync(join(bpDir, "inbox", "views"), { recursive: true });
+    writeFileSync(join(bpDir, "inbox", "views", "index.html"), "Custom home");
+    expect((await hubState()).inboxUrl).toBe("/instance/demo/inbox/views/index.html?embed=1");
+    for (const kind of ["dev", "inbox"]) {
+      const dir = join(bpDir, "groups", kind);
+      mkdirSync(join(dir, "roles"), { recursive: true });
+      writeFileSync(join(dir, "router.md"), "---\ninbound: " + (kind === "inbox") + "\n---\nRules");
+      writeFileSync(join(dir, "roles", (kind === "inbox" ? "classifier" : "developer") + ".md"), "Role");
+    }
+    const homeHtml = await instancePage();
+    const homeData = JSON.parse(homeHtml.match(/<script id="hub-data" type="application\/json">([\s\S]*?)<\/script>/)![1]!);
+    expect(homeData.chat).toMatchObject({ groupId: "inbox", mentionRoles: ["classifier", "user"] });
+    expect(homeHtml).toContain('id="pane-chat"');
+    expect(detailHtml).toContain('"chatFormatUrl":null');
+    expect(detailHtml).toContain('href="/hub?instance=demo" title="回到首页"');
+    expect(detailHtml).not.toContain("detail-back");
+    writeFileSync(join(bpDir, "chat-format.js"), "export function formatChatMessage() { return null; }");
+    expect(await detail()).toContain('"chatFormatUrl":"/instance/demo/chat-format.js"');
+    const media = join(demoDir, "storage", "state", "media");
+    mkdirSync(join(media, "day"), { recursive: true });
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    writeFileSync(join(media, "day", "test.png"), bytes);
+    writeFileSync(join(media, "data.json"), "{}");
+    writeFileSync(join(media, "..", "private.png"), bytes);
+    const { symlinkSync } = await import("node:fs");
+    symlinkSync("../private.png", join(media, "link.png"));
+    const image = (file: string) => fetch(`${base}/instance/demo/__bobber/media/${file}`);
+    const result = await image("day/test.png");
+    expect(result.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await result.arrayBuffer())).toEqual(bytes);
+    for (const file of ["data.json", "link.png", "..%2Fprivate.png", "missing.png"]) {
+      expect((await image(file)).status).toBe(404);
+    }
   } finally {
     srv?.stop(true);
     if (prev === undefined) delete process.env.BOBBER_HOME;
@@ -1471,6 +1559,35 @@ test("frontmatter context declaration: parseBlueprintDoc, readKnowledgeContextFi
   }
 });
 
+test("default_folder is per kind, reuses a unique name, and preserves explicit choices", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { createBlueprintGroup, createFolder, listFolders } = await import("../src/db.ts");
+  const bp = mkdtempSync(join(tmpdir(), "bobber-default-folder-"));
+  const db = openDb(":memory:");
+  try {
+    mkdirSync(join(bp, "groups", "review"), { recursive: true });
+    writeFileSync(join(bp, "groups", "review", "router.md"), "---\ndefault_folder: 'Code Reviews'\n---\nReview");
+    const create = (id: string, folderId?: string) =>
+      createBlueprintGroup(db, bp, { id, title: id, kind: "review", folderId });
+    const other = createFolder(db, "Other");
+    expect(create("manual", other.id).folder_id).toBe(other.id);
+    expect(create("unfiled", "none").folder_id).toBeNull();
+    expect(createBlueprintGroup(db, bp, { title: "Task", kind: "dev" }).folder_id).toBeNull();
+    expect(() => create("manual")).toThrow("already exists");
+    expect(listFolders(db)).toHaveLength(1);
+    const first = create("one");
+    expect(create("two").folder_id).toBe(first.folder_id);
+    expect(listFolders(db).map(f => f.name)).toEqual(["Other", "Code Reviews"]);
+    createFolder(db, "Code Reviews");
+    expect(() => create("ambiguous")).toThrow("multiple folders");
+  } finally {
+    db.close();
+    rmSync(bp, { recursive: true, force: true });
+  }
+});
+
 test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI", async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
   const { join } = await import("node:path");
@@ -1488,7 +1605,7 @@ test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI
   let srv: Awaited<ReturnType<typeof runGateway>> | undefined;
   try {
     mkdirSync(join(bpDir, "groups", "default"), { recursive: true });
-    writeFileSync(join(bpDir, "groups", "default", "router.md"), "3-column monitor test.\n");
+    writeFileSync(join(bpDir, "groups", "default", "router.md"), "---\ndefault_folder: Tasks\n---\n3-column monitor test.\n");
     createInstance("mon-v3", bpDir, { port: 17899 });
 
     srv = await runGateway({ port: 17520 });
@@ -1511,6 +1628,34 @@ test("gateway monitor APIs: folder/group CRUD and 3-column embedded blueprint UI
     expect(gRes.status).toBe(200);
     const gJson: any = await gRes.json();
     expect(gJson.live.groups.some((g: any) => g.id === "inbox" && g.label === "消息分拣" && g.folderId === fid)).toBe(true);
+
+    const hub = await (await fetch(`${base}/hub?instance=mon-v3`)).text();
+    expect(hub).toContain('href="/hub">← 实例列表');
+    expect(hub).toContain("文件夹设置");
+    expect(hub).toContain("删除文件夹");
+    const updateFolder = async (change: { action: string; name?: string }) => {
+      const res = await fetch(`${base}/monitor/mon-v3/folders`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: fid, ...change }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json() as any).live;
+    };
+    const renamed = await updateFolder({ action: "rename", name: "待办" });
+    expect(renamed.folders[0]).toMatchObject({ id: fid, name: "待办" });
+    const removed = await updateFolder({ action: "delete" });
+    expect(removed.folders).toHaveLength(0);
+    expect(removed.groups.find((g: any) => g.id === "inbox")).toMatchObject({ folderId: null, label: "消息分拣" });
+
+    const auto = await fetch(`${base}/monitor/mon-v3/groups`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "create", title: "Task", id: "task", kind: "default" }),
+    });
+    const { live }: any = await auto.json();
+    expect(live.folders[0].name).toBe("Tasks");
+    expect(live.groups.find((g: any) => g.id === "task").folderId).toBe(live.folders[0].id);
 
     const grpHtml = await (await fetch(`${base}/group/mon-v3/inbox`)).text();
     expect(grpHtml).toContain("消息分拣");

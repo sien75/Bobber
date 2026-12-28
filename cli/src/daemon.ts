@@ -7,7 +7,7 @@ import { applyTables } from "./tables.ts";
 import {
   archiveGroup,
   createFolder,
-  createGroup,
+  createBlueprintGroup,
   deleteFolder,
   deleteGroup,
   execExternalSql,
@@ -235,15 +235,13 @@ export async function runDaemon(name: string, opts: { model?: ModelFn } = {}) {
         return json({ ok: true, group: gid, tag });
       }
       case "group/create": {
-        const rawFolder = body.folderId ? String(body.folderId).trim() : "";
-        const folderId = !rawFolder || rawFolder === "none" ? null : resolveFolderId(db, rawFolder);
-        const created = createGroup(db, {
+        const created = createBlueprintGroup(db, cfg.blueprint, {
           id: body.id ? String(body.id) : undefined,
           title: String(body.title ?? ""),
-          folderId,
+          folderId: body.folderId ? String(body.folderId) : null,
           kind: body.kind ? String(body.kind) : null,
         });
-        broadcast(["groups"]);
+        broadcast(created.folder_id && !body.folderId ? ["groups", "folders"] : ["groups"]);
         return json(created);
       }
       case "group/archive": {

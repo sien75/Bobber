@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { execExternalSql } from "./db.ts";
-import { listGroupKinds } from "./instance.ts";
+import { groupKindPath, listGroupKinds } from "./instance.ts";
 
 // Only accept repeatable schema declarations. Preserve quoted semicolons and
 // replace comments with whitespace before checking each statement.
@@ -22,7 +22,8 @@ function* declarations(sql: string) {
 export function applyTables(db: Database, blueprint: string) {
   db.transaction(() => {
     for (const kind of listGroupKinds(blueprint)) {
-      const dir = join(blueprint, "groups", kind, "tables");
+      const path = groupKindPath(blueprint, kind);
+      const dir = join(blueprint, path, "tables");
       if (!existsSync(dir)) continue;
       for (const file of readdirSync(dir).filter(f => f.endsWith(".sql")).sort()) {
         try {
@@ -33,7 +34,7 @@ export function applyTables(db: Database, blueprint: string) {
             execExternalSql(db, sql);
           }
         } catch (error) {
-          throw new Error(`groups/${kind}/tables/${file}: ${error}`);
+          throw new Error(`${path}/tables/${file}: ${error}`);
         }
       }
     }

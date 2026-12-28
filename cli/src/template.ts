@@ -23,6 +23,92 @@ bobber create --blueprint .
 bobber up <instance-name>
 \`\`\`
 `,
+  "inbox/views/index.html": `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inbox</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; display: grid; grid-template-columns: clamp(130px, 24%, 280px) 1fr;
+      height: 100dvh; font: 14px/1.5 system-ui, sans-serif; color: #0f172a; }
+    nav, main { min-width: 0; overflow: auto; padding: 12px 16px; }
+    nav { border-right: 1px solid #e2e8f0; }
+    main { background: #f5f6f8; overflow-wrap: anywhere; }
+    button { display: block; width: 100%; padding: 5px 0; border: 0; text-align: left;
+      background: none; font: inherit; color: inherit; cursor: pointer; overflow: hidden;
+      white-space: nowrap; text-overflow: ellipsis; }
+    a, button:hover, button[aria-current=true] { color: #2563eb; text-decoration: none; }
+    small { display: block; color: #64748b; margin: 12px 0 4px; }
+    p { width: fit-content; padding: 8px 12px; margin: 4px 0 16px; background: white; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <nav aria-label="分组"></nav>
+  <main></main>
+  <script type="module">
+    const nav = document.querySelector("nav"), main = document.querySelector("main");
+    const instance = location.pathname.match(/^\\/instance\\/([^/]+)\\//)?.[1];
+    const key = "bobber:inbox:" + location.pathname;
+    let selected = sessionStorage.getItem(key), request = 0;
+    function add(parent, tag, text) {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      parent.append(node);
+      return node;
+    }
+    async function render() {
+      const id = ++request;
+      const [folders, groups] = await Promise.all([
+        bobber.sql("SELECT id, name FROM folders ORDER BY sort_order, updated_at"),
+        bobber.sql("SELECT id, title, folder_id, tag FROM groups WHERE archived = 0 AND id NOT GLOB '__bubble_*' ORDER BY sort_order, rowid")
+      ]);
+      if (id !== request) return;
+      const group = groups.rows.find(g => g.id === selected) || groups.rows[0];
+      selected = group?.id;
+      nav.replaceChildren();
+      for (const f of [...folders.rows, { id: null, name: "未分类" }]) {
+        const items = groups.rows.filter(g => g.folder_id === f.id);
+        if (!f.id && !items.length) continue;
+        const label = add(nav, "small", f.name);
+        if (f.id) label.dataset.bobberFolder = f.id;
+        for (const g of items) {
+          const button = add(nav, "button", g.title || g.id);
+          button.dataset.bobberGroup = g.id;
+          if (g.tag) button.dataset.bobberTag = g.tag;
+          button.setAttribute("aria-current", String(g === group));
+          button.onclick = () => { selected = g.id; sessionStorage.setItem(key, selected); render(); };
+        }
+      }
+      if (!group) { main.textContent = "暂无分组"; return; }
+      const { rows } = await bobber.sql('SELECT ts, "from" AS sender, content FROM messages WHERE group_id = ? ORDER BY id DESC LIMIT 100', [group.id]);
+      if (id !== request) return;
+      main.replaceChildren();
+      if (instance) {
+        const link = add(main, "a", (group.title || group.id) + " ↗");
+        link.href = "/group/" + instance + "/" + encodeURIComponent(group.id);
+        link.target = "_top";
+      }
+      if (!rows.length) add(main, "small", "暂无消息");
+      for (const m of rows) {
+        add(main, "small", m.sender + " · " + m.ts);
+        add(main, "p", m.content);
+      }
+    }
+    await bobber.ready;
+    let timer;
+    bobber.on("table", ({ tables }) => {
+      if (tables.some(t => ["groups", "folders", "messages"].includes(t))) {
+        clearTimeout(timer);
+        timer = setTimeout(render, 100);
+      }
+    });
+    render();
+  </script>
+</body>
+</html>
+`,
   "groups/default/router.md": `---
 inbound: true
 user_role: user

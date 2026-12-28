@@ -17,6 +17,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   bobberHome,
   createInstance,
+  listGroupKinds,
   listInstances,
   loadEnvFile,
   paths,
@@ -41,7 +42,7 @@ const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "pac
 const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
 
 Instances
-  bobber init <dir>                         scaffold a blueprint (README.md, groups/default/{router.md,roles/,tables/,views/})
+  bobber init <dir>                         scaffold a blueprint (README.md, inbox/views/, groups/default/{router.md,roles/,tables/,views/})
   bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
   bobber ls [--json]
   bobber rm <name>
@@ -358,7 +359,9 @@ function init(dir: string) {
   mkdirSync(abs, { recursive: true });
   // Re-running init must not shadow the entry page or roles of an existing group.
   const existing = existsSync(join(abs, "groups/default/router.md"));
+  const keepHome = existsSync(join(abs, "inbox")) || existsSync(join(abs, "index.html")) || listGroupKinds(abs).length > 0;
   for (const [f, content] of Object.entries(TEMPLATE)) {
+    if (keepHome && f.startsWith("inbox/")) continue;
     if (existing && f.startsWith("groups/default/")) continue;
     const p = join(abs, f);
     if (existsSync(p)) {

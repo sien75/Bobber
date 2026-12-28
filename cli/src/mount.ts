@@ -33,9 +33,10 @@ export const MOUNT_JS = VIEW_SCRIPT_JS + String.raw`
     const url = new URL(path, base);
     const host = typeof target === "string" ? scope.querySelector(target) : target;
     if (!host) throw Error("Missing mount target: " + target);
-    if (url.origin !== location.origin || !url.pathname.startsWith(basePath + "/groups/") ||
+    if (url.origin !== location.origin ||
+        !(url.pathname.startsWith(basePath + "/groups/") || url.pathname.startsWith(basePath + "/inbox/")) ||
         !url.pathname.endsWith(".html") || /%2f|%5c/i.test(url.pathname)) {
-      throw Error("Expected a group HTML view in this instance");
+      throw Error("Expected a group or inbox HTML view in this instance");
     }
     if (parents.includes(url.pathname)) throw Error("Circular mount: " + path);
     const view = new BobberView();

@@ -101,7 +101,7 @@ When the user asks you to inspect, operate, or tweak an existing Bobber instance
 | Inspect token usage (by agent, run, or model) | `bobber sql "SELECT actor, model, SUM(total_tokens) AS tokens FROM token_usage GROUP BY actor, model ORDER BY tokens DESC" --instance <name>` (or open `/group/<name>/<groupId>` in the Bobber UI; `source='estimated'` means fallback length estimate) |
 | Organize monitor sidebar folders (`folders`) | `bobber folder ls \| add "<name>" \| rename <folder> "<new>" \| rm <folder> \| mv <group_id> <folder\|none> \| order <f1,f2,...> --instance <name>` |
 | Directly insert, update, or delete app state (no LLM turn) | `bobber sql "INSERT/UPDATE/DELETE ..." --params '[...]' --instance <name>` (business tables only; writes broadcast live to the frontend) |
-| Send a task, message, or `@role` chat to a group | `bobber emit "<text>" --group <group_id> --instance <name>` (the Bobber UI group chat is read-only; whenever the user addresses a Bobber role like `@classifier ...` or asks to message a group, forward it directly via `bobber emit`) |
+| Send a task, message, or `@role` chat to a group | `bobber emit "<text>" --group <group_id> --instance <name>` forwards the user's request to that group. Users can also send directly from the Bobber chat panel beside the blueprint. Enter sends and Shift+Enter adds a line. |
 | `bobber emit "<text>" --group <id> --to <role> --instance <name>` | Dispatch one turn to an agent role in an existing, unarchived group without model routing. Returns the queued message ID, not a completion receipt. |
 | `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | Choose the first role, then resume group routing in the same run. The first turn counts toward `max_turns`. Further handoffs require a working router model. If routing fails, the run stops after the agent reply. |
 | Reload & refresh Bobber UI after blueprint/config edits | Run `bobber reload <name>` (for `router.md` / `<role>.md` / `config.json`), then call `open_bobber` with a cache-busting query param (e.g. `/group/<name>/<groupId>?r=<ts>`) so the plugin iframe reloads even when already on the same path |
@@ -122,7 +122,7 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 - **`config.json` overrides**: `agentProfiles: { "<profile>": { "cmd", "cwd", "model" } }` overrides `agentDefaults` (explicit `--cmd`/`--cwd` > `agentProfiles` > `agentDefaults`). After editing, run `bobber reload <name>` (idle agents restart automatically with the new config; no `retire` needed).
 
 ### 1. Align Architecture Before Writing Files
-`bobber init <dir>` drops the starter template files (`README.md`, `groups/default/router.md`, `groups/default/roles/worker.md`, `groups/default/tables/results.sql`, `groups/default/views/index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
+`bobber init <dir>` drops the starter template files (`README.md`, `inbox/views/index.html`, `groups/default/router.md`, `groups/default/roles/worker.md`, `groups/default/tables/results.sql`, `groups/default/views/index.html`) into a directory and skips any that already exist; it initializes the directory and does not design the blueprint for you.
 1. **Group kinds (`groups/<kind>/`)**: isolate distinct workflows by directory (e.g. `groups/inbox/` with `inbound: true` for ungrouped triage, `groups/dev/` with `default: true` for workstreams). Each group's `kind` is stored in `groups.kind` (or set via `bobber group create "<title>" --kind <kind>`).
 2. **Ingestion & context**: Resolve opaque external IDs (chats/repos/tickets) to human-readable names inside ingestion scripts before emitting; keep personal/domain context in `$BOBBER_KNOWLEDGE_DIR`.
 3. **Stop & output**: Define `stop` / `user` handoff conditions and where outputs land (SQLite tables, `views/index.html`, or external notifications).
@@ -142,6 +142,14 @@ Follow this **5-step workflow**—do not skip boundary alignment or end-to-end v
 ### 4. Build `groups/<kind>/views/index.html` Safely
 
 Keep one `router.md` per group kind. Put roles in `roles/*.md`, app tables in `tables/*.sql`, and views in `views/*.html`. Startup and reload apply schemas in kind and filename order in the instance's shared SQLite database. Use one file per table with `CREATE TABLE IF NOT EXISTS` and optional `CREATE INDEX IF NOT EXISTS`. Errors roll back the batch. Existing schemas are never migrated automatically. Missing `roles/` and `views/index.html` fall back independently to the legacy role directory and entry page.
+
+`/` and `/hub` always show the instance list, even with one instance. Click a running instance to open its home, or start and stop instances from the list. Stopping requires confirmation and interrupts running tasks and event listeners. `/hub?instance=<name>` opens a specific instance directly. The link at the top left returns to the list.
+
+`bobber init` includes `inbox/views/index.html` for new blueprints. Put `inbox/` beside `groups/` and `knowledge.example/`. The Hub loads this page for a running instance and keeps the instance picker, folder and group creation, archive and refresh controls. Without a home page, the Hub uses the built-in board. A home page receives `window.bobber` with no selected group. Use `data-bobber-folder` and `data-bobber-group` with database IDs to enable the Hub’s context menus. Set `data-bobber-tag` to the group’s tag for a color marker.
+
+The view alone leaves routing unchanged. To define the `inbox` kind at the root, add `inbox/router.md`, `inbox/roles/` and `inbox/tables/`. The root router takes precedence over `groups/inbox/router.md`. Use `inbound: true` to receive events without a target group.
+
+The Bobber chat beside the blueprint home uses the group that receives events without an explicit destination. Selecting a topic leaves the chat target unchanged. Drag the divider to resize chat from 400px to 40% of the page width. Below 1000px, chat starts closed and opens as an overlay.
 
 Groups open `views/index.html`. Use `await bobber.mount("./graph.html", "#canvas")` for a sibling view or use a relative path across groups. Mounted views inherit the caller's group and use Shadow DOM for style isolation. Mount only trusted single-file HTML with inline classic scripts, local document queries and addEventListener. Top-level functions are available automatically. Define `async function ready()` if mounting should wait for initialization.
 

@@ -86,6 +86,10 @@ EOF
 
 ### 常用命令
 
+在分组详情页切换「工作台」和「Token 消耗」时，只有左侧内容会切换，右侧的 Bobber 群聊保持原来的开关状态和宽度。点击顶部按钮可打开或收起群聊。拖动分隔线可调整群聊宽度，最小为 400px，最大为页面宽度的 40%。浏览器会记住调整后的宽度。页面宽度低于 1000px 时，群聊默认收起，打开后悬浮在当前页面上方，不占用左侧空间。输入框中按 Enter 发到当前 Bobber 组，按 Shift+Enter 换行。消息由当前组的路由规则处理。
+
+在群聊输入 `@` 可查看当前群的所有角色，继续输入可筛选。点击角色，或用上下方向键选中后按 Enter 或 Tab 插入。按 Esc 可关闭列表。
+
 统一网关默认监听 `http://127.0.0.1:7500`，可访问各应用看板与运行时监控。
 
 | 命令 | 用途 |
@@ -97,6 +101,10 @@ EOF
 | `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | 指定首轮角色，回复后在同一轮任务中恢复组路由。首轮计入 `max_turns`。需要配置路由模型才能继续交接，路由不可用时按组员回复后的兜底规则停止。 |
 | `bobber sql "<query>" --instance <name>` | 直接查询或更新业务表 |
 | `bobber log --instance <name>` | 查看最近的触发器与 agent 日志 |
+
+在 `groups/<kind>/router.md` 的文件头中设置 `default_folder: Reviews`，可以按类型为新组指定默认文件夹。在首页选择该类型建组或运行 `bobber group create "<标题>" --kind <kind>` 时，Bobber 会复用同名文件夹，缺失时自动创建。手动指定的文件夹优先，已有组的位置保持不变。
+
+如需自定义群聊收到的消息，在蓝图根目录添加可信的浏览器模块 `chat-format.js`，导出 `formatChatMessage(message)`。返回由 `{ name, ts, body }` 组成的数组，正文可以是文本或 DOM 节点。返回 `null` 时沿用默认展示。该模块在实例运行时由浏览器加载，保留数据库里的消息原文。
 
 ---
 
@@ -112,6 +120,14 @@ EOF
 ## 群目录与视图复用
 
 每个群类型保留一个 `router.md`。角色、业务表和视图分别放入 `roles/*.md`、`tables/*.sql`、`views/*.html`。启动和重载时，在同一实例的 SQLite 库内按群类型和文件名顺序执行建表脚本。每张表一个文件，使用 `CREATE TABLE IF NOT EXISTS`，索引使用 `CREATE INDEX IF NOT EXISTS`。脚本失败则整批回滚，已有表不会自动迁移。没有 `roles/` 或 `views/index.html` 时分别回退到原来的角色目录或入口。
+
+打开 `/` 或 `/hub` 总会先看到实例列表。即使只有一个实例，也需要点击运行中的实例才能进入首页。列表中可以启动或停止实例。停止前会要求确认，进行中的任务和事件监听会中断。`/hub?instance=<name>` 可直接打开指定实例，左上角的「实例列表」链接可返回列表。
+
+新建蓝图时，`bobber init` 会生成 `inbox/views/index.html`。`inbox/` 与 `groups/`、`knowledge.example/` 并列。实例运行时，Hub 加载该首页，保留实例切换、新建分类、新建分组、归档和刷新。未提供首页时继续显示内置看板。首页可使用 `window.bobber`，初始没有选中的组。将数据库中的分类 ID 和组 ID 分别写入元素的 `data-bobber-folder` 和 `data-bobber-group` 属性，便可使用 Hub 右键菜单。将组标签写入 `data-bobber-tag` 可显示颜色标记。
+
+单独提供视图不改变消息路由。要在根目录定义 `inbox` 群类型，可添加 `inbox/router.md`、`inbox/roles/` 和 `inbox/tables/`。根目录的路由优先于 `groups/inbox/router.md`。在路由中设置 `inbound: true` 可接收未指定目标组的事件。
+
+蓝图首页右侧的 Bobber 群聊连接到接收未指定目标事件的组。切换首页中的主题不会改变发送目标。群聊宽度可从 400px 拖到页面宽度的 40%。页面窄于 1000px 时默认收起，打开后悬浮显示。
 
 群页面打开 `views/index.html`。在任意视图内用 `await bobber.mount("./graph.html", "#canvas")` 复用同组 HTML，也可以跨组。挂载保留调用方的群上下文，使用 Shadow DOM 隔离样式。只挂载可信蓝图中的单文件 HTML，使用内联普通脚本、局部 document 查询和 addEventListener。顶层函数自动可用，异步初始化可定义 `async function ready()`，挂载会等待它完成。
 

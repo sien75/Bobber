@@ -86,6 +86,10 @@ Send a test request to my-app, check the status, and show me the frontend URL.
 
 ### Useful commands
 
+On group pages, switching between Workspace and Token Usage changes only the left pane. Bobber chat keeps its width and stays open or closed on the right. Use the toolbar to toggle chat. Drag the divider to resize chat from 400px to 40% of the page width. The browser remembers your preferred width. Below 1000px, chat starts closed and opens over the active tab without resizing it. Press Enter to send to the current Bobber group, or Shift+Enter for a new line. Messages follow the group's routing rules.
+
+Type `@` in chat to see all roles in the current group. Keep typing to filter the list. Click a role or use the arrow keys and press Enter or Tab to insert it. Press Esc to dismiss the list.
+
 The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards and runtime monitor.
 
 | Command | Purpose |
@@ -97,6 +101,10 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 | `bobber emit --group <id> --to <role> --route-after --instance <name> -- "<text>"` | Choose the first role, then resume group routing in the same run. The first turn counts toward `max_turns`. Further handoffs require a working router model. If routing fails, the run stops after the agent reply. |
 | `bobber sql "<query>" --instance <name>` | Query or update business tables directly |
 | `bobber log --instance <name>` | Inspect recent trigger and agent logs |
+
+Set `default_folder: Reviews` in the frontmatter of `groups/<kind>/router.md` to group new work by kind. When you select that kind in the hub or use `bobber group create "<title>" --kind <kind>`, Bobber reuses the named folder or creates it if missing. An explicit folder takes precedence. Existing groups keep their locations.
+
+To customize incoming messages in group chat, add a trusted browser module named `chat-format.js` at the blueprint root. Export `formatChatMessage(message)` and return an array of `{ name, ts, body }` entries, with text or a DOM node for each body. Return `null` for the standard view. The formatter runs in the browser while the instance is up and leaves stored messages unchanged.
 
 ---
 
@@ -112,6 +120,14 @@ The unified gateway defaults to `http://127.0.0.1:7500` for your app dashboards 
 ## Group directories and reusable views
 
 Keep one `router.md` per group kind. Put roles in `roles/*.md`, app tables in `tables/*.sql`, and views in `views/*.html`. Startup and reload apply schemas in kind and filename order in the instance's shared SQLite database. Use one file per table with `CREATE TABLE IF NOT EXISTS` and optional `CREATE INDEX IF NOT EXISTS`. Errors roll back the batch. Existing schemas are never migrated automatically. Missing `roles/` and `views/index.html` fall back independently to the legacy role directory and entry page.
+
+`/` and `/hub` always show the instance list, even with one instance. Click a running instance to open its home, or start and stop instances from the list. Stopping requires confirmation and interrupts running tasks and event listeners. `/hub?instance=<name>` opens a specific instance directly. The link at the top left returns to the list.
+
+`bobber init` includes `inbox/views/index.html` for new blueprints. Put `inbox/` beside `groups/` and `knowledge.example/`. The Hub loads this page for a running instance and keeps the instance picker, folder and group creation, archive and refresh controls. Without a home page, the Hub uses the built-in board. A home page receives `window.bobber` with no selected group. Use `data-bobber-folder` and `data-bobber-group` with database IDs to enable the Hub’s context menus. Set `data-bobber-tag` to the group’s tag for a color marker.
+
+The view alone leaves routing unchanged. To define the `inbox` kind at the root, add `inbox/router.md`, `inbox/roles/` and `inbox/tables/`. The root router takes precedence over `groups/inbox/router.md`. Use `inbound: true` to receive events without a target group.
+
+The Bobber chat beside the blueprint home uses the group that receives events without an explicit destination. Selecting a topic leaves the chat target unchanged. Drag the divider to resize chat from 400px to 40% of the page width. Below 1000px, chat starts closed and opens as an overlay.
 
 Groups open `views/index.html`. Use `await bobber.mount("./graph.html", "#canvas")` for a sibling view or use a relative path across groups. Mounted views inherit the caller's group and use Shadow DOM for style isolation. Mount only trusted single-file HTML with inline classic scripts, local document queries and addEventListener. Top-level functions are available automatically. Define `async function ready()` if mounting should wait for initialization.
 
