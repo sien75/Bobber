@@ -192,6 +192,8 @@ class Projects(unittest.TestCase):
     def test_dashboard(self):
         self.start()
         page = self.request("")[0]
+        self.assertIn("<title>👴 ---- Bobber ---- 🐟</title>".encode(), page)
+        self.assertIn(b'<link id="icon" rel="icon" href="data:image/svg+xml,', page)
         self.assertIn("如何使用".encode(), page)
         self.assertIn("发给 AI".encode(), page)
         self.assertIn("<dt>创建项目</dt>".encode(), page)
