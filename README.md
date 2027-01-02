@@ -22,19 +22,26 @@ Send this to an AI assistant that can run commands on your computer.
 
 ```text
 Install Bobber and its English skill.
-Download the build for my OS and CPU from https://github.com/sien75/Bobber/releases/latest.
-Verify it against SHA256SUMS from the same release before installing.
-Install the skill from skills/bobber at that release tag. Start the server and open the home page.
+Get the release from https://github.com/sien75/Bobber/releases/latest
+
+1. Download the latest release for my OS and CPU and note its tag.
+2. Verify the archive against that release’s SHA256SUMS before putting bobber on my PATH.
+3. Download skills/bobber/SKILL.md separately from the source at that tag.
+   Save it as bobber/SKILL.md in the current AI tool’s global skills directory.
+4. Run bobber --version and verify that the installed skill matches the English source.
+5. Start the server, open the home page and report the version and installed skill path.
 ```
 
 To install manually, download a build from [GitHub Releases](https://github.com/sien75/Bobber/releases/latest), verify it and extract `bobber` into a directory on your `PATH`. No Zig installation is required.
+
+The archive contains only the CLI. Save the [English skill](skills/bobber/SKILL.md) from the same release tag as `bobber/SKILL.md` in your AI tool’s global skills directory.
 
 | System | ARM64 | x64 |
 | --- | --- | --- |
 | macOS | [Apple silicon](https://github.com/sien75/Bobber/releases/latest/download/bobber-macos-arm64.tar.gz) | [Intel](https://github.com/sien75/Bobber/releases/latest/download/bobber-macos-x64.tar.gz) |
 | Linux | [aarch64](https://github.com/sien75/Bobber/releases/latest/download/bobber-linux-arm64.tar.gz) | [x86_64](https://github.com/sien75/Bobber/releases/latest/download/bobber-linux-x64.tar.gz) |
 
-[Checksums](https://github.com/sien75/Bobber/releases/latest/download/SHA256SUMS) · [English skill](skills/bobber/SKILL.md)
+[Download SHA256SUMS](https://github.com/sien75/Bobber/releases/latest/download/SHA256SUMS)
 
 ## How to use Bobber
 

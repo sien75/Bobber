@@ -22,19 +22,26 @@ AI 每次把进展写入 Bobber，页面就会更新。
 
 ```text
 帮我安装 Bobber 和中文 skill。
-从 https://github.com/sien75/Bobber/releases/latest 下载适合本机系统和架构的预编译包。
-用同一版本的 SHA256SUMS 校验后安装，从该版本的 skills/bobber-zh 安装 skill。
-启动服务，打开首页。
+下载地址是 https://github.com/sien75/Bobber/releases/latest
+
+1. 从最新 Release 下载适合本机系统和架构的预编译包，记下版本标签。
+2. 用同一版本的 SHA256SUMS 校验，确认匹配后把 bobber 安装到 PATH。
+3. 从该标签的源码单独下载 skills/bobber-zh/SKILL.md，
+   保存到当前 AI 工具全局 skills 目录下的 bobber/SKILL.md。
+4. 运行 bobber --version，核对已安装的 skill 文件与中文版一致。
+5. 启动服务，打开首页，告诉我安装的版本和 skill 路径。
 ```
 
-手动安装可从 [GitHub Releases](https://github.com/sien75/Bobber/releases/latest) 下载。校验后解压，将 `bobber` 放到 `PATH` 中的目录即可，无需安装 Zig。
+手动安装时，从 [GitHub Releases](https://github.com/sien75/Bobber/releases/latest) 下载并校验压缩包，解压后将 `bobber` 放入 `PATH`。无需安装 Zig。
+
+压缩包只含命令行程序。请另取同一版本的 [中文 skill](skills/bobber-zh/SKILL.md)，保存为全局 skills 目录下的 `bobber/SKILL.md`。
 
 | 系统 | ARM64 | x64 |
 | --- | --- | --- |
 | macOS | [Apple 芯片](https://github.com/sien75/Bobber/releases/latest/download/bobber-macos-arm64.tar.gz) | [Intel](https://github.com/sien75/Bobber/releases/latest/download/bobber-macos-x64.tar.gz) |
 | Linux | [aarch64](https://github.com/sien75/Bobber/releases/latest/download/bobber-linux-arm64.tar.gz) | [x86_64](https://github.com/sien75/Bobber/releases/latest/download/bobber-linux-x64.tar.gz) |
 
-[校验文件](https://github.com/sien75/Bobber/releases/latest/download/SHA256SUMS) · [中文 skill](skills/bobber-zh/SKILL.md)
+[下载 SHA256SUMS 校验文件](https://github.com/sien75/Bobber/releases/latest/download/SHA256SUMS)
 
 ## 如何使用
 
