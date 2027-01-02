@@ -1,6 +1,8 @@
 # Bobber
 
-Bobber gives you and your AI assistant a local web page that stays up to date alongside your conversation.
+The faster AI works, the harder it is to keep up one question at a time.
+
+Bobber lets your AI assistant track progress as it works and visualize it the way you want.
 
 [中文](README-zh.md)
 
