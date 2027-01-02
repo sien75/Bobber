@@ -45,8 +45,6 @@ The archive contains only the CLI. Save the [English skill](skills/bobber/SKILL.
 
 ## How to use Bobber
 
-Open **如何使用** on the [local home page](http://127.0.0.1:7500/) to copy prompts or look up commands.
-
 ### Send to your AI assistant
 
 <details open>
