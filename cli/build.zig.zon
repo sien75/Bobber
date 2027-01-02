@@ -1,0 +1,13 @@
+.{
+    .name = .bobber,
+    .version = "0.3.0",
+    .fingerprint = 0x9361405aa53a9481,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .sqlite = .{
+            .url = "https://www.sqlite.org/2025/sqlite-amalgamation-3510100.zip",
+            .hash = "N-V-__8AALxdqgA25UJ6WxqNYJoZWrFxtl2GUoacT_SiJxSh",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "test", "assets.py" },
+}

@@ -1,9 +1,0 @@
-{
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "summary": {"type": "string"},
-    "memory": {"type": ["string", "null"]}
-  },
-  "required": ["summary", "memory"]
-}
