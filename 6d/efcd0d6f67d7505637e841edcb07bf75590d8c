@@ -1,0 +1,46 @@
+README-zh.md
+  h_3b3d4878f5c629 5,9-11,15-24,26,33,37,43,47,49,51,63,87,89,91,93,95,97,99,101,103-113
+README.md
+  h_3b3d4878f5c629 5,9-11,15-24,26,33,37,43,47,49,51,63,87,89,91,93,95,97,99,101,103-113
+cli/.gitignore
+  h_3b3d4878f5c629 2-4
+cli/assets.py
+  h_3b3d4878f5c629 1-19
+cli/build.zig
+  h_3b3d4878f5c629 1-33
+cli/build.zig.zon
+  h_3b3d4878f5c629 1-13
+cli/src/agents-template.md
+  h_3b3d4878f5c629 1
+cli/src/browser/index.html
+  h_3b3d4878f5c629 7-127,131-290,323,327-330,334,356,363-482
+cli/src/help.txt
+  h_3b3d4878f5c629 1-25
+cli/src/main.zig
+  h_3b3d4878f5c629 1-156
+cli/src/service.zig
+  h_3b3d4878f5c629 1-152
+cli/src/sql.zig
+  h_3b3d4878f5c629 1-36,38-47,49-62,64-67,69-75,77-84,86-92,94-110,112,114-136,139-164,166-180,182-183
+cli/src/store.zig
+  h_3b3d4878f5c629 1-7,9,11-15,17-66,68-89,91-101,103-137,139-188
+cli/src/web.zig
+  h_3b3d4878f5c629 1-185
+cli/test/projects.py
+  h_3b3d4878f5c629 1-258
+skills/bobber-zh/SKILL.md
+  h_3b3d4878f5c629 3,8,12-15,24-56
+skills/bobber/SKILL.md
+  h_3b3d4878f5c629 3,8,12-15,24-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "6defcd0d6f67d7505637e841edcb07bf75590d8c",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
