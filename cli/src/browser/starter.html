@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>项目视图</title>
+    <style>
+      body {
+        margin: 0;
+        background: #f6f8fb;
+        color: #193047;
+        font: 15px/1.7 system-ui, sans-serif;
+      }
+      main {
+        max-width: 780px;
+        margin: 7vh auto;
+        padding: 0 6vw;
+      }
+      small {
+        color: #2262c9;
+        font-weight: 650;
+      }
+      h1 {
+        font-size: clamp(26px, 4vw, 40px);
+        margin: 6px 0 18px;
+        overflow-wrap: anywhere;
+      }
+      p {
+        color: #576b80;
+      }
+      code {
+        color: #2757ac;
+      }
+      section {
+        margin-top: 32px;
+        padding: 20px 26px;
+        background: white;
+        border: 1px solid #dde5ed;
+        border-radius: 16px;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 0 0 12px;
+      }
+      article {
+        padding: 14px 0;
+        border-top: 1px solid #edf1f4;
+        overflow-wrap: anywhere;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>项目视图</small>
+      <h1></h1>
+      <p>
+        编辑蓝图里的 <code>views/index.html</code> 来展示你的数据。把建表语句写入
+        <code>tables/schema.sql</code>，刷新后即可查询。
+      </p>
+      <section>
+        <h2>数据表</h2>
+        <div>读取中…</div>
+      </section>
+    </main>
+    <script>
+      document.querySelector("h1").textContent = bobber.id;
+      async function render() {
+        const box = document.querySelector("div");
+        try {
+          const rows = await bobber.sql(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+          );
+          box.replaceChildren(
+            ...rows.map((row) => {
+              const el = document.createElement("article");
+              el.textContent = row.name;
+              return el;
+            })
+          );
+          if (!rows.length) box.textContent = "尚未定义数据表";
+        } catch (e) {
+          box.textContent = e.message;
+        }
+      }
+      bobber.on("change", render);
+      render();
+    </script>
+  </body>
+</html>

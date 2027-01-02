@@ -1,0 +1,85 @@
+/* Instance list only. The original overcast lake is the daytime palette. */
+::view-transition-group(root) { animation-duration: 1.8s; }
+body {
+  --landscape: linear-gradient(#d6dce0, #fafaf9 var(--horizon), #c5d1d6);
+  --panel: rgb(255 255 255 / 80%);
+  --panel-border: rgb(255 255 255 / 85%);
+}
+.stars, .moon, .light-path { display: none; }
+.stars { top: 0; height: var(--horizon); }
+.angler { overflow: visible; }
+
+[data-light="twilight"] body {
+  --landscape: linear-gradient(#a49bc4, #ffb099 calc(var(--horizon) * .58),
+    #ffe3ac var(--horizon), #f5c49d, #ac98b3);
+  --panel: rgb(255 250 244 / 86%);
+  --panel-border: #fff5e3;
+  --text: #392c42;
+  --muted: #675768;
+  --line: #e7d9d6;
+  --surface: #ffeadb;
+  --accent: #99401d;
+  --peak: #77628b;
+  --mist: #d88c92;
+  --pine: #493957;
+  --bank: #997288;
+  --sun: #fff3b6;
+  --halo: #ffce65;
+  --highlight: #fff1c2;
+  --ripple: #a87373;
+  --water: #825d78;
+  --boat: #57425e;
+  --coat: #aa8084;
+  --hat: #76576b;
+  --skin: #bd8b7b;
+  --sleeve: #976b7a;
+  --birds: #714f68;
+  --fish: #66445e;
+  --reed: #563e5c;
+  --distant-reed: #88617b;
+  --wordmark: #38273e;
+}
+[data-light="twilight"] .sun { transform: translate(-8px, 13px); }
+[data-light="twilight"] .light-path { display: inline; }
+
+:root[data-light="night"] {
+  color-scheme: dark;
+  --bg: #0a172d;
+  --text: #f5f8ff;
+  --muted: #becee6;
+  --surface: #223c5e;
+  --line: #334967;
+  --accent: #91c7ff;
+  --ok: #60deb0;
+  --danger: #ff9898;
+}
+[data-light="night"] body {
+  --landscape: linear-gradient(#09162f, #203d69 calc(var(--horizon) * .6),
+    #5277a0 var(--horizon), #224368 calc(var(--horizon) + 20svh), #0b1b32);
+  --panel: rgb(12 28 52 / 88%);
+  --panel-border: rgb(172 206 250 / 21%);
+  --peak: #102341;
+  --mist: #263d69;
+  --pine: #08172d;
+  --bank: #1c3451;
+  --sun: #f5faff;
+  --halo: #95b9ec;
+  --highlight: #93bde5;
+  --ripple: #d2ebff;
+  --water: #85b8e0;
+  --boat: #102037;
+  --coat: #273c5a;
+  --hat: #152942;
+  --skin: #354967;
+  --sleeve: #192e4a;
+  --birds: #b8d1f0;
+  --fish: #172c48;
+  --reed: #050f20;
+  --distant-reed: #09172c;
+  --wordmark: #f0f7ff;
+}
+[data-light="night"] :is(.stars, .moon, .light-path) { display: inline; }
+[data-light="night"] .angler image { filter: drop-shadow(0 0 7px #88caff80); }
+[data-light="night"] .angler text { filter: drop-shadow(0 2px 4px #091c3670); }
+[data-light="night"] .mountains g { opacity: .36; }
+[data-light="night"] .lake g:first-child { opacity: .28; }

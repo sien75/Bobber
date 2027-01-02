@@ -1,652 +1,164 @@
 #!/usr/bin/env bun
-// bobber CLI. Instance management works locally; everything else talks to the instance's daemon over HTTP.
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import {spawn} from "node:child_process";
+import {closeSync, lstatSync, openSync, readFileSync, unlinkSync, utimesSync, writeFileSync} from "node:fs";
+import {join} from "node:path";
 import {
-  closeSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
-import {
-  bobberHome,
-  createInstance,
-  listGroupKinds,
-  listInstances,
-  loadEnvFile,
-  paths,
-  readBlueprintBrief,
-  readConfig,
-  readPid,
-  removeInstance,
-  resolveInstance,
-} from "./instance.ts";
-import {
-  gatewayInfoPath,
-  gatewayLogPath,
-  probeGatewayHealth,
-  readGateway,
-  writeGatewayInfo,
-  type GatewayInfo,
-} from "./gateway.ts";
-import { TEMPLATE } from "./template.ts";
+  alive,
+  atomic,
+  createBlueprint,
+  directory,
+  home,
+  listFiles,
+  project,
+  projects,
+  register,
+  textFile,
+  unregister,
+  within,
+} from "./projects.ts";
+import {applyTables, sql} from "./tables.ts";
+import {evolve, history, memoryStatus} from "./memory.ts";
+import {serviceFile} from "./server.ts";
+import {version} from "../package.json";
+import {help} from "./help.ts";
 
-const VERSION: string = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")).version;
-
-const HELP = `bobber ${VERSION} — always-on multi-agent app runtime
-
-Instances
-  bobber init <dir>                         scaffold a blueprint (README.md, inbox/views/, groups/default/{router.md,roles/,tables/,views/})
-  bobber create [<name>] --blueprint <dir> [--cmd "agy acp"] [--cwd <dir>] [--port <n>]
-  bobber ls [--json]
-  bobber rm <name>
-  bobber up <name> | down <name> | reload <name>
-  bobber gateway [up|down|status] [--port <n>]
-
-Inside an instance (--instance <name> or BOBBER_INSTANCE)
-  bobber emit "<text>" [--summary "<text>"] [--group <id> [--to <role> [--route-after]]] [--instance <name>]
-    --to dispatches one turn directly. Add --route-after to resume group routing after that reply.
-  bobber sql "<SQL>" [--params '<json array>']
-  bobber file put <path>                    store a file as <name>-<hash><ext>; prints the stored name
-  bobber trigger add <name> --type interval --every <duration> [--check-every <duration>] (--command "<cmd>" | --text "<event text>") [--group <id>]
-    --check-every checks at startup and periodically. Run once when due since the last success.
-    All trigger types accept --group <id> --to <role> for one direct turn without routing.
-  bobber trigger add <name> --type stream --command "<cmd>" [--group <id>]
-  bobber trigger add <name> --type cron --expr "*/5 * * * *" [--text "<event text>"] [--group <id>]
-  bobber trigger add <name> --type webhook --path <path> [--group <id>]
-  bobber trigger add <name> --type watch --path <file-or-dir> [--group <id>]
-  bobber trigger rm <name>
-  bobber agent add --profile <profile> [--name <n>] [--cmd <cmd>] [--cwd <dir>] [--group <id>]
-  bobber agent retire <name>
-  bobber group create "<title>" [--id <id>] [--folder <folder>] [--kind <kind>]   create a group
-  bobber group title <group_id> "<title>"   set a display title for an execution group
-  bobber group tag <group_id> <star|circle|triangle|square|diamond|none>   set or clear a shape tag on a group
-  bobber group archive <group_id>           archive a group (retires active agents & triggers)
-  bobber group restore <group_id>           restore an archived group
-  bobber group rm <group_id>                delete a group
-  bobber group retire <group_id>            retire all active agents and triggers in a group
-  bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>
-  bobber log [--agent <name> | --trigger <name>] [-f]
-  bobber --version
-`;
-
-// ---------- args ----------
-interface Args {
-  _: string[];
-  flags: Record<string, string | boolean | string[]>;
+const args = process.argv.slice(2);
+function option(name: string) {
+  const i = args.indexOf(name);
+  if (i < 0) return;
+  const value = args.splice(i, 2)[1];
+  if (!value) throw Error("Missing value for " + name);
+  return value;
 }
-const BOOL_FLAGS = new Set(["f", "follow", "all", "abs", "json", "help", "h", "version", "v", "foreground", "ignored", "route-after"]);
-
-function parseArgs(argv: string[]): Args {
-  const out: Args = { _: [], flags: {} };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "--") {
-      out._.push(...argv.slice(i + 1));
-      break;
-    }
-    const m = /^--?([\w-]+)(?:=(.*))?$/.exec(a);
-    if (m && !/^-\d/.test(a)) {
-      const key = m[1]!;
-      let val: string | boolean;
-      if (m[2] !== undefined) val = m[2];
-      else if (BOOL_FLAGS.has(key)) val = true;
-      else {
-        const next = argv[i + 1];
-        if (next === undefined) throw new Error(`missing value for --${key}`);
-        val = next;
-        i++;
-      }
-      const prev = out.flags[key];
-      if (prev !== undefined && typeof prev !== "boolean" && typeof val === "string")
-        out.flags[key] = Array.isArray(prev) ? [...prev, val] : [prev, val];
-      else out.flags[key] = val;
-    } else out._.push(a);
-  }
-  return out;
+function count(min: number, max = min) {
+  if (args.length < min || args.length > max) throw Error("Invalid arguments. See bobber --help");
 }
-
-function str(a: Args, key: string): string | undefined {
-  const v = a.flags[key];
-  if (v === undefined || typeof v === "boolean") return undefined;
-  return Array.isArray(v) ? v[v.length - 1] : v;
+function emit(result: unknown) {
+  console.log(typeof result === "string" ? result : JSON.stringify(result, null, 2));
 }
-
-function need<T>(v: T | undefined, what: string): T {
-  if (v === undefined || v === "") throw new Error(`missing ${what}`);
-  return v;
-}
-
-// ---------- daemon client ----------
-async function call(instance: string, path: string, body?: unknown): Promise<any> {
-  const cfg = readConfig(instance);
-  let res: Response;
+const url = (port: number) => "http://127.0.0.1:" + port;
+async function info() {
+  const data = JSON.parse(textFile(serviceFile, "null"));
+  if (!data || !alive(data.pid) || !Number.isInteger(data.port)) return null;
   try {
-    res = await fetch(`http://127.0.0.1:${cfg.port}/__bobber/api/${path}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { "content-type": "application/json" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const response = await fetch(url(data.port) + "/health", {signal: AbortSignal.timeout(1200)});
+    const health = await response.json();
+    return health.service === "bobber" && health.pid === data.pid ? data : null;
   } catch {
-    throw new Error(`daemon for "${instance}" is not running (bobber up ${instance})`);
-  }
-  const data: any = await res.json().catch(() => ({}));
-  if (!res.ok || data?.error) throw new Error(data?.error || `HTTP ${res.status}`);
-  return data;
-}
-
-function createdBy(): string {
-  return process.env.BOBBER_AGENT ? `agent:${process.env.BOBBER_AGENT}` : "user";
-}
-
-function inAgent(): boolean {
-  return !!process.env.BOBBER_AGENT;
-}
-
-function print(data: unknown) {
-  console.log(typeof data === "string" ? data : JSON.stringify(data, null, 2));
-}
-
-function defaultGatewayPort(explicit?: number): number {
-  return explicit ?? (Number(process.env.BOBBER_GATEWAY_PORT) || 7500);
-}
-
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+    return null;
   }
 }
-
-async function withGatewayLock<T>(fn: () => Promise<T>): Promise<T> {
-  mkdirSync(bobberHome(), { recursive: true });
-  const lockPath = join(bobberHome(), "gateway.lock");
-  const deadline = Date.now() + 15_000;
-  let acquired = false;
-  while (!acquired) {
-    try {
-      const fd = openSync(lockPath, "wx");
-      writeFileSync(fd, String(process.pid));
-      closeSync(fd);
-      acquired = true;
-    } catch (err) {
-      const code = (err as { code?: string }).code;
-      if (code !== "EEXIST") throw err;
-      try {
-        const holder = Number(readFileSync(lockPath, "utf8").trim());
-        const ageMs = Date.now() - statSync(lockPath).mtimeMs;
-        if ((holder > 0 && !isPidAlive(holder)) || ageMs > 15_000) {
-          rmSync(lockPath, { force: true });
-          continue;
-        }
-      } catch {}
-      if (Date.now() > deadline) {
-        throw new Error(`timed out waiting for gateway lock: ${lockPath}`);
-      }
-      await Bun.sleep(50);
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    rmSync(lockPath, { force: true });
-  }
-}
-
-async function ensureGateway(opts: { port?: number; foreground?: boolean } = {}): Promise<GatewayInfo> {
-  if (opts.foreground) {
-    const existing = readGateway();
-    if (existing && (await probeGatewayHealth(existing.port))) return existing;
-    const { runGateway } = await import("./gateway.ts");
-    await runGateway({ port: opts.port });
-    return readGateway()!;
-  }
-  return withGatewayLock(async () => {
-    const existing = readGateway();
-    if (existing) {
-      const healthy = await probeGatewayHealth(existing.port);
-      if (healthy) return existing;
-      if (isPidAlive(existing.pid)) {
-        try { process.kill(existing.pid, "SIGTERM"); } catch {}
-        await Bun.sleep(200);
-        if (isPidAlive(existing.pid)) {
-          try { process.kill(existing.pid, "SIGKILL"); } catch {}
-        }
-      }
-      rmSync(gatewayInfoPath(), { force: true });
-    }
-
-    const startPort = defaultGatewayPort(opts.port);
-    const adopted = await probeGatewayHealth(startPort);
-    if (adopted) {
-      writeGatewayInfo({ ...adopted, startedAt: new Date().toISOString() });
-      return adopted;
-    }
-
-    mkdirSync(bobberHome(), { recursive: true });
-    const out = openSync(gatewayLogPath(), "a");
-    const args = [import.meta.path, "__gateway", ...(opts.port ? ["--port", String(opts.port)] : [])];
-    const child = spawn(process.execPath, args, {
+async function service(cmd: string) {
+  const port = Number(cmd === "up" ? option("--port") ?? 7500 : 0);
+  count(1);
+  let data = await info();
+  if (cmd === "up" && !data) {
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid port");
+    directory(home);
+    const fd = openSync(join(home, "server.log"), "a", 0o600);
+    const child = spawn(process.execPath, [join(import.meta.dir, "server.ts"), String(port)], {
       detached: true,
-      stdio: ["ignore", out, out],
-      env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
+      stdio: ["ignore", fd, fd],
+      cwd: home,
     });
+    closeSync(fd);
     child.unref();
-    for (let i = 0; i < 50; i++) {
-      await Bun.sleep(100);
-      const info = readGateway();
-      if (info && (await probeGatewayHealth(info.port))) return info;
+    for (let i = 0; i < 100 && !data; i++) {
+      await Bun.sleep(50);
+      data = await info();
+      if (child.exitCode !== null && !data) break;
     }
-    if (child.pid && isPidAlive(child.pid)) {
-      try { process.kill(child.pid, "SIGTERM"); } catch {}
-    }
-    throw new Error(`gateway did not start; see ${gatewayLogPath()}`);
-  });
-}
-
-async function stopGateway() {
-  let info = readGateway();
-  if (!info) {
-    info = await probeGatewayHealth(defaultGatewayPort());
-  }
-  if (!info) {
-    console.log("gateway: not running");
-    return;
-  }
-  try {
-    await fetch(`http://127.0.0.1:${info.port}/__gateway/shutdown`, {
+    if (!data) throw Error("Startup failed. Check server.log under BOBBER_HOME");
+  } else if (cmd === "down" && data) {
+    const response = await fetch(url(data.port) + "/stop", {
       method: "POST",
-      signal: AbortSignal.timeout(1000),
+      headers: {"X-Bobber-Stop": data.secret},
     });
-  } catch {
-    try { process.kill(info.pid, "SIGTERM"); } catch {}
+    if (!response.ok) throw Error("Stop failed");
+    for (let i = 0; i < 100 && textFile(serviceFile); i++) await Bun.sleep(50);
+    if (textFile(serviceFile)) throw Error("Server is still running");
+    data = null;
   }
-  for (let i = 0; i < 30; i++) {
-    await Bun.sleep(100);
-    if (!isPidAlive(info.pid)) break;
-  }
-  if (isPidAlive(info.pid)) {
-    try { process.kill(info.pid, "SIGKILL"); } catch {}
-  }
-  const cur = readGateway();
-  if (cur?.pid === info.pid) rmSync(gatewayInfoPath(), { force: true });
-  console.log("gateway: stopped");
+  return data ? {running: true, pid: data.pid, port: data.port, url: url(data.port) + "/"} : {running: false};
 }
-
-// ---------- commands ----------
-async function up(name: string, foreground: boolean) {
-  readConfig(name);
-  if (readPid(name)) {
-    console.log(`already running: ${name}`);
-    return;
-  }
-  if (foreground) {
-    const { runDaemon } = await import("./daemon.ts");
-    await runDaemon(name);
-    return;
-  }
-  loadEnvFile();
-  if (!process.env.BOBBER_ROUTER_URL || !process.env.BOBBER_ROUTER_MODEL)
-    console.warn("note: BOBBER_ROUTER_URL / BOBBER_ROUTER_MODEL not set; using blueprint fallback rules");
-  const p = paths(name);
-  mkdirSync(p.logs, { recursive: true });
-  const out = openSync(p.daemonLog, "a");
-  const child = spawn(process.execPath, [import.meta.path, "__daemon", name], {
-    detached: true,
-    stdio: ["ignore", out, out],
-    env: { ...process.env, BOBBER_AGENT: "", BOBBER_INSTANCE: "" },
+async function listProjects(entries: Record<string, string>) {
+  const server = await info();
+  return Object.entries(entries).map(([id, blueprint]) => {
+    return {id, blueprint, url: server ? url(server.port) + "/project/" + id : null};
   });
-  child.unref();
-  const cfg = readConfig(name);
-  for (let i = 0; i < 50; i++) {
-    await Bun.sleep(100);
-    try {
-      await call(name, "health");
-      let gwSuffix = "";
-      try {
-        const gw = await ensureGateway();
-        gwSuffix = `  gateway=http://127.0.0.1:${gw.port}/instance/${name}/`;
-      } catch (e) {
-        console.warn(`warning: gateway did not start: ${(e as Error).message}`);
-      }
-      console.log(`up: ${name}  http://127.0.0.1:${cfg.port}${gwSuffix}  (pid ${readPid(name) ?? child.pid})`);
-      return;
-    } catch {}
-  }
-  throw new Error(`daemon did not start; see ${p.daemonLog}`);
 }
-
-async function down(name: string) {
-  const pid = readPid(name);
-  if (!pid) {
-    console.log(`not running: ${name}`);
-    return;
+async function main() {
+  // Never interpret the retired option as a blueprint directory or file path.
+  if (args.includes("--json")) throw Error("Remove --json. Structured results are already JSON.");
+  const [cmd, action] = args;
+  const review = process.env.BOBBER_REVIEW_PROJECT;
+  if (!cmd || cmd === "--help" || cmd === "-h") return emit(help);
+  if (cmd === "--version" || cmd === "-v") return emit(version);
+  if (
+    review &&
+    !(
+      (cmd === "sql" && action === review) ||
+      (cmd === "file" && ["ls", "get"].includes(action) && args[2] === review) ||
+      (cmd === "memory" && ["get", "status", "history"].includes(action) && args[2] === review)
+    )
+  )
+    throw Error("Only project reads are available during a memory review");
+  if (["up", "down", "status"].includes(cmd)) return emit(await service(cmd));
+  if (cmd === "ls") {
+    count(1);
+    return emit(await listProjects(projects()));
   }
-  try {
-    await call(name, "shutdown", {});
-  } catch {
-    process.kill(pid, "SIGTERM");
+  if (cmd === "create") {
+    count(1, 2);
+    return emit(createBlueprint(action ?? process.cwd()));
   }
-  for (let i = 0; i < 50; i++) {
-    await Bun.sleep(100);
-    if (!readPid(name)) break;
+  if (cmd === "register") {
+    count(2, 3);
+    const {id, blueprint} = register(action, args[2] ?? process.cwd(), applyTables);
+    return emit((await listProjects({[id]: blueprint}))[0]);
   }
-  console.log(`down: ${name}`);
+  if (cmd === "unregister") {
+    count(2);
+    return emit(unregister(action));
+  }
+  if (cmd === "sql") {
+    const params = JSON.parse(option("--params") ?? "[]");
+    count(3);
+    return emit(sql(project(args[1]), args[2], params, !!review));
+  }
+  if (cmd === "file") {
+    count(action === "ls" ? 3 : 4, 4);
+    const p = project(args[2]),
+      name = args[3];
+    if (action === "ls") return emit(listFiles(p, name));
+    const path = within(p.files, name, action === "put");
+    if (action === "get") {
+      if (!lstatSync(path).isFile()) throw Error("Expected file");
+      return writeFileSync(1, readFileSync(path));
+    }
+    if (action === "put") {
+      if (process.stdin.isTTY) throw Error("Pipe file bytes to stdin");
+      atomic(path, readFileSync(0));
+    } else if (action === "rm") unlinkSync(path);
+    else throw Error("Unknown file action");
+    const now = new Date();
+    utimesSync(p.files, now, now);
+    return emit({id: p.id, path: name, action});
+  }
+  if (cmd === "memory") {
+    count(3);
+    const p = project(args[2]);
+    if (action === "get") return emit(textFile(p.notes));
+    if (action === "status") return emit(memoryStatus(p));
+    if (action === "history") return emit(history(p));
+    if (action === "evolve") return emit(await evolve(p));
+  }
+  throw Error("Unknown command. See bobber --help");
 }
-
-function filePut(instance: string, src: string): string {
-  const abs = resolve(src);
-  if (!existsSync(abs)) throw new Error(`file not found: ${src}`);
-  const data = readFileSync(abs);
-  const hash = createHash("sha256").update(data).digest("hex").slice(0, 6);
-  const ext = extname(abs);
-  const base = basename(abs, ext).replace(/[^\w.-]+/g, "_") || "file";
-  const stored = `${base}-${hash}${ext}`;
-  const dir = paths(instance).files;
-  mkdirSync(dir, { recursive: true });
-  copyFileSync(abs, join(dir, stored));
-  return stored;
+try {
+  await main();
+} catch (err) {
+  const error = err instanceof Error ? err.message : String(err);
+  console.error("bobber: " + error);
+  process.exitCode = 1;
 }
-
-function init(dir: string) {
-  const abs = resolve(dir);
-  mkdirSync(abs, { recursive: true });
-  // Re-running init must not shadow the entry page or roles of an existing group.
-  const existing = existsSync(join(abs, "groups/default/router.md"));
-  const keepHome = existsSync(join(abs, "inbox")) || existsSync(join(abs, "index.html")) || listGroupKinds(abs).length > 0;
-  for (const [f, content] of Object.entries(TEMPLATE)) {
-    if (keepHome && f.startsWith("inbox/")) continue;
-    if (existing && f.startsWith("groups/default/")) continue;
-    const p = join(abs, f);
-    if (existsSync(p)) {
-      console.log(`skip (exists): ${p}`);
-      continue;
-    }
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, content);
-    console.log(`created: ${p}`);
-  }
-}
-
-async function main(argv: string[]) {
-  const a = parseArgs(argv);
-  const [cmd, ...rest] = a._;
-  if (a.flags.version || a.flags.v) return print(VERSION);
-  if (!cmd || cmd === "help" || a.flags.help || a.flags.h) return print(HELP);
-
-  const instanceCmds = new Set(["create", "rm", "up", "down", "reload", "init", "gateway"]);
-  if (inAgent() && instanceCmds.has(cmd)) throw new Error(`"${cmd}" is not available inside an agent`);
-
-  switch (cmd) {
-    case "__daemon": {
-      const { runDaemon } = await import("./daemon.ts");
-      await runDaemon(need(rest[0], "instance name"));
-      return;
-    }
-    case "__gateway": {
-      const { runGateway } = await import("./gateway.ts");
-      await runGateway({ port: str(a, "port") ? Number(str(a, "port")) : undefined });
-      return;
-    }
-    case "gateway": {
-      const sub = rest[0] || "up";
-      if (sub === "up") {
-        const port = str(a, "port") ? Number(str(a, "port")) : undefined;
-        const info = await ensureGateway({ port, foreground: !!a.flags.foreground });
-        if (!a.flags.foreground) console.log(`gateway: http://127.0.0.1:${info.port}/  (pid ${info.pid})`);
-        return;
-      }
-      if (sub === "down") return stopGateway();
-      if (sub === "status") {
-        const info = readGateway();
-        if (a.flags.json) return print(info ?? { running: false });
-        console.log(info ? `gateway: up  http://127.0.0.1:${info.port}/  (pid ${info.pid})` : "gateway: down");
-        return;
-      }
-      throw new Error("usage: bobber gateway [up|down|status] [--port <n>] [--foreground]");
-    }
-    case "init":
-      return init(need(rest[0], "<dir>"));
-    case "create": {
-      const blueprint = need(str(a, "blueprint"), "--blueprint <dir>");
-      const name = rest[0] || basename(resolve(blueprint));
-      const cfg = createInstance(name, blueprint, {
-        port: str(a, "port") ? Number(str(a, "port")) : undefined,
-        cmd: str(a, "cmd"),
-        cwd: str(a, "cwd"),
-      });
-      console.log(`created: ${name}  blueprint=${cfg.blueprint}  port=${cfg.port}  agent cmd="${cfg.agentDefaults.cmd}"`);
-      return;
-    }
-    case "ls": {
-      const gw = readGateway();
-      const items = listInstances().map((n) => {
-        const c = readConfig(n);
-        const pid = readPid(n);
-        const brief = readBlueprintBrief(c.blueprint);
-        return {
-          name: n,
-          status: pid ? "up" : "down",
-          pid,
-          url: `http://127.0.0.1:${c.port}`,
-          ...(gw ? { gatewayUrl: `http://127.0.0.1:${gw.port}/instance/${n}/` } : {}),
-          blueprint: c.blueprint,
-          brief,
-        };
-      });
-      if (a.flags.json) return print(items);
-      const rows = items.map(
-        (x) => `${x.name}\t${x.pid ? `up (pid ${x.pid})` : "down"}\t${x.gatewayUrl ?? x.url}\t${x.blueprint}${x.brief ? `\t${x.brief}` : ""}`,
-      );
-      console.log(rows.join("\n") || "(no instances)");
-      return;
-    }
-    case "rm": {
-      const name = need(rest[0], "<name>");
-      await down(name);
-      removeInstance(name);
-      console.log(`removed: ${name}`);
-      return;
-    }
-    case "up":
-      return up(need(rest[0], "<name>"), !!a.flags.foreground);
-    case "down":
-      return down(need(rest[0], "<name>"));
-    case "reload": {
-      const name = need(rest[0], "<name>");
-      await call(name, "reload", {});
-      console.log(`reloaded: ${name}`);
-      return;
-    }
-    case "emit": {
-      const routeAfter = a.flags["route-after"];
-      if (routeAfter !== undefined && routeAfter !== true) throw new Error("--route-after takes no value");
-      if (routeAfter && !str(a, "to")) throw new Error("--route-after requires --to");
-      const inst = str(a, "instance") || resolveInstance();
-      const text = need(rest.join(" ").trim() || undefined, '"<text>"');
-      const from = inAgent()
-        ? (process.env.BOBBER_INSTANCE ? `instance:${process.env.BOBBER_INSTANCE}` : `agent:${process.env.BOBBER_AGENT}`)
-        : "user:cli";
-      const r = await call(inst, "emit", {
-        text,
-        from,
-        to: str(a, "to"),
-        routeAfter,
-        ...(str(a, "summary") ? { summary: str(a, "summary") } : {}),
-        ...(str(a, "group") ? { group: str(a, "group") } : {}),
-      });
-      console.log(r.id);
-      return;
-    }
-    case "sql": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sql = need(rest.join(" ").trim() || undefined, '"<SQL>"');
-      const params = str(a, "params") ? JSON.parse(str(a, "params")!) : [];
-      const r = await call(inst, "sql", { sql, params });
-      print(r.rows ?? { changes: r.changes });
-      return;
-    }
-    case "file": {
-      const inst = resolveInstance(str(a, "instance"));
-      if (rest[0] !== "put") throw new Error("usage: bobber file put <path>");
-      const stored = filePut(inst, need(rest[1], "<path>"));
-      console.log(a.flags.abs ? join(paths(inst).files, stored) : stored);
-      return;
-    }
-    case "trigger": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sub = rest[0];
-      if (sub === "rm") {
-        await call(inst, "trigger/rm", { name: need(rest[1], "<name>") });
-        return console.log("removed");
-      }
-      if (sub === "add") {
-        const name = need(rest[1], "<name>");
-        const type = need(str(a, "type"), "--type");
-        let spec: any;
-        if (type === "interval") spec = {
-          every: need(str(a, "every"), "--every"),
-          command: str(a, "command"),
-          text: str(a, "text"),
-        };
-        else if (type === "stream") spec = { command: need(str(a, "command"), "--command") };
-        else if (type === "cron") spec = { expr: need(str(a, "expr"), "--expr"), ...(str(a, "text") ? { text: str(a, "text") } : {}) };
-        else if (type === "webhook" || type === "watch") spec = { path: need(str(a, "path"), "--path") };
-        else throw new Error(`invalid --type: ${type}`);
-        if (type === "watch") spec.path = resolve(spec.path);
-        if ("check-every" in a.flags) spec.checkEvery = need(str(a, "check-every"), "--check-every");
-        if ("to" in a.flags) spec.to = need(str(a, "to"), "--to");
-        await call(inst, "trigger/add", {
-          name,
-          type,
-          spec,
-          createdBy: createdBy(),
-          ...(str(a, "group") ? { group: str(a, "group") } : {}),
-        });
-        return console.log(`added trigger: ${name}`);
-      }
-      throw new Error("usage: bobber trigger add|rm");
-    }
-    case "agent": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sub = rest[0];
-      if ((sub === "retire" || sub === "add") && inAgent()) {
-        throw new Error(`"agent ${sub}" is not available inside an agent`);
-      }
-      if (sub === "retire") {
-        await call(inst, "agent/retire", { name: need(rest[1], "<name>") });
-        return console.log("retired");
-      }
-      if (sub === "add") {
-        const r = await call(inst, "agent/add", {
-          profile: need(str(a, "profile"), "--profile"),
-          name: str(a, "name"),
-          cmd: str(a, "cmd"),
-          cwd: str(a, "cwd") ? resolve(str(a, "cwd")!) : undefined,
-          createdBy: createdBy(),
-          ...(str(a, "group") ? { group: str(a, "group") } : {}),
-        });
-        return console.log(r.name);
-      }
-      throw new Error("usage: bobber agent add|retire");
-    }
-    case "group": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sub = rest[0];
-      if (sub === "create") {
-        const r = await call(inst, "group/create", {
-          title: need(rest[1], "<title>"),
-          id: str(a, "id"),
-          folderId: str(a, "folder"),
-          kind: str(a, "kind"),
-        });
-        return print(r);
-      }
-      if (sub === "archive") {
-        const r = await call(inst, "group/archive", { group: need(rest[1], "<group_id>"), archived: true });
-        return print(r);
-      }
-      if (sub === "restore") {
-        const r = await call(inst, "group/archive", { group: need(rest[1], "<group_id>"), archived: false });
-        return print(r);
-      }
-      if (sub === "rm" || sub === "delete") {
-        const r = await call(inst, "group/delete", { group: need(rest[1], "<group_id>") });
-        return print(r);
-      }
-      if (sub === "retire") {
-        if (inAgent()) throw new Error(`"group retire" is not available inside an agent`);
-        const r = await call(inst, "group/retire", { group: need(rest[1], "<group_id>") });
-        return print(r);
-      }
-      if (sub === "title") {
-        const r = await call(inst, "group/title", {
-          group: need(rest[1], "<group_id>"),
-          title: need(rest[2], "<title>"),
-        });
-        return print(r);
-      }
-      if (sub === "tag") {
-        const r = await call(inst, "group/tag", {
-          group: need(rest[1], "<group_id>"),
-          tag: need(rest[2], "<star|circle|triangle|square|diamond|none>"),
-        });
-        return print(r);
-      }
-      throw new Error('usage: bobber group create|title|tag|archive|restore|rm|retire ...');
-    }
-    case "folder": {
-      const inst = resolveInstance(str(a, "instance"));
-      const sub = rest[0] ?? "ls";
-      if (sub === "ls") {
-        return print(await call(inst, "folder/ls"));
-      }
-      if (sub === "add") {
-        return print(await call(inst, "folder/add", { name: need(rest[1], "<name>") }));
-      }
-      if (sub === "rename") {
-        return print(await call(inst, "folder/rename", { folder: need(rest[1], "<folder>"), name: need(rest[2], "<new_name>") }));
-      }
-      if (sub === "rm") {
-        return print(await call(inst, "folder/rm", { folder: need(rest[1], "<folder>") }));
-      }
-      if (sub === "mv") {
-        return print(await call(inst, "folder/mv", { group: need(rest[1], "<group_id>"), folder: need(rest[2], "<folder|none>") }));
-      }
-      if (sub === "order") {
-        const raw = need(rest[1], "<f1,f2,...>");
-        const folders = raw.split(",").map((s) => s.trim()).filter(Boolean);
-        return print(await call(inst, "folder/order", { folders }));
-      }
-      throw new Error('usage: bobber folder ls | add "<name>" | rename <folder> "<new>" | rm <folder> | mv <group_id> <folder|none> | order <f1,f2,...>');
-    }
-    case "log": {
-      const inst = resolveInstance(str(a, "instance"));
-      const p = paths(inst);
-      const file = str(a, "agent")
-        ? p.agentLog(str(a, "agent")!)
-        : str(a, "trigger")
-          ? p.triggerLog(str(a, "trigger")!)
-          : p.daemonLog;
-      if (!existsSync(file)) throw new Error(`no log yet: ${file}`);
-      const follow = a.flags.f || a.flags.follow;
-      const child = spawn("tail", follow ? ["-n", "200", "-f", file] : ["-n", "200", file], { stdio: "inherit" });
-      await new Promise((r) => child.on("exit", r));
-      return;
-    }
-  }
-  throw new Error(`unknown command: ${cmd}\n\n${HELP}`);
-}
-
-main(process.argv.slice(2)).catch((e) => {
-  console.error(`bobber: ${(e as Error).message}`);
-  process.exit(1);
-});

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Bobber</title>
+    <link rel="icon" href="/bobber.svg" />
+    <link rel="stylesheet" href="/fishing.css" />
+    <link rel="stylesheet" href="/app.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <section id="home" hidden>
+      <h1 aria-label="Bobber"><!--scene--></h1>
+      <main>
+        <header>
+          <h2>项目</h2>
+          <button id="usage" aria-haspopup="dialog" aria-controls="help">如何使用</button>
+        </header>
+        <div id="list"></div>
+        <section id="empty" hidden>
+          <h3>创建第一个项目</h3>
+          <p>在项目目录里，试着这样跟 AI 说。</p>
+          <div class="example">
+            <p id="prompt">用 Bobber 在当前目录创建并注册一个项目。我想看到每个需求的进度、代码评审意见和测试结果。</p>
+            <button id="copy" aria-live="polite">复制</button>
+          </div>
+        </section>
+      </main>
+      <dialog id="help" aria-labelledby="helpTitle" closedby="any">
+        <header>
+          <h2 id="helpTitle">如何使用</h2>
+          <button id="closeHelp" aria-label="关闭">×</button>
+        </header>
+        <div role="tablist" aria-label="使用说明">
+          <button role="tab" id="guideTab" aria-controls="guide" aria-selected="true" autofocus>发给 AI</button>
+          <button role="tab" id="cliTab" aria-controls="cliHelp" aria-selected="false" tabindex="-1">CLI Help</button>
+        </div>
+        <section id="guide" role="tabpanel" aria-labelledby="guideTab" tabindex="0">
+          <h3>本地服务</h3>
+          <dl>
+            <dt>启动服务</dt>
+            <dd>帮我启动本地的 Bobber 服务，把首页链接发给我。如果已经在运行，直接给我链接就行。</dd>
+            <dt>查看状态</dt>
+            <dd>帮我看一下 Bobber 服务在不在运行。如果在，把进程 ID、端口和访问地址发给我。</dd>
+            <dt>停止服务</dt>
+            <dd>把这台机器上的 Bobber 服务停掉，所有项目的网页和定时总结都先暂停。停好后告诉我一声。</dd>
+          </dl>
+          <h3>项目与蓝图</h3>
+          <dl>
+            <dt>创建蓝图</dt>
+            <dd>在当前目录创建一份 Bobber 蓝图。只补齐缺少的文件，保留我已有的内容，先不用注册。</dd>
+            <dt>注册项目</dt>
+            <dd>把当前目录的蓝图注册到 Bobber。用目录名作项目 ID，如果这个 ID 已经被别的项目用了，先问我。</dd>
+            <dt>列出项目</dt>
+            <dd>列一下我在 Bobber 里注册的项目。把项目 ID、蓝图目录和能打开的页面链接放在一张表里。</dd>
+            <dt>取消注册</dt>
+            <dd>把当前目录对应的项目从 Bobber 里取消注册。蓝图、数据、文件和记忆都留着，把原来的项目 ID 发给我。</dd>
+          </dl>
+          <h3>数据与文件</h3>
+          <dl>
+            <dt>查询和修改数据</dt>
+            <dd>查一下这个 Bobber 项目里跟我们刚才讨论的改动有关的记录。先把改动前后的值列给我看，等我确认后再更新。</dd>
+            <dt>浏览文件</dt>
+            <dd>帮我列一下这个 Bobber 项目里有哪些文件和子目录，带上相对路径。</dd>
+            <dt>读取文件</dt>
+            <dd>从这个 Bobber 项目里读出我刚才提到的文件，把原文件保存到当前目录，告诉我存在哪儿了。</dd>
+            <dt>写入文件</dt>
+            <dd>把我刚发的文件存到当前 Bobber 项目里，沿用原文件名。如果有同名文件，先问我是否覆盖。</dd>
+            <dt>删除文件</dt>
+            <dd>从当前 Bobber 项目里删掉我刚才指定的文件。如果有多个同名文件，先把路径列出来让我选。</dd>
+          </dl>
+          <h3>记忆与总结</h3>
+          <dl>
+            <dt>读取记忆</dt>
+            <dd>先读一下这个 Bobber 项目的记忆，告诉我之前定了哪些做法，这次有哪些要沿用。</dd>
+            <dt>立即总结</dt>
+            <dd>按这个 Bobber 项目的总结策略，现在就做一次总结。对比一下前后的记忆，告诉我这次新增或修正了哪些经验。</dd>
+            <dt>查看总结状态</dt>
+            <dd>这个 Bobber 项目正在做总结吗？帮我查一下上次成功和下次计划执行的时间，都换算成我这边的本地时间。</dd>
+            <dt>查看总结记录</dt>
+            <dd>翻一下这个 Bobber 项目最近几次的总结记录，告诉我每次是怎么触发的、总结出了什么。如果有失败的，帮我看看原因。</dd>
+          </dl>
+        </section>
+        <pre id="cliHelp" role="tabpanel" aria-labelledby="cliTab" tabindex="0" hidden><!--cli-help--></pre>
+      </dialog>
+    </section>
+    <section id="detail" hidden>
+      <header class="bar">
+        <a href="/" aria-label="返回项目列表"
+          ><img width="28" height="28" src="/bobber.svg" alt="" /> Bobber</a
+        >
+        <span class="slash">/</span><b id="name"></b>
+        <nav>
+          <button data-tab="view">视图</button><button data-tab="notes">记忆</button
+          ><button data-tab="runs">总结记录</button><button data-tab="config">策略</button>
+        </nav>
+      </header>
+      <iframe id="view" title="项目视图" sandbox="allow-scripts"></iframe>
+      <main id="manage" hidden>
+        <header>
+          <div>
+            <h2 id="title"></h2>
+            <small id="timing"></small>
+          </div>
+          <button class="primary" id="run">立即总结</button>
+        </header>
+        <pre id="notes" hidden></pre>
+        <div id="runs" hidden></div>
+        <section id="config" hidden>
+          <p>
+            编辑蓝图中的 EVOLVE.md。取消 interval
+            前的注释可开启定时总结，删除该项则只手动执行。首次启用且没有成功记录时会立即运行。
+          </p>
+          <textarea aria-label="EVOLVE.md" spellcheck="false" id="editor"></textarea>
+          <footer><small id="saved"></small><button class="primary" id="save">保存策略</button></footer>
+        </section>
+      </main>
+    </section>
+    <aside role="alert" id="error" hidden></aside>
+  </body>
+</html>
