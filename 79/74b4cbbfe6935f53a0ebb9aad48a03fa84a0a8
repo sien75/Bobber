@@ -1,0 +1,26 @@
+README-zh.md
+  h_3b3d4878f5c629 109
+README.md
+  h_3b3d4878f5c629 109
+cli/src/engine.ts
+  h_3b3d4878f5c629 589-590
+cli/test/e2e.test.ts
+  h_3b3d4878f5c629 210-221
+cli/test/unit.test.ts
+  h_3b3d4878f5c629 1569-1575,1797-1809
+skills/bobber-zh/SKILL.md
+  h_3b3d4878f5c629 141
+skills/bobber/SKILL.md
+  h_3b3d4878f5c629 135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "7974b4cbbfe6935f53a0ebb9aad48a03fa84a0a8",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}

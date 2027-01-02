@@ -1,0 +1,18 @@
+.github/workflows/publish.yml
+  h_3b3d4878f5c629 1-33
+release-assets/SHA256SUMS
+  h_3b3d4878f5c629 1-4
+release-notes.md
+  h_3b3d4878f5c629 1-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "40062fe858073e6c44bdc9fc9f8e92dff902adbe",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}

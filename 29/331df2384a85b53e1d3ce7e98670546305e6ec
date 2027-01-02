@@ -1,0 +1,16 @@
+README-zh.md
+  h_3b3d4878f5c629 3-5
+README.md
+  h_3b3d4878f5c629 3-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "29331df2384a85b53e1d3ce7e98670546305e6ec",
+  "prompts": {},
+  "humans": {
+    "h_3b3d4878f5c629": {
+      "author": "sien75 <smooooooe@hotmail.com>"
+    }
+  }
+}
